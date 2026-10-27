@@ -252,6 +252,15 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// discipline as channels: ActionGet, W8 team scope in the handler,
 	// uniform 503 in kube mode, embedded only. ---
 	mux.Handle("GET /api/v1/workers/{name}/mcp", mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(rh.WorkerMCP(deps.KubeMode, deps.ContainerPrefix)))
+	// --- Worker plugin registry (the plugins installed in the worker's
+	// qwenpaw app; read-only proxy to the worker's qwenpaw app). The list
+	// carries metadata only (id/name/version/enabled/loaded/plugin_type/
+	// frontend_entry) — no credentials — so, unlike the worker MCP
+	// registry proxy, there is no L1-only raw leg: every scoped reader
+	// gets the verbatim array. Same boundary discipline as channels:
+	// ActionGet, W8 team scope in the handler, uniform 503 in kube mode,
+	// embedded only. ---
+	mux.Handle("GET /api/v1/workers/{name}/plugins", mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(rh.WorkerPlugins(deps.KubeMode, deps.ContainerPrefix)))
 
 	// --- Worker coding CLIs (qwen-code / opencode / qoder; controller-side
 	// management via container exec — runtime-agnostic, works for any
