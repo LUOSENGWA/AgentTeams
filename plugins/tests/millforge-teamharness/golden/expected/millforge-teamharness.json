@@ -2,7 +2,7 @@
   "approvals": {
     "level": "none"
   },
-  "bundle": "agentteams-teamharness",
+  "bundle": "millforge-teamharness",
   "channels": {
     "agentteams_matrix": {
       "access_token": "fixed-golden-token",

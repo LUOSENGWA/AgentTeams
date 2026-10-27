@@ -58,7 +58,7 @@ print(digest.hexdigest())
 PY
 )"
 
-MARKER_FILE="${WORKING_DIR}/.agentteams/agentteams-teamharness/installed.json"
+MARKER_FILE="${WORKING_DIR}/.agentteams/millforge-teamharness/installed.json"
 if [ -f "$MARKER_FILE" ]; then
   recorded_hash="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("contentHash",""))' "$MARKER_FILE" 2>/dev/null || true)"
   if [ "$recorded_hash" = "$package_hash" ]; then
@@ -115,9 +115,9 @@ for line in (root / "plugin.yaml").read_text(encoding="utf-8").splitlines():
 
 marker = {
     "schemaVersion": 1,
-    "bundle": "agentteams-teamharness",
+    "bundle": "millforge-teamharness",
     "runtime": "qwenpaw",
-    "pluginId": "teamharness",
+    "pluginId": "millforge-teamharness",
     "version": version,
     "contentHash": package_hash,
 }

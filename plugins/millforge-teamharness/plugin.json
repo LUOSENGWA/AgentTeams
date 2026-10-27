@@ -1,5 +1,5 @@
 {
-  "id": "agentteams-teamharness",
+  "id": "millforge-teamharness",
   "name": "AgentTeams TeamHarness Bundle",
   "version": "0.1.0",
   "type": "bundle",
@@ -11,7 +11,7 @@
     {
       "id": "qwenpaw",
       "path": "adapters/qwenpaw",
-      "pluginId": "teamharness"
+      "pluginId": "millforge-teamharness"
     }
   ]
 }

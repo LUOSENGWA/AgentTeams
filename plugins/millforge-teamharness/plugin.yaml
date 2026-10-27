@@ -1,7 +1,7 @@
 apiVersion: agentteams.agentteam/v1alpha1
 kind: AgentTeamPlugin
 metadata:
-  name: teamharness
+  name: millforge-teamharness
   version: 0.1.0
 prompts:
   team: prompts/team/TEAMS.md

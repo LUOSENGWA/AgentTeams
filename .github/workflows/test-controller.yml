@@ -6,7 +6,7 @@ on:
       - 'agentteams-controller/**'
       - 'manager/src/**'
       - 'plugins/teamharness/**'
-      - 'plugins/agentteams-teamharness/**'
+      - 'plugins/millforge-teamharness/**'
       - 'plugins/agentteams-matrix-channel/**'
       - 'plugins/agentteams-matrix/**'
       - 'plugins/scripts/**'
@@ -19,7 +19,7 @@ on:
       - 'agentteams-controller/**'
       - 'manager/src/**'
       - 'plugins/teamharness/**'
-      - 'plugins/agentteams-teamharness/**'
+      - 'plugins/millforge-teamharness/**'
       - 'plugins/agentteams-matrix-channel/**'
       - 'plugins/agentteams-matrix/**'
       - 'plugins/scripts/**'
@@ -113,21 +113,25 @@ jobs:
             plugins/agentteams-matrix/scripts/uninstall.sh \
             plugins/agentteams-matrix/adapters/qwenpaw/install.sh \
             plugins/agentteams-matrix/adapters/qwenpaw/uninstall.sh \
-            plugins/agentteams-teamharness/scripts/install.sh \
-            plugins/agentteams-teamharness/scripts/uninstall.sh \
-            plugins/agentteams-teamharness/adapters/qwenpaw/install.sh \
-            plugins/agentteams-teamharness/adapters/qwenpaw/uninstall.sh
+            plugins/millforge-teamharness/scripts/install.sh \
+            plugins/millforge-teamharness/scripts/uninstall.sh \
+            plugins/millforge-teamharness/adapters/qwenpaw/install.sh \
+            plugins/millforge-teamharness/adapters/qwenpaw/uninstall.sh \
+            plugins/millforge-teamharness/adapters/openclaw/install.sh \
+            plugins/millforge-teamharness/adapters/openclaw/uninstall.sh \
+            plugins/millforge-teamharness/adapters/hermes/install.sh \
+            plugins/millforge-teamharness/adapters/hermes/uninstall.sh
 
       - name: Validate TeamHarness bundle manifest and package
         run: |
           ruby plugins/scripts/validate-plugin.rb plugins/teamharness/plugin.yaml
-          ruby plugins/scripts/validate-plugin.rb plugins/agentteams-teamharness/plugin.yaml
-          OUT_DIR="$(mktemp -d)" ruby plugins/scripts/package-plugin.rb plugins/agentteams-teamharness/plugin.yaml
+          ruby plugins/scripts/validate-plugin.rb plugins/millforge-teamharness/plugin.yaml
+          OUT_DIR="$(mktemp -d)" ruby plugins/scripts/package-plugin.rb plugins/millforge-teamharness/plugin.yaml
 
       - name: Run contract golden and install idempotence tests
         run: |
           python -m pytest plugins/tests/agentteams-matrix/golden -q
-          python -m pytest plugins/tests/agentteams-teamharness/golden -q
+          python -m pytest plugins/tests/millforge-teamharness/golden -q
 
   matrix-channel-completion-guard:
     runs-on: ubuntu-latest

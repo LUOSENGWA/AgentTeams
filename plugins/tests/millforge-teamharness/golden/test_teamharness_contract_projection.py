@@ -1,4 +1,4 @@
-"""Golden projection tests for the agentteams-teamharness bundle contract.
+"""Golden projection tests for the millforge-teamharness bundle contract.
 
 The bundle contract.yaml is the fixed sample contract. The QwenPaw
 projection must reproduce the committed snapshot byte-for-byte.
@@ -10,10 +10,10 @@ from pathlib import Path
 
 GOLDEN_DIR = Path(__file__).resolve().parent
 REPO_ROOT = GOLDEN_DIR.parents[3]
-CONTRACT = REPO_ROOT / "plugins" / "agentteams-teamharness" / "contract.yaml"
+CONTRACT = REPO_ROOT / "plugins" / "millforge-teamharness" / "contract.yaml"
 PROJECTOR = REPO_ROOT / "plugins" / "scripts" / "project-qwenpaw-contract.py"
 SECRETS = GOLDEN_DIR / "secrets.json"
-EXPECTED = GOLDEN_DIR / "expected" / "agentteams-teamharness.json"
+EXPECTED = GOLDEN_DIR / "expected" / "millforge-teamharness.json"
 
 
 def test_projection_matches_committed_snapshot(tmp_path):

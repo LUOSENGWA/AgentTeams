@@ -1,4 +1,4 @@
-# Runtime-neutral contract for the agentteams-teamharness bundle.
+# Runtime-neutral contract for the millforge-teamharness bundle.
 #
 # This contract is the source of truth for the TeamHarness runtime
 # configuration. Runtime adapters project it onto their runtime; they do not
@@ -7,7 +7,7 @@
 apiVersion: agentteams/v1alpha1
 kind: RuntimeContract
 metadata:
-  name: agentteams-teamharness
+  name: millforge-teamharness
   version: 0.1.0
 matrix:
   homeserver: https://matrix.agentteams.local

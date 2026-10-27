@@ -32,16 +32,20 @@ python3 -m pytest plugins/tests/agentteams-matrix-channel/test_show_thinking_gat
 python3 -m pytest plugins/tests/agentteams-matrix-channel/test_send_gate_retrigger_placeholder.py -q
 python3 -m pytest plugins/tests/agentteams-matrix-channel/test_send_gate_retrigger_relevance.py -q
 
-# Runtime adapter bundles (P0): agentteams-matrix + agentteams-teamharness
+# Runtime adapter bundles (P0): agentteams-matrix + millforge-teamharness
 bash -n plugins/agentteams-matrix/scripts/install.sh
 bash -n plugins/agentteams-matrix/scripts/uninstall.sh
 bash -n plugins/agentteams-matrix/adapters/qwenpaw/install.sh
 bash -n plugins/agentteams-matrix/adapters/qwenpaw/uninstall.sh
-bash -n plugins/agentteams-teamharness/scripts/install.sh
-bash -n plugins/agentteams-teamharness/scripts/uninstall.sh
-bash -n plugins/agentteams-teamharness/adapters/qwenpaw/install.sh
-bash -n plugins/agentteams-teamharness/adapters/qwenpaw/uninstall.sh
-ruby plugins/scripts/validate-plugin.rb plugins/agentteams-teamharness/plugin.yaml
-OUT_DIR="$(mktemp -d)" ruby plugins/scripts/package-plugin.rb plugins/agentteams-teamharness/plugin.yaml >/dev/null
+bash -n plugins/millforge-teamharness/scripts/install.sh
+bash -n plugins/millforge-teamharness/scripts/uninstall.sh
+bash -n plugins/millforge-teamharness/adapters/qwenpaw/install.sh
+bash -n plugins/millforge-teamharness/adapters/qwenpaw/uninstall.sh
+bash -n plugins/millforge-teamharness/adapters/openclaw/install.sh
+bash -n plugins/millforge-teamharness/adapters/openclaw/uninstall.sh
+bash -n plugins/millforge-teamharness/adapters/hermes/install.sh
+bash -n plugins/millforge-teamharness/adapters/hermes/uninstall.sh
+ruby plugins/scripts/validate-plugin.rb plugins/millforge-teamharness/plugin.yaml
+OUT_DIR="$(mktemp -d)" ruby plugins/scripts/package-plugin.rb plugins/millforge-teamharness/plugin.yaml >/dev/null
 python3 -m pytest plugins/tests/agentteams-matrix/golden -q
-python3 -m pytest plugins/tests/agentteams-teamharness/golden -q
+python3 -m pytest plugins/tests/millforge-teamharness/golden -q

@@ -1,0 +1,7 @@
+{
+  "id": "millforge-teamharness",
+  "name": "TeamHarness",
+  "version": "0.1.0",
+  "description": "AgentTeams TeamHarness runtime plugin for OpenClaw. Skeleton manifest: the adapter implementation is a later phase.",
+  "author": "AgentTeams"
+}

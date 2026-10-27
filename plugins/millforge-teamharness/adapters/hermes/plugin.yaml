@@ -1,0 +1,8 @@
+# AgentTeams TeamHarness adapter manifest for the Hermes runtime.
+# Skeleton: the adapter implementation is a later phase. The identifier
+# mirrors the QwenPaw adapter so the switch-over does not change plugin ids.
+apiVersion: agentteams.agentteam/v1alpha1
+kind: AgentTeamPlugin
+metadata:
+  name: millforge-teamharness
+  version: 0.1.0

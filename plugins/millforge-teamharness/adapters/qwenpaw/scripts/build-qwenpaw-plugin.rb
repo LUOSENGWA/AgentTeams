@@ -74,7 +74,7 @@ end
 
 out_dir.mkpath
 out_zip = out_dir / "#{package_name}.zip"
-stable_zip = out_dir / "teamharness-qwenpaw.zip"
+stable_zip = out_dir / "millforge-teamharness-qwenpaw.zip"
 
 Dir.mktmpdir("teamharness-qwenpaw-") do |tmp|
   tmp_root = Pathname.new(tmp)
@@ -103,7 +103,7 @@ Dir.mktmpdir("teamharness-qwenpaw-") do |tmp|
   copy_entry(adapter_root, staging, "task_trace.py")
 
   qwenpaw_manifest = {
-    "id" => "teamharness",
+    "id" => "millforge-teamharness",
     "name" => "TeamHarness",
     "version" => version,
     "type" => "general",

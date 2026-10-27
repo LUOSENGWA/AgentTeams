@@ -48,7 +48,7 @@ assert_file(task_trace_py)
 assert_dir(asset_dir)
 
 manifest = JSON.parse(plugin_json.read)
-fail!("plugin id must be teamharness") unless manifest["id"] == "teamharness"
+fail!("plugin id must be millforge-teamharness") unless manifest["id"] == "millforge-teamharness"
 fail!("plugin type must be general") unless manifest["type"] == "general"
 fail!("backend entry must be plugin.py") unless manifest.dig("entry", "backend") == "plugin.py"
 

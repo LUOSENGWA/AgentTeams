@@ -7,13 +7,13 @@ TeamHarness source tree.
 Build the QwenPaw package:
 
 ```bash
-plugins/agentteams-teamharness/adapters/qwenpaw/scripts/build-qwenpaw-plugin.rb plugins/agentteams-teamharness/plugin.yaml
+plugins/millforge-teamharness/adapters/qwenpaw/scripts/build-qwenpaw-plugin.rb plugins/millforge-teamharness/plugin.yaml
 ```
 
 The generated zip contains:
 
 ```text
-teamharness-qwenpaw-{version}/
+millforge-teamharness-qwenpaw-{version}/
 ├── plugin.json
 ├── plugin.py
 └── teamharness/
@@ -26,7 +26,7 @@ teamharness-qwenpaw-{version}/
 Install the adapter into the current QwenPaw working directory:
 
 ```bash
-plugins/agentteams-teamharness/scripts/install.sh
+plugins/millforge-teamharness/scripts/install.sh
 ```
 
 `install.sh` builds the package, unpacks it, and runs:
@@ -45,7 +45,7 @@ worker.
 the adapter entrypoints) and records the hash in:
 
 ```text
-${QWENPAW_WORKING_DIR}/.agentteams/agentteams-teamharness/installed.json
+${QWENPAW_WORKING_DIR}/.agentteams/millforge-teamharness/installed.json
 ```
 
 When the recorded hash matches the current bundle content, the install exits

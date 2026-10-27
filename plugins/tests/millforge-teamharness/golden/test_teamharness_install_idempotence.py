@@ -1,4 +1,4 @@
-"""Install/uninstall idempotence tests for the agentteams-teamharness bundle.
+"""Install/uninstall idempotence tests for the millforge-teamharness bundle.
 
 Exercises the real bundle scripts twice each (install, install, uninstall,
 uninstall) against a fake QwenPaw working directory and a fake ``qwenpaw``
@@ -13,7 +13,7 @@ from pathlib import Path
 
 GOLDEN_DIR = Path(__file__).resolve().parent
 REPO_ROOT = GOLDEN_DIR.parents[3]
-BUNDLE_DIR = REPO_ROOT / "plugins" / "agentteams-teamharness"
+BUNDLE_DIR = REPO_ROOT / "plugins" / "millforge-teamharness"
 INSTALL = BUNDLE_DIR / "scripts" / "install.sh"
 UNINSTALL = BUNDLE_DIR / "scripts" / "uninstall.sh"
 
@@ -72,14 +72,14 @@ def test_install_twice_then_uninstall_twice(tmp_path):
     env = _env(tmp_path, working_dir, bin_dir)
 
     state_root = working_dir / ".agentteams"
-    marker = state_root / "agentteams-teamharness" / "installed.json"
+    marker = state_root / "millforge-teamharness" / "installed.json"
 
     # Install #1: builds the package and registers it through the CLI.
     _run(INSTALL, env)
     assert marker.is_file()
     recorded = json.loads(marker.read_text(encoding="utf-8"))
-    assert recorded["bundle"] == "agentteams-teamharness"
-    assert recorded["pluginId"] == "teamharness"
+    assert recorded["bundle"] == "millforge-teamharness"
+    assert recorded["pluginId"] == "millforge-teamharness"
     assert recorded["contentHash"]
     first_calls = _read_calls(call_log)
     assert len(first_calls) == 1
@@ -98,7 +98,7 @@ def test_install_twice_then_uninstall_twice(tmp_path):
     assert not state_root.exists(), "installer state residue left behind"
     uninstall_calls = _read_calls(call_log)
     assert any(
-        call == "plugin uninstall teamharness" for call in uninstall_calls
+        call == "plugin uninstall millforge-teamharness" for call in uninstall_calls
     )
 
     # Uninstall #2: no-op, still clean.
