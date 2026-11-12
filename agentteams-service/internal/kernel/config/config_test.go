@@ -11,10 +11,15 @@ import (
 func clearServiceEnv(t *testing.T) {
 	t.Helper()
 	for _, k := range []string{
+<<<<<<< HEAD
 		EnvListenAddr, EnvUDS, EnvEnabled, EnvServiceID, EnvResDSN, EnvOpsDSN, EnvMemDSN,
 		EnvControllerURL, EnvInternalToken, EnvDefaultWorkerRuntime, EnvDefaultModel,
 		EnvOutboxInterval, EnvLogLevel, EnvShutdownTimeout,
 		EnvPowerContextEnabled, EnvPowerContextProxy, EnvPowerContextActor, EnvPowerContextDir, EnvPowerContextPython, EnvPowerContextSocket,
+=======
+		EnvListenAddr, EnvUDS, EnvResDSN, EnvOpsDSN,
+		EnvControllerURL, EnvInternalToken, EnvLogLevel, EnvShutdownTimeout,
+>>>>>>> a51a00b33 (feat(service): config 双 DSN 必填(flag>env>default) 与 db 双池/Health)
 	} {
 		t.Setenv(k, "")
 	}
@@ -39,14 +44,18 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.UDS != "" {
 		t.Errorf("UDS = %q, want empty (disabled)", cfg.UDS)
 	}
+<<<<<<< HEAD
 	if !cfg.ReadThrough {
 		t.Error("ReadThrough = false, want true by default")
 	}
+=======
+>>>>>>> a51a00b33 (feat(service): config 双 DSN 必填(flag>env>default) 与 db 双池/Health)
 	if cfg.ResDSN != "" || cfg.OpsDSN != "" {
 		t.Errorf("DSNs must have no default, got res=%q ops=%q", cfg.ResDSN, cfg.OpsDSN)
 	}
 }
 
+<<<<<<< HEAD
 func TestLoadPowerContextConfig(t *testing.T) {
 	clearServiceEnv(t)
 	t.Setenv(EnvPowerContextEnabled, "true")
@@ -96,6 +105,8 @@ func TestLoadPowerContextConfig(t *testing.T) {
 	}
 }
 
+=======
+>>>>>>> a51a00b33 (feat(service): config 双 DSN 必填(flag>env>default) 与 db 双池/Health)
 func TestLoadEnvOverride(t *testing.T) {
 	clearServiceEnv(t)
 	t.Setenv(EnvListenAddr, ":9090")
@@ -106,7 +117,10 @@ func TestLoadEnvOverride(t *testing.T) {
 	t.Setenv(EnvInternalToken, "tok")
 	t.Setenv(EnvLogLevel, "debug")
 	t.Setenv(EnvShutdownTimeout, "30s")
+<<<<<<< HEAD
 	t.Setenv(EnvReadThrough, "false")
+=======
+>>>>>>> a51a00b33 (feat(service): config 双 DSN 必填(flag>env>default) 与 db 双池/Health)
 
 	cfg, err := Load(nil)
 	if err != nil {
@@ -136,9 +150,12 @@ func TestLoadEnvOverride(t *testing.T) {
 	if cfg.ShutdownTimeout != 30*time.Second {
 		t.Errorf("ShutdownTimeout = %v, want 30s", cfg.ShutdownTimeout)
 	}
+<<<<<<< HEAD
 	if cfg.ReadThrough {
 		t.Error("ReadThrough = true, want env override false")
 	}
+=======
+>>>>>>> a51a00b33 (feat(service): config 双 DSN 必填(flag>env>default) 与 db 双池/Health)
 	if err := cfg.Validate(); err != nil {
 		t.Errorf("Validate with both DSNs set: %v", err)
 	}
@@ -172,13 +189,18 @@ func TestLoadBadShutdownTimeout(t *testing.T) {
 	}
 }
 
+<<<<<<< HEAD
 func TestValidateDisabledNeedsNothing(t *testing.T) {
+=======
+func TestValidateMissingDSNs(t *testing.T) {
+>>>>>>> a51a00b33 (feat(service): config 双 DSN 必填(flag>env>default) 与 db 双池/Health)
 	clearServiceEnv(t)
 
 	cfg, err := Load(nil)
 	if err != nil {
 		t.Fatalf("Load error: %v", err)
 	}
+<<<<<<< HEAD
 	if cfg.Enabled {
 		t.Fatal("Enabled must default to false (G1 mode 1)")
 	}
@@ -211,6 +233,11 @@ func TestValidateEnabledRequiresEverything(t *testing.T) {
 	err = cfg.Validate()
 	if err == nil {
 		t.Fatal("Validate enabled with no DSNs: want error, got nil")
+=======
+	err = cfg.Validate()
+	if err == nil {
+		t.Fatal("Validate with no DSNs: want error, got nil")
+>>>>>>> a51a00b33 (feat(service): config 双 DSN 必填(flag>env>default) 与 db 双池/Health)
 	}
 	if !strings.Contains(err.Error(), "database DSN is required") {
 		t.Errorf("error %q must contain %q", err.Error(), "database DSN is required")
@@ -225,13 +252,17 @@ func TestValidateEnabledRequiresEverything(t *testing.T) {
 	}
 
 	cfg = &Config{}
+<<<<<<< HEAD
 	cfg.Enabled = true
+=======
+>>>>>>> a51a00b33 (feat(service): config 双 DSN 必填(flag>env>default) 与 db 双池/Health)
 	cfg.OpsDSN = "u:p@tcp(h)/ops"
 	cfg.LogLevel = DefaultLogLevel
 	cfg.ShutdownTimeout = DefaultShutdownTimeout
 	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), EnvResDSN) {
 		t.Errorf("only OpsDSN set: want error naming %s, got %v", EnvResDSN, err)
 	}
+<<<<<<< HEAD
 
 	cfg.ResDSN = "u:p@tcp(h)/res"
 	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), EnvControllerURL) {
@@ -280,6 +311,8 @@ func TestLoadEnabledEnv(t *testing.T) {
 	if _, err := Load(nil); err == nil {
 		t.Error("invalid ENABLED value: want error, got nil")
 	}
+=======
+>>>>>>> a51a00b33 (feat(service): config 双 DSN 必填(flag>env>default) 与 db 双池/Health)
 }
 
 func TestValidateBadLogLevel(t *testing.T) {
