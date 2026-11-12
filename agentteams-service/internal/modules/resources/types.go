@@ -1,277 +1,374 @@
-// Package resources implements the R1 resources slice: the
-// res.workers store, the three native worker handlers (create / list /
-// get-by-name), the transparent PUT/DELETE proxy and the controller
-// status writeback route.
+// Package resources is the R1 resources module (29 号): the res.workers
+// repository and the five public worker routes (58 §1).
 //
-// R1 is the minimal slice: res.workers plus the kernel ops
-// tables (outbox / audit_events / idempotency_keys).
-// Update / delete stay controller-authoritative until R2.
+// Response shapes below are VERBATIM mirrors of agentteams-controller
+// internal/server/types.go (WorkerResponse, the ?fields= views and their
+// projection methods, parseWorkerListFields) so the native list/get/create
+// bodies stay byte-comparable with the controller's (G1, 58 §6). R1
+// response gaps (frozen 47-column DDL has no storage): role,
+// backendRuntime and exposedPorts are always omitted from service rows;
+// team/matrixUserID/roomID arrive via the status callback.
 package resources
 
 import (
-	"context"
-	"encoding/json"
-	"errors"
-	"time"
+	"fmt"
+	"strings"
+
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/adapter"
 )
 
-// Store-level sentinel errors. Handlers map them to the frozen codes.
-var (
-	// ErrNotFound: no live row for the name (deleted_at IS NULL filter).
-	ErrNotFound = errors.New("resources: worker not found")
-	// ErrConflict: optimistic lock (version) did not match.
-	ErrConflict = errors.New("resources: worker version conflict")
-	// ErrAlreadyExists: duplicate primary key on create.
-	ErrAlreadyExists = errors.New("resources: worker already exists")
-	// ErrIdemMiss: no live idempotency record for the key.
-	ErrIdemMiss = errors.New("resources: idempotency key not found")
+// ExposedPortInfo mirrors the controller's type (port/domain).
+type ExposedPortInfo = adapter.ExposedPort
 
-	// ErrFieldTooLong means a stored column rejected the value (MySQL 1406).
-	// It is a client error (400), not a 500: the request cannot ever succeed.
-	ErrFieldTooLong = errors.New("resources: field value too long")
-)
-
-// Worker is one res.workers row. Nullable columns map to the
-// zero value; timestamps are UTC.
-type Worker struct {
-	Name          string
-	WorkerName    string
-	TeamSlug      string
-	Model         string
-	ModelProvider string
-	SubagentModel string
-
-	LLMStreamFirstContentTimeout string
-	LLMStreamIdleTimeout         string
-	LLMMaxRetries                string
-	LLMBackoffBase               string
-	LLMBackoffCap                string
-	LLMMaxConcurrent             string
-	LLMMaxQPM                    string
-	LLMRateLimitPause            string
-	LLMRateLimitJitter           string
-	LLMAcquireTimeout            string
-
-	Runtime  string
-	Image    string
-	Identity string
-
-	Soul   string
-	Agents string
-
-	Skills        []string
-	RemoteSkills  json.RawMessage
-	MCPServers    json.RawMessage
-	PackageRef    string
-	Expose        json.RawMessage
-	ChannelPolicy json.RawMessage
-	Resources     json.RawMessage
-	Env           map[string]string
-
-	ContainerManaged bool
-	DesiredState     string
-
-	ObservedPhase          string
-	ObservedContainerState string
-	MatrixUserID           string
-	RoomID                 string
-	LastActiveAt           *time.Time
-	AgentStatus            string
-	RunningTaskCount       *int
-	LastRunAt              *time.Time
-	LastFinishAt           *time.Time
-	Message                string
-
-	Generation int64
-	SpecHash   string
-	Version    int64
-
-	CreatedAt time.Time
-	UpdatedAt time.Time
-	DeletedAt *time.Time
+// WorkerResponse mirrors agentteams-controller internal/server
+// WorkerResponse field-for-field (43 fields, same order, same tags).
+type WorkerResponse struct {
+	EnvEditable                  bool              `json:"envEditable"`
+	Env                          map[string]string `json:"env,omitempty"`
+	Name                         string            `json:"name"`
+	WorkerName                   string            `json:"workerName,omitempty"`
+	Phase                        string            `json:"phase"`
+	ContainerManaged             bool              `json:"containerManaged"`
+	State                        string            `json:"state,omitempty"` // desired lifecycle state
+	Model                        string            `json:"model,omitempty"`
+	ModelProvider                string            `json:"modelProvider,omitempty"`
+	SubagentModel                string            `json:"subagentModel,omitempty"`
+	LlmStreamFirstContentTimeout string            `json:"llmStreamFirstContentTimeout,omitempty"`
+	LlmStreamIdleTimeout         string            `json:"llmStreamIdleTimeout,omitempty"`
+	LlmMaxRetries                string            `json:"llmMaxRetries,omitempty"`
+	LlmBackoffBase               string            `json:"llmBackoffBase,omitempty"`
+	LlmBackoffCap                string            `json:"llmBackoffCap,omitempty"`
+	LlmMaxConcurrent             string            `json:"llmMaxConcurrent,omitempty"`
+	LlmMaxQpm                    string            `json:"llmMaxQpm,omitempty"`
+	LlmRateLimitPause            string            `json:"llmRateLimitPause,omitempty"`
+	LlmRateLimitJitter           string            `json:"llmRateLimitJitter,omitempty"`
+	LlmAcquireTimeout            string            `json:"llmAcquireTimeout,omitempty"`
+	Runtime                      string            `json:"runtime,omitempty"`
+	// RuntimeDeprecated marks legacy runtimes that are upgrade-compat
+	// only (CoPaw): new creation is rejected; migrate to QwenPaw.
+	RuntimeDeprecated bool                `json:"runtimeDeprecated,omitempty"`
+	Image             string              `json:"image,omitempty"`
+	Identity          string              `json:"identity,omitempty"`
+	Soul              string              `json:"soul,omitempty"`
+	Agents            string              `json:"agents,omitempty"`
+	Skills            []string            `json:"skills,omitempty"`
+	McpServers        []adapter.MCPServer `json:"mcpServers,omitempty"`
+	Package           string              `json:"package,omitempty"`
+	// BackendRuntime has no R1 storage column and is always omitted.
+	BackendRuntime string                     `json:"backendRuntime,omitempty"`
+	ChannelPolicy  *adapter.ChannelPolicySpec `json:"channelPolicy,omitempty"`
+	ContainerState string                     `json:"containerState,omitempty"`
+	MatrixUserID   string                     `json:"matrixUserID,omitempty"`
+	RoomID         string                     `json:"roomID,omitempty"`
+	Message        string                     `json:"message,omitempty"`
+	LastActiveAt   string                     `json:"lastActiveAt,omitempty"`
+	// AgentStatus is the runtime task-level state reported by the worker
+	// heartbeat: "idle" / "running" / "disabled"; empty = not reported.
+	AgentStatus      string `json:"agentStatus,omitempty"`
+	RunningTaskCount *int   `json:"runningTaskCount,omitempty"`
+	LastRunAt        string `json:"lastRunAt,omitempty"`
+	LastFinishAt     string `json:"lastFinishAt,omitempty"`
+	// ExposedPorts has no R1 storage column and is always omitted.
+	ExposedPorts []ExposedPortInfo `json:"exposedPorts,omitempty"`
+	Team         string            `json:"team,omitempty"`
+	// Role has no R1 storage column and is always omitted.
+	Role string `json:"role,omitempty"`
 }
 
-// Spec is the configuration subset that participates in spec_hash and in
-// the generation counter (spec 变更 ⇔ generation+1). It excludes
-// every observed_* column, the timestamps, deleted_at, version and
-// generation itself.
-type Spec struct {
-	WorkerName    string
-	TeamSlug      string
-	Model         string
-	ModelProvider string
-	SubagentModel string
-
-	LLMStreamFirstContentTimeout string
-	LLMStreamIdleTimeout         string
-	LLMMaxRetries                string
-	LLMBackoffBase               string
-	LLMBackoffCap                string
-	LLMMaxConcurrent             string
-	LLMMaxQPM                    string
-	LLMRateLimitPause            string
-	LLMRateLimitJitter           string
-	LLMAcquireTimeout            string
-
-	Runtime  string
-	Image    string
-	Identity string
-
-	Soul   string
-	Agents string
-
-	Skills        []string
-	RemoteSkills  json.RawMessage
-	MCPServers    json.RawMessage
-	PackageRef    string
-	Expose        json.RawMessage
-	ChannelPolicy json.RawMessage
-	Resources     json.RawMessage
-	Env           map[string]string
-
-	ContainerManaged bool
-	DesiredState     string
+// WorkerListResponse is the GET /api/v1/workers default (fields=all) body.
+type WorkerListResponse struct {
+	Workers []WorkerResponse `json:"workers"`
+	Total   int              `json:"total"`
 }
 
-// Spec projects the worker's configuration fields.
-func (w *Worker) Spec() Spec {
-	return Spec{
-		WorkerName:    w.WorkerName,
-		TeamSlug:      w.TeamSlug,
-		Model:         w.Model,
-		ModelProvider: w.ModelProvider,
-		SubagentModel: w.SubagentModel,
+// workerListProjection is the GET /api/v1/workers envelope for a ?fields=
+// projection: the same workers/total wrapping, each row reduced to the
+// requested view.
+type workerListProjection struct {
+	Workers []any `json:"workers"`
+	Total   int   `json:"total"`
+}
 
-		LLMStreamFirstContentTimeout: w.LLMStreamFirstContentTimeout,
-		LLMStreamIdleTimeout:         w.LLMStreamIdleTimeout,
-		LLMMaxRetries:                w.LLMMaxRetries,
-		LLMBackoffBase:               w.LLMBackoffBase,
-		LLMBackoffCap:                w.LLMBackoffCap,
-		LLMMaxConcurrent:             w.LLMMaxConcurrent,
-		LLMMaxQPM:                    w.LLMMaxQPM,
-		LLMRateLimitPause:            w.LLMRateLimitPause,
-		LLMRateLimitJitter:           w.LLMRateLimitJitter,
-		LLMAcquireTimeout:            w.LLMAcquireTimeout,
+// --- Worker list projection views (GET /api/v1/workers?fields=...) ---
+//
+// Verbatim mirrors of the controller's view structs (same fields, same
+// order, same tags) so projected bodies stay byte-stable (issue #1475
+// contract).
 
-		Runtime:  w.Runtime,
-		Image:    w.Image,
-		Identity: w.Identity,
-		Soul:     w.Soul,
-		Agents:   w.Agents,
+// WorkerSpecView is the fields=spec projection of a worker.
+type WorkerSpecView struct {
+	Name                         string            `json:"name"`
+	WorkerName                   string            `json:"workerName,omitempty"`
+	ContainerManaged             bool              `json:"containerManaged"`
+	State                        string            `json:"state,omitempty"`
+	Model                        string            `json:"model,omitempty"`
+	SubagentModel                string            `json:"subagentModel,omitempty"`
+	LlmStreamFirstContentTimeout string            `json:"llmStreamFirstContentTimeout,omitempty"`
+	LlmStreamIdleTimeout         string            `json:"llmStreamIdleTimeout,omitempty"`
+	LlmMaxRetries                string            `json:"llmMaxRetries,omitempty"`
+	LlmBackoffBase               string            `json:"llmBackoffBase,omitempty"`
+	LlmBackoffCap                string            `json:"llmBackoffCap,omitempty"`
+	LlmMaxConcurrent             string            `json:"llmMaxConcurrent,omitempty"`
+	LlmMaxQpm                    string            `json:"llmMaxQpm,omitempty"`
+	LlmRateLimitPause            string            `json:"llmRateLimitPause,omitempty"`
+	LlmRateLimitJitter           string            `json:"llmRateLimitJitter,omitempty"`
+	LlmAcquireTimeout            string            `json:"llmAcquireTimeout,omitempty"`
+	Runtime                      string            `json:"runtime,omitempty"`
+	RuntimeDeprecated            bool              `json:"runtimeDeprecated,omitempty"`
+	Image                        string            `json:"image,omitempty"`
+	Identity                     string            `json:"identity,omitempty"`
+	Package                      string            `json:"package,omitempty"`
+	BackendRuntime               string            `json:"backendRuntime,omitempty"`
+	MatrixUserID                 string            `json:"matrixUserID,omitempty"`
+	RoomID                       string            `json:"roomID,omitempty"`
+	ExposedPorts                 []ExposedPortInfo `json:"exposedPorts,omitempty"`
+	Team                         string            `json:"team,omitempty"`
+	Role                         string            `json:"role,omitempty"`
+}
 
-		Skills:        w.Skills,
-		RemoteSkills:  w.RemoteSkills,
-		MCPServers:    w.MCPServers,
-		PackageRef:    w.PackageRef,
-		Expose:        w.Expose,
-		ChannelPolicy: w.ChannelPolicy,
-		Resources:     w.Resources,
-		Env:           w.Env,
+// WorkerStatusView is the fields=status projection of a worker.
+type WorkerStatusView struct {
+	Name             string `json:"name"`
+	WorkerName       string `json:"workerName,omitempty"`
+	Phase            string `json:"phase"`
+	ContainerState   string `json:"containerState,omitempty"`
+	Message          string `json:"message,omitempty"`
+	LastActiveAt     string `json:"lastActiveAt,omitempty"`
+	AgentStatus      string `json:"agentStatus,omitempty"`
+	RunningTaskCount *int   `json:"runningTaskCount,omitempty"`
+	LastRunAt        string `json:"lastRunAt,omitempty"`
+	LastFinishAt     string `json:"lastFinishAt,omitempty"`
+	Team             string `json:"team,omitempty"`
+	Role             string `json:"role,omitempty"`
+}
 
-		ContainerManaged: w.ContainerManaged,
-		DesiredState:     w.DesiredState,
+// WorkerSpecStatusView is the fields=spec,status projection: the union of
+// WorkerSpecView and WorkerStatusView in WorkerResponse field order.
+type WorkerSpecStatusView struct {
+	Name                         string            `json:"name"`
+	WorkerName                   string            `json:"workerName,omitempty"`
+	Phase                        string            `json:"phase"`
+	ContainerManaged             bool              `json:"containerManaged"`
+	State                        string            `json:"state,omitempty"`
+	Model                        string            `json:"model,omitempty"`
+	SubagentModel                string            `json:"subagentModel,omitempty"`
+	LlmStreamFirstContentTimeout string            `json:"llmStreamFirstContentTimeout,omitempty"`
+	LlmStreamIdleTimeout         string            `json:"llmStreamIdleTimeout,omitempty"`
+	LlmMaxRetries                string            `json:"llmMaxRetries,omitempty"`
+	LlmBackoffBase               string            `json:"llmBackoffBase,omitempty"`
+	LlmBackoffCap                string            `json:"llmBackoffCap,omitempty"`
+	LlmMaxConcurrent             string            `json:"llmMaxConcurrent,omitempty"`
+	LlmMaxQpm                    string            `json:"llmMaxQpm,omitempty"`
+	LlmRateLimitPause            string            `json:"llmRateLimitPause,omitempty"`
+	LlmRateLimitJitter           string            `json:"llmRateLimitJitter,omitempty"`
+	LlmAcquireTimeout            string            `json:"llmAcquireTimeout,omitempty"`
+	Runtime                      string            `json:"runtime,omitempty"`
+	RuntimeDeprecated            bool              `json:"runtimeDeprecated,omitempty"`
+	Image                        string            `json:"image,omitempty"`
+	Identity                     string            `json:"identity,omitempty"`
+	Package                      string            `json:"package,omitempty"`
+	BackendRuntime               string            `json:"backendRuntime,omitempty"`
+	ContainerState               string            `json:"containerState,omitempty"`
+	MatrixUserID                 string            `json:"matrixUserID,omitempty"`
+	RoomID                       string            `json:"roomID,omitempty"`
+	Message                      string            `json:"message,omitempty"`
+	LastActiveAt                 string            `json:"lastActiveAt,omitempty"`
+	AgentStatus                  string            `json:"agentStatus,omitempty"`
+	RunningTaskCount             *int              `json:"runningTaskCount,omitempty"`
+	LastRunAt                    string            `json:"lastRunAt,omitempty"`
+	LastFinishAt                 string            `json:"lastFinishAt,omitempty"`
+	ExposedPorts                 []ExposedPortInfo `json:"exposedPorts,omitempty"`
+	Team                         string            `json:"team,omitempty"`
+	Role                         string            `json:"role,omitempty"`
+}
+
+// SpecView projects a full worker response down to its stable
+// configuration fields (GET /api/v1/workers?fields=spec).
+func (r WorkerResponse) SpecView() WorkerSpecView {
+	return WorkerSpecView{
+		Name:                         r.Name,
+		WorkerName:                   r.WorkerName,
+		ContainerManaged:             r.ContainerManaged,
+		State:                        r.State,
+		Model:                        r.Model,
+		SubagentModel:                r.SubagentModel,
+		LlmStreamFirstContentTimeout: r.LlmStreamFirstContentTimeout,
+		LlmStreamIdleTimeout:         r.LlmStreamIdleTimeout,
+		LlmMaxRetries:                r.LlmMaxRetries,
+		LlmBackoffBase:               r.LlmBackoffBase,
+		LlmBackoffCap:                r.LlmBackoffCap,
+		LlmMaxConcurrent:             r.LlmMaxConcurrent,
+		LlmMaxQpm:                    r.LlmMaxQpm,
+		LlmRateLimitPause:            r.LlmRateLimitPause,
+		LlmRateLimitJitter:           r.LlmRateLimitJitter,
+		LlmAcquireTimeout:            r.LlmAcquireTimeout,
+		Runtime:                      r.Runtime,
+		RuntimeDeprecated:            r.RuntimeDeprecated,
+		Image:                        r.Image,
+		Identity:                     r.Identity,
+		Package:                      r.Package,
+		BackendRuntime:               r.BackendRuntime,
+		MatrixUserID:                 r.MatrixUserID,
+		RoomID:                       r.RoomID,
+		ExposedPorts:                 r.ExposedPorts,
+		Team:                         r.Team,
+		Role:                         r.Role,
 	}
 }
 
-// Observed is the controller-reported execution state written by
-// POST /internal/v1/workers/status. It never touches generation, spec_hash
-// or version.
-type Observed struct {
-	Phase            string
-	ContainerState   string
-	MatrixUserID     string
-	RoomID           string
-	Message          string
-	LastActiveAt     *time.Time
-	AgentStatus      string
-	RunningTaskCount *int
-	LastRunAt        *time.Time
-	LastFinishAt     *time.Time
+// StatusView projects a full worker response down to its volatile runtime
+// fields (GET /api/v1/workers?fields=status).
+func (r WorkerResponse) StatusView() WorkerStatusView {
+	return WorkerStatusView{
+		Name:             r.Name,
+		WorkerName:       r.WorkerName,
+		Phase:            r.Phase,
+		ContainerState:   r.ContainerState,
+		Message:          r.Message,
+		LastActiveAt:     r.LastActiveAt,
+		AgentStatus:      r.AgentStatus,
+		RunningTaskCount: r.RunningTaskCount,
+		LastRunAt:        r.LastRunAt,
+		LastFinishAt:     r.LastFinishAt,
+		Team:             r.Team,
+		Role:             r.Role,
+	}
 }
 
-// ListFilter narrows List (both filters optional; no pagination in R1).
-// Rows are returned in name ascending order.
-type ListFilter struct {
-	TeamSlug      string
-	ObservedPhase string
+// SpecStatusView projects a full worker response down to the spec+status
+// union (GET /api/v1/workers?fields=spec,status).
+func (r WorkerResponse) SpecStatusView() WorkerSpecStatusView {
+	return WorkerSpecStatusView{
+		Name:                         r.Name,
+		WorkerName:                   r.WorkerName,
+		Phase:                        r.Phase,
+		ContainerManaged:             r.ContainerManaged,
+		State:                        r.State,
+		Model:                        r.Model,
+		SubagentModel:                r.SubagentModel,
+		LlmStreamFirstContentTimeout: r.LlmStreamFirstContentTimeout,
+		LlmStreamIdleTimeout:         r.LlmStreamIdleTimeout,
+		LlmMaxRetries:                r.LlmMaxRetries,
+		LlmBackoffBase:               r.LlmBackoffBase,
+		LlmBackoffCap:                r.LlmBackoffCap,
+		LlmMaxConcurrent:             r.LlmMaxConcurrent,
+		LlmMaxQpm:                    r.LlmMaxQpm,
+		LlmRateLimitPause:            r.LlmRateLimitPause,
+		LlmRateLimitJitter:           r.LlmRateLimitJitter,
+		LlmAcquireTimeout:            r.LlmAcquireTimeout,
+		Runtime:                      r.Runtime,
+		RuntimeDeprecated:            r.RuntimeDeprecated,
+		Image:                        r.Image,
+		Identity:                     r.Identity,
+		Package:                      r.Package,
+		BackendRuntime:               r.BackendRuntime,
+		ContainerState:               r.ContainerState,
+		MatrixUserID:                 r.MatrixUserID,
+		RoomID:                       r.RoomID,
+		Message:                      r.Message,
+		LastActiveAt:                 r.LastActiveAt,
+		AgentStatus:                  r.AgentStatus,
+		RunningTaskCount:             r.RunningTaskCount,
+		LastRunAt:                    r.LastRunAt,
+		LastFinishAt:                 r.LastFinishAt,
+		ExposedPorts:                 r.ExposedPorts,
+		Team:                         r.Team,
+		Role:                         r.Role,
+	}
 }
 
-// AuditMeta is the request context carried into the ops.audit_events row
-// written in the same transaction as the business row (every
-// mutation records an allow decision; denials are recorded by the handler).
-type AuditMeta struct {
-	RequestID       string
-	ActorType       string
-	ActorID         string
-	OnBehalfOfType  string
-	OnBehalfOfID    string
-	TeamUID         string
-	ProjectUID      string
-	TaskID          string
-	Action          string
-	ResourceVersion *int64
-	TokenJTI        string
-	Client          string
+// --- ?fields= parsing (verbatim mirror of the controller) ---
+
+type workerFields int
+
+const (
+	workerFieldsAll workerFields = iota
+	workerFieldsSpec
+	workerFieldsStatus
+	workerFieldsSpecStatus
+)
+
+// parseWorkerListFields mirrors agentteams-controller
+// resource_handler.go parseWorkerListFields: fail-closed on unknown
+// tokens; empty tokens are ignored; "all" cannot be combined.
+func parseWorkerListFields(raw string) (workerFields, error) {
+	const valid = "spec, status, all"
+	spec, status, all := false, false, false
+	for _, token := range strings.Split(raw, ",") {
+		token = strings.TrimSpace(token)
+		switch token {
+		case "":
+		case "spec":
+			spec = true
+		case "status":
+			status = true
+		case "all":
+			all = true
+		default:
+			return 0, fmt.Errorf("invalid fields value %q: valid values are %s", token, valid)
+		}
+	}
+	if all && (spec || status) {
+		return 0, fmt.Errorf("invalid fields value: %q cannot be combined with other values; valid values are %s", "all", valid)
+	}
+	switch {
+	case spec && status:
+		return workerFieldsSpecStatus, nil
+	case spec:
+		return workerFieldsSpec, nil
+	case status:
+		return workerFieldsStatus, nil
+	default:
+		return workerFieldsAll, nil
+	}
 }
 
-// Store is the res.workers repository contract (2b1). Implementations own
-// the single transaction that writes the worker row plus ops.outbox plus
-// ops.audit_events.
-type Store interface {
-	Create(ctx context.Context, w *Worker, a *AuditMeta) (*Worker, error)
-	Get(ctx context.Context, name string) (*Worker, error)
-	List(ctx context.Context, f ListFilter) ([]*Worker, error)
-	UpdateSpec(ctx context.Context, name string, spec Spec, expectedVersion int64, a *AuditMeta) (*Worker, error)
-	// SyncSpec applies the same optimistic-lock/generation logic as
-	// UpdateSpec, but emits a generation-only "sync" outbox event instead of
-	// an "update" carrying the spec. The transparent proxy uses it after a
-	// controller PUT: the controller already applied the change, and
-	// re-sending the service's possibly-partial view of the spec would revert
-	// fields it cannot read back.
-	SyncSpec(ctx context.Context, name string, spec Spec, expectedVersion int64, a *AuditMeta) (*Worker, error)
-	// UpdateStatus applies observed fields only when the row generation is
-	// <= generation (out-of-order callbacks are discarded). It reports
-	// whether the row was updated.
-	UpdateStatus(ctx context.Context, name string, o Observed, generation int64) (bool, error)
-	SoftDelete(ctx context.Context, name string, expectedVersion int64, a *AuditMeta) error
+// projectWorkerListRow reduces one list row to the requested view.
+func projectWorkerListRow(resp WorkerResponse, views workerFields) any {
+	switch views {
+	case workerFieldsSpec:
+		return resp.SpecView()
+	case workerFieldsStatus:
+		return resp.StatusView()
+	default: // workerFieldsSpecStatus
+		return resp.SpecStatusView()
+	}
 }
 
-// IdemRecord is the stored first response for an Idempotency-Key
-// (ops.idempotency_keys).
-type IdemRecord struct {
-	WorkerName  string
-	RequestHash string
-	Status      int
-	Body        []byte
-	// Replayable reports whether Body is the complete first response and can
-	// be replayed byte-for-byte (B13-8). When the first response exceeded the
-	// capture limit the store keeps no body; ResourceRef/ResponseHash then
-	// drive reference replay.
-	Replayable   bool
-	ResourceRef  string
-	ResponseHash string
-	CreatedAt    time.Time
-	ExpiresAt    time.Time
+// CreateWorkerRequest mirrors the controller's create body (same field set
+// and tags) so a client can POST the same payload to either service.
+type CreateWorkerRequest struct {
+	Env                          map[string]string                  `json:"env,omitempty"`
+	Name                         string                             `json:"name"`
+	WorkerName                   string                             `json:"workerName,omitempty"`
+	Model                        string                             `json:"model,omitempty"`
+	SubagentModel                string                             `json:"subagentModel,omitempty"`
+	LlmStreamFirstContentTimeout string                             `json:"llmStreamFirstContentTimeout,omitempty"`
+	LlmStreamIdleTimeout         string                             `json:"llmStreamIdleTimeout,omitempty"`
+	ModelProvider                string                             `json:"modelProvider,omitempty"`
+	Runtime                      string                             `json:"runtime,omitempty"`
+	Image                        string                             `json:"image,omitempty"`
+	Identity                     string                             `json:"identity,omitempty"`
+	Soul                         string                             `json:"soul,omitempty"`
+	Agents                       string                             `json:"agents,omitempty"`
+	Skills                       []string                           `json:"skills,omitempty"`
+	RemoteSkills                 []adapter.RemoteSkillSource        `json:"remoteSkills,omitempty"`
+	McpServers                   []adapter.MCPServer                `json:"mcpServers,omitempty"`
+	Package                      string                             `json:"package,omitempty"`
+	Expose                       []adapter.ExposePort               `json:"expose,omitempty"`
+	ChannelPolicy                *adapter.ChannelPolicySpec         `json:"channelPolicy,omitempty"`
+	Resources                    *adapter.AgentResourceRequirements `json:"resources,omitempty"`
+	LlmMaxRetries                string                             `json:"llmMaxRetries,omitempty"`
+	LlmBackoffBase               string                             `json:"llmBackoffBase,omitempty"`
+	LlmBackoffCap                string                             `json:"llmBackoffCap,omitempty"`
+	LlmMaxConcurrent             string                             `json:"llmMaxConcurrent,omitempty"`
+	LlmMaxQpm                    string                             `json:"llmMaxQpm,omitempty"`
+	LlmRateLimitPause            string                             `json:"llmRateLimitPause,omitempty"`
+	LlmRateLimitJitter           string                             `json:"llmRateLimitJitter,omitempty"`
+	LlmAcquireTimeout            string                             `json:"llmAcquireTimeout,omitempty"`
+	ContainerManaged             *bool                              `json:"containerManaged,omitempty"`
+	State                        *string                            `json:"state,omitempty"` // desired lifecycle state: Running, Sleeping, Stopped
 }
 
-// IdemPut is the first response persisted for one Idempotency-Key (B13-8).
-// Body may be empty when Replayable is false; ResourceRef and ResponseHash
-// then carry the reference-replay semantics for that key.
-type IdemPut struct {
-	RequestHash  string
-	WorkerName   string
-	Status       int
-	Body         []byte
-	Replayable   bool
-	ResourceRef  string
-	ResponseHash string
-	TTL          time.Duration
-}
-
-// IdemStore is the 24h idempotency-key store. Keys are scoped to the caller;
-// a record also binds the normalized request hash so a different body with
-// the same key conflicts instead of replaying the first response.
-type IdemStore interface {
-	Get(ctx context.Context, principal, key string) (*IdemRecord, error)
-	Put(ctx context.Context, principal, key string, p IdemPut) error
-}
+// Inbound status report — re-exported for handler use (58 §5).
+type StatusReport = adapter.StatusReport
