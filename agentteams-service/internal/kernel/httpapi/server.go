@@ -1,4 +1,4 @@
-// Package httpapi serves the kernel health face:
+// Package httpapi serves the kernel health face (任务书 §2.6):
 //
 //   - GET /healthz → 200 {"status":"ok"} while the process is alive
 //   - GET /readyz  → aggregates the ready checks (DB + modules); any
@@ -52,39 +52,10 @@ func (s *Server) AddReadyCheck(name string, fn func(ctx context.Context) module.
 	s.checks = append(s.checks, namedCheck{name: name, fn: fn})
 }
 
-// maxRequestBodyBytes bounds every request body before a handler decodes
-// it (a worker create carries soul/agents text; 1 MiB is far above the
-// observed payloads). Without it a single client could make the process
-// buffer an arbitrarily large JSON document.
-const maxRequestBodyBytes = 1 << 20
-
 // Handler returns the middleware-wrapped face (request ID → panic
-// recovery → access log → body limit → routes).
+// recovery → access log → routes).
 func (s *Server) Handler() http.Handler {
-	return s.requestID(s.recoverPanic(s.accessLog(s.limitBody(s.mux))))
-}
-
-// HealthHandler returns the middleware-wrapped face with only /healthz
-// and /readyz mounted (same checks as Handler). The UDS socket must stay
-// health-only (uds package doc) even though the TCP face carries the full
-// route tree, so the socket mounts this entry, not Handler.
-func (s *Server) HealthHandler() http.Handler {
-	m := http.NewServeMux()
-	m.HandleFunc("/healthz", s.handleHealthz)
-	m.HandleFunc("/readyz", s.handleReadyz)
-	return s.requestID(s.recoverPanic(s.accessLog(s.limitBody(m))))
-}
-
-// limitBody wraps the body in http.MaxBytesReader. Handlers surface the
-// read error as their normal 400 invalid_request; the connection is closed
-// by the server after the response (MaxBytesReader's contract).
-func (s *Server) limitBody(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Body != nil {
-			r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
-		}
-		next.ServeHTTP(w, r)
-	})
+	return s.requestID(s.recoverPanic(s.accessLog(s.mux)))
 }
 
 // --- routes ---
@@ -103,7 +74,7 @@ type checkOut struct {
 	Detail string `json:"detail,omitempty"`
 }
 
-// readyOut is the non-ok /readyz body (status "degraded",
+// readyOut is the non-ok /readyz body (任务书 §2.6: status "degraded",
 // per-check detail, 503 only when some check is down).
 type readyOut struct {
 	Status string              `json:"status"`

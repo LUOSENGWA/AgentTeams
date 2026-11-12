@@ -1,5 +1,0 @@
--- DEPRECATED (R1-2, O4): the goose-based bootstrap (CREATE DATABASE for the
--- res/ops schemas) was removed. The installer pre-creates the schemas and
--- the self-contained runner (internal/kernel/db) applies in-schema DDL
--- only. This file is kept for reference; it is not embedded and is never
--- applied.
