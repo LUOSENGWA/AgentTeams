@@ -1,10 +1,13 @@
-// Command agentteams-service is the service entrypoint.
+// Command agentteams-service is the R1 service kernel (58 号): the
+// res.workers mirror, the five public worker routes and the internal
+// status face.
 //
-// Boot order: config → log → db → migrate → module registry
-// (kernel noop proves the lifecycle chain) → business wiring (resources
-// store/handlers + identity review cache) → httpapi + uds health faces →
-// wait for signal → graceful shutdown (HTTP faces first, then modules in
-// reverse, then the DB pools deferred).
+// G1 dual mode (58 §6): with --enabled=false (the default) the process
+// validates its configuration, touches neither database nor controller,
+// and exits 0 — the controller keeps serving the API byte-for-byte.
+// Enabled, it migrates the res/ops schemas (forward-only, leased), opens
+// the pools, starts the module registry (outbox dispatcher, token-review
+// cache) and serves the service face on the same public contract.
 //
 // Exit codes: 2 for configuration errors, 1 for runtime errors, 0 for a
 // clean shutdown (and for G1 disabled mode, which boots nothing).
@@ -12,72 +15,27 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
-	"database/sql"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
-	"strconv"
-	"strings"
 	"syscall"
 	"time"
 
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/adapter"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/audit"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/config"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/db"
-	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/gate"
-	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/httpapi"
-	idemstore "github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/idem"
-	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/identity"
-	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/lease"
-	klog "github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/log"
-	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/module"
-	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/notify"
-	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/operations"
-	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/opsqual"
+	khttp "github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/http"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/httputil"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/idem"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/modules"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/outbox"
-	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/policy"
-	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/supervisor"
-	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/uds"
-	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/anchors"
-	cfgmod "github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/config"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/resources"
-	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/selfupdate"
-	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/task"
-	"github.com/agentscope-ai/AgentTeams/agentteams-service/modules/powercontext"
 )
-
-// waitForPCHealthy polls the restarted PowerContext adapter until /health/ready
-// answers or the deadline expires; the adapter needs a few seconds to spawn
-// the PC server and bind the UDS after Start.
-func waitForPCHealthy(ctx context.Context, mod *powercontext.Module, timeout time.Duration) string {
-	deadline := time.Now().Add(timeout)
-	last := module.Health{Status: module.StatusDown, Detail: "not started"}
-	for time.Now().Before(deadline) {
-		if err := ctx.Err(); err != nil {
-			return err.Error()
-		}
-		last = mod.Health(ctx)
-		if last.Status == module.StatusOK {
-			return ""
-		}
-		time.Sleep(500 * time.Millisecond)
-	}
-	return string(last.Status) + ": " + last.Detail
-}
-
-func errString(err error) string {
-	if err == nil {
-		return ""
-	}
-	return err.Error()
-}
 
 func main() {
 	os.Exit(run(os.Args[1:]))
@@ -87,669 +45,121 @@ func main() {
 func run(args []string) int {
 	cfg, err := config.Load(args)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "config:", err)
+		fmt.Fprintln(os.Stderr, "agentteams-service:", err)
 		return 2
 	}
 	if err := cfg.Validate(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		fmt.Fprintln(os.Stderr, "agentteams-service:", err)
 		return 2
 	}
-	lg, err := klog.New(cfg.LogLevel, os.Stdout)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "log:", err)
-		return 2
-	}
+	lg := newLogger(cfg.LogLevel)
 
+	// G1 mode 1 (58 §6): disabled = the controller's current state.
 	if !cfg.Enabled {
-		lg.Info("service disabled (G1 dual mode); nothing to do",
-			"hint", "set "+config.EnvEnabled+"=true to serve the worker API")
+		lg.Info("agentteams-service disabled (G1 mode 1): the controller keeps serving the API; nothing to do")
 		return 0
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	// ops-schema SQL (audit, idempotency, outbox) is schema-qualified with
-	// the schema named by the OPS DSN, the same schema migrations create
-	// the ops tables in. Parse it once at boot so a DSN without a database
-	// segment fails fast instead of misdirecting writes at runtime.
-	if cfg.OpsDSN != "" {
-		opsSchema, err := db.SchemaOf(cfg.OpsDSN)
-		if err != nil {
-			lg.Error("parse ops schema", "err", err)
-			return 1
-		}
-		opsqual.Set(opsSchema)
-		lg.Info("ops schema", "schema", opsSchema)
+	// Forward-only migrations under the kernel:upgrade lease (58 §4).
+	if err := db.Migrate(ctx, cfg.ResDSN, cfg.OpsDSN, cfg.ServiceID, lg); err != nil {
+		lg.Error("migration failed", "err", err)
+		return 1
 	}
-
-	pools, err := db.OpenAllWithMem(ctx, cfg.ResDSN, cfg.OpsDSN, cfg.WorkDSN, cfg.CfgDSN, cfg.MemDSN)
+	pools, err := db.OpenAll(ctx, cfg.ResDSN, cfg.OpsDSN)
 	if err != nil {
-		lg.Error("open database pools", "err", err)
+		lg.Error("open database pools failed", "err", err)
 		return 1
 	}
 	defer pools.Close()
-	// shutdownHooks release process-scoped resources (e.g. the scheduler /
-	// scanner / notify runtime leases) so a replacement instance can fail over
-	// without waiting for the lease TTL.
-	var shutdownHooks []func(context.Context)
-	// pcModule is the registered PowerContext module (A5); the module-update
-	// health probe reconfigures and restarts it onto the activated bundle.
-	var pcModule *powercontext.Module
-	// A3 health-to-process probe for supervised module activations (set when
-	// the taskforge supervisor starts).
-	var processProbe module.ProcessProbe
 
-	if err := db.MigrateAllWithMem(ctx, cfg.ResDSN, cfg.OpsDSN, cfg.WorkDSN, cfg.CfgDSN, cfg.MemDSN, cfg.ServiceID, lg); err != nil {
-		lg.Error("run migrations", "err", err)
+	adapterClient := adapter.New(cfg.ControllerURL, cfg.InternalToken, nil)
+	reviewer := auth.NewReviewer(adapterClient.TokenReview)
+	deps := &modules.Deps{
+		Config:     cfg,
+		Log:        lg,
+		Res:        pools.Res,
+		Ops:        pools.Ops,
+		Adapter:    adapterClient,
+		Reviewer:   reviewer,
+		Authorizer: auth.NewAuthorizer(),
+		Audit:      audit.NewMySQLSink(pools.Ops, lg),
+		Idem:       idem.NewMySQL(pools.Ops),
+		Outbox:     outbox.NewMySQL(pools.Ops),
+	}
+
+	registry := modules.NewRegistry()
+	if err := registry.Register(resources.New(deps)); err != nil {
+		lg.Error("module registration failed", "err", err)
 		return 1
 	}
-
-	// --- business wiring (R1 resources slice) -------------------------
-	//
-	// The store's transactions run on the res pool and address the ops
-	// tables with schema-qualified names, so the ResDSN account must hold
-	// INSERT/SELECT on ops (deployment prerequisite).
-	store := resources.NewSQLStore(pools.Res)
-	reviewClient := adapter.New(cfg.ControllerURL, cfg.InternalToken)
-	reviews := identity.NewCache(reviewClient)
-
-	idemStore := idemstore.NewSQLStore(pools.Res)
-	handler := &resources.Handler{
-		Store:          store,
-		Idem:           idemStore,
-		Log:            lg.With("component", "resources"),
-		DefaultRuntime: cfg.DefaultWorkerRuntime,
-		DefaultModel:   cfg.DefaultModel,
-		Auditor:        &denyAuditor{db: pools.Res, log: lg.With("component", "audit")},
-	}
-
-	proxy := &resources.Proxy{
-		Store:         store,
-		ControllerURL: cfg.ControllerURL,
-		Log:           lg.With("component", "proxy"),
-	}
-	status := &resources.StatusHandler{Store: store, Log: lg.With("component", "status")}
-	dispatcher := &outbox.Dispatcher{
-		DB:       pools.Ops,
-		Client:   reviewClient,
-		Interval: cfg.OutboxInterval,
-		Log:      lg.With("component", "outbox"),
-	}
-
-	// get-by-name cache-aside: the controller is authoritative
-	// for execution state and existence; an unreachable controller degrades
-	// to the stored row.
-	handler.ResolveExecution = func(ctx context.Context, name string) (resources.Observed, int64, bool, error) {
-		ex, err := reviewClient.Execution(ctx, name)
-		if err != nil {
-			if errors.Is(err, adapter.ErrNotFound) {
-				return resources.Observed{}, 0, false, nil
-			}
-			return resources.Observed{}, 0, false, err
-		}
-		return resources.Observed{
-			Phase:            ex.Phase,
-			ContainerState:   ex.ContainerState,
-			MatrixUserID:     ex.MatrixUserID,
-			RoomID:           ex.RoomID,
-			Message:          ex.Message,
-			LastActiveAt:     parseObservedTime(ex.LastActiveAt),
-			AgentStatus:      ex.AgentStatus,
-			RunningTaskCount: ex.RunningTaskCount,
-			LastRunAt:        parseObservedTime(ex.LastRunAt),
-			LastFinishAt:     parseObservedTime(ex.LastFinishAt),
-		}, ex.Generation, true, nil
-	}
-
-	reg := module.NewRegistry()
-	if err := reg.Register(&noopModule{id: "kernel-noop"}); err != nil {
-		lg.Error("register noop module", "err", err)
+	host := khttp.NewHost(deps)
+	if err := registry.InitAll(ctx, host); err != nil {
+		lg.Error("module init failed", "err", err)
 		return 1
 	}
-	if cfg.PowerContextEnabled {
-		// PC server shutdown (uvicorn lifespan + SQLite) can exceed the kernel's
-		// default shutdown window; give the module a bounded longer stop wait.
-		pcStopWait := cfg.ShutdownTimeout
-		if pcStopWait < 45*time.Second {
-			pcStopWait = 45 * time.Second
-		}
-		pc := &powercontext.Module{
-			Dir: cfg.PowerContextDir, Python: cfg.PowerContextPython,
-			Socket: cfg.PowerContextSocket, StopWait: pcStopWait,
-			Logger: lg.With("component", "powercontext"),
-		}
-		if err := reg.Register(pc); err != nil {
-			lg.Error("register PowerContext module", "err", err)
-			return 1
-		}
-		pcModule = pc
-	}
-	if err := reg.InitAll(ctx); err != nil {
-		lg.Error("init modules", "err", err)
+	if err := registry.StartAll(ctx); err != nil {
+		lg.Error("module start failed", "err", err)
 		return 1
 	}
-	if err := reg.StartAll(ctx); err != nil {
-		lg.Error("start modules", "err", err)
-		return 1
-	}
+	go reviewer.StartCleanup(ctx)
 
-	api := httpapi.New(lg.With("component", "http"))
-	// Module-update freeze: module routes answer 503 while an activation runs.
-	writeGate := gate.New()
-	api.AddReadyCheck("db", func(ctx context.Context) module.Health {
-		if err := pools.Health(ctx); err != nil {
-			// Detail must stay DSN-free: /readyz is unauthenticated and a
-			// raw driver error can carry host/port/user. The full
-			// error stays in the server log for diagnosis.
-			lg.Warn("readyz db check failed", "err", err)
-			return module.Health{Status: module.StatusDown, Detail: "database unreachable"}
-		}
-		return module.Health{Status: module.StatusOK}
-	})
-	api.AddReadyCheck("modules", reg.HealthAll)
+	// Kernel route: the module manifest (29 §0 "模块清单 + 状态").
+	host.InternalMux().Handle("GET /internal/v1/modules", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		httputil.WriteJSON(w, http.StatusOK, struct {
+			Modules []modules.Info `json:"modules"`
+		}{Modules: registry.List()})
+	}))
 
-	// PowerContext anchor registry + internal UDS proxy (A5). The proxy is
-	// only mounted when the anchor registry is available: without it the
-	// scope/actor guards would have nothing to check against.
-	internalAuth := func(h http.Handler) http.Handler {
-		return httpapi.InternalAuth(cfg.InternalToken, config.ReplayWindow, nil, h)
-	}
-	var anchorStore *anchors.Store
-	if pools.Mem != nil {
-		anchorStore = &anchors.Store{DB: pools.Mem}
-		anchorHandler := &anchors.Handler{Store: anchorStore}
-		api.Mount("POST /internal/v1/mem/anchors", internalAuth(http.HandlerFunc(anchorHandler.UpsertHTTP)))
-		api.Mount("GET /internal/v1/mem/anchors/by-scope/{pc_scope_id}", internalAuth(http.HandlerFunc(anchorHandler.ByScopeHTTP)))
-		api.Mount("GET /internal/v1/mem/anchors/{anchor_type}/{anchor_id}", internalAuth(http.HandlerFunc(anchorHandler.GetHTTP)))
-	}
-	if cfg.PowerContextProxyEnabled {
-		if anchorStore == nil {
-			lg.Warn("refusing to mount PowerContext proxy", "reason", "proxy enabled but mem schema/anchor registry unavailable")
-		} else {
-			pcProxy := &powercontext.Proxy{
-				Socket: cfg.PowerContextSocket, ScopeGuard: anchorStore,
-				ActorScopes: anchorStore, RequireActor: cfg.PowerContextRequireActor,
-			}
-			api.Mount("/internal/v1/mem/", internalAuth(pcProxy.Handler()))
-		}
-	}
+	server := khttp.NewServer(host, lg)
+	server.Ready = pools.Health
 
-	// Public face: every native route resolves the caller through the
-	// controller token-review cache, so handlers only see an
-	// authenticated identity.
-	authed := identity.Middleware(reviews)
-	api.Mount("POST /api/v1/workers", authed(handler.CreateHTTP()))
-	api.Mount("GET /api/v1/workers", authed(handler.ListHTTP()))
-	api.Mount("GET /api/v1/workers/{name}", authed(handler.GetHTTP()))
-	// PUT/DELETE keep the controller as write authority and are
-	// forwarded byte-for-byte; the service mirrors the outcome into
-	// res.workers (write-through / status-code rule).
-	api.Mount("PUT /api/v1/workers/{name}", authed(proxy.UpdateHTTP()))
-	api.Mount("DELETE /api/v1/workers/{name}", authed(proxy.DeleteHTTP()))
-	// Controller → service observation writeback: shared bearer +
-	// RFC3339 timestamp inside the ±5min replay window + request id.
-	api.Mount("POST /internal/v1/workers/status",
-		httpapi.InternalAuth(cfg.InternalToken, config.ReplayWindow, nil, status.ReceiveHTTP()))
-
-	// Module internal faces: the controller gateway forwards task calls
-	// with the shared bearer and HMAC claims; config namespaces share the
-	// same guard. The subtree mount is safe next to the exact
-	// /internal/v1/workers/status pattern (ServeMux prefers the more
-	// specific pattern).
-	if pools.Work != nil || pools.Cfg != nil {
-		internalMux := http.NewServeMux()
-		if pools.Work != nil {
-			taskStore := task.NewStore(pools.Work)
-			taskStore.Ops = pools.Ops
-			if pools.Cfg != nil {
-				// config.policy enforcement (quota + approval) for in-process
-				// task routes.
-				taskStore.Policies = &policy.Quota{DB: pools.Cfg}
-				taskStore.ApprovalPolicies = &policy.Approval{DB: pools.Cfg}
-				taskStore.Allowlists = &policy.Allowlist{DB: pools.Cfg}
-			}
-			if cfg.TaskForgeSupervised {
-				token := bootToken()
-				sup := supervisor.New(lg.With("component", "supervisor"))
-				defer sup.Shutdown()
-				socket := filepath.Join(cfg.ModuleSocketDir, "taskforge.sock")
-				spec := supervisor.Spec{
-					ID: "taskforge", SocketPath: socket, Command: []string{cfg.TaskForgeBin},
-					Env: []string{
-						"MODULE_ID=taskforge", "MODULE_SOCKET=" + socket, "MODULE_INTERNAL_TOKEN=" + token,
-						"TASKFORGE_WORK_DSN=" + cfg.WorkDSN, "TASKFORGE_OPS_DSN=" + cfg.OpsDSN,
-						"TASKFORGE_CFG_DSN=" + cfg.CfgDSN,
-						"TASKFORGE_LOG_LEVEL=" + cfg.LogLevel, "TASKFORGE_PROTOCOL_ENFORCE=" + strconv.FormatBool(cfg.ProtocolEnforce),
-					},
-					ReadyTimeout: time.Minute, MaxRestarts: 3,
-				}
-				if err := sup.Start(ctx, spec); err != nil {
-					lg.Error("taskforge supervised start failed; module routes return 503", "err", err)
-				}
-				// A3 health-to-process: on a taskforge activation, restart the
-				// supervised process on the new bytes and wait for readiness.
-				processProbe = func(pctx context.Context, moduleID string) (bool, string) {
-					if moduleID != "taskforge" {
-						return true, ""
-					}
-					if err := sup.Restart(pctx, "taskforge"); err != nil {
-						return false, "restart: " + err.Error()
-					}
-					st, ok := sup.Status("taskforge")
-					if !ok {
-						return false, "process not found after restart"
-					}
-					if st.State != supervisor.StateHealthy {
-						return false, "state=" + string(st.State) + " last_error=" + st.LastError
-					}
-					return true, ""
-				}
-				inject := func(out *http.Request) {
-					task.InjectVerifiedHeaders(out)
-					out.Header.Set("X-Atf-Internal-Token", token)
-				}
-				// 68 §6: per-module proxy limits are configurable; upload routes can
-				// opt into a larger body via AGENTTEAMS_MODULE_PROXY_ROUTE_MAX_BODY
-				// (prefix=bytes,comma-separated).
-				proxyLimits := supervisor.ProxyLimits{}
-				if v := os.Getenv("AGENTTEAMS_MODULE_PROXY_MAX_BODY"); v != "" {
-					if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {
-						proxyLimits.MaxBody = n
-					}
-				}
-				if v := os.Getenv("AGENTTEAMS_MODULE_PROXY_TIMEOUT"); v != "" {
-					if d, err := time.ParseDuration(v); err == nil && d > 0 {
-						proxyLimits.Timeout = d
-					}
-				}
-				if v := os.Getenv("AGENTTEAMS_MODULE_PROXY_ROUTE_MAX_BODY"); v != "" {
-					proxyLimits.RouteMaxBody = map[string]int64{}
-					for _, pair := range strings.Split(v, ",") {
-						kv := strings.SplitN(strings.TrimSpace(pair), "=", 2)
-						if len(kv) != 2 {
-							continue
-						}
-						n, err := strconv.ParseInt(kv[1], 10, 64)
-						if err == nil && n > 0 && strings.HasPrefix(kv[0], "/") {
-							proxyLimits.RouteMaxBody[kv[0]] = n
-						}
-					}
-				}
-				internalMux.Handle("/internal/v1/", sup.ProxyWithLimits("taskforge", inject, proxyLimits))
-				internalMux.HandleFunc("GET /internal/v1/modules", sup.StatusHandler())
-				lg.Info("taskforge supervised (UDS)", "socket", socket)
-			} else {
-				taskHandler := &task.Handler{Store: taskStore, Log: lg.With("component", "task"), ACL: task.NewACLEvaluator(taskStore), ProtocolEnforce: cfg.ProtocolEnforce}
-				taskHandler.RegisterAt(internalMux, "/internal/v1")
-			}
-			if pools.Ops != nil {
-				notifyHandler := &notify.Handler{Store: &notify.Store{DB: pools.Ops}, Log: lg.With("component", "notify")}
-				notifyHandler.RegisterAt(internalMux, "/internal/v1")
-			}
-			if cfg.SchedulerEnabled {
-				// One lease store for the three single-writer roles; holders mirror
-				// the per-role scopes so shutdown can release exactly what we hold.
-				roleLeases := &lease.Store{DB: pools.Ops}
-				roleHolders := map[string]string{
-					lease.ScopeTaskForgeScheduler: cfg.ServiceID,
-					lease.ScopeTaskForgeScanner:   cfg.ServiceID + "-scanner",
-					lease.ScopeTaskForgeNotify:    cfg.ServiceID + "-notify",
-				}
-				shutdownHooks = append(shutdownHooks, func(sctx context.Context) {
-					for scope, holder := range roleHolders {
-						if err := roleLeases.Release(sctx, scope, holder); err != nil {
-							lg.Warn("role lease release", "scope", scope, "err", err)
-						}
-					}
-				})
-				sched := task.NewScheduler(taskStore, roleLeases)
-				sched.Holder = cfg.ServiceID
-				if cfg.SchedulerInterval > 0 {
-					sched.Interval = cfg.SchedulerInterval
-				}
-				if cfg.SchedulerGrace > 0 {
-					sched.Grace = cfg.SchedulerGrace
-				}
-				scanner := task.NewScanner(taskStore, roleLeases)
-				scanner.Holder = cfg.ServiceID + "-scanner"
-				scanner.Interval = cfg.SchedulerInterval
-				// A3: freeze background work while a module activation holds the
-				// global upgrade lease (the HTTP write gate already returns 503).
-				paused := func(pctx context.Context) bool {
-					held, err := db.UpgradeLeaseHeld(pctx, pools.Ops)
-					if err != nil {
-						lg.Warn("upgrade lease probe", "err", err)
-						return false
-					}
-					return held
-				}
-				sched.Paused = paused
-				scanner.Paused = paused
-				go task.RunWorker(ctx, sched, scanner, cfg.SchedulerInterval)
-				publisher := &notify.Publisher{
-					Work: pools.Work, Ops: pools.Ops,
-					Leases: roleLeases, Holder: cfg.ServiceID + "-notify",
-					Paused: paused,
-					Channels: map[string]notify.Channel{
-						"webhook": &notify.WebhookChannel{},
-						"log":     &notify.LogChannel{Log: lg.With("component", "notify")},
-					},
-					Log:            lg.With("component", "notify"),
-					DefaultChannel: cfg.NotifyDefaultChannel, DefaultTarget: cfg.NotifyDefaultTarget,
-				}
-				go publisher.Run(ctx, cfg.SchedulerInterval)
-				lg.Info("task scheduler/scanner started", "holder", sched.Holder, "interval", sched.Interval, "grace", sched.Grace)
-			}
-		}
-		if pools.Cfg != nil {
-			cfgHandler := &cfgmod.Handler{Store: cfgmod.NewStore(pools.Cfg)}
-			cfgHandler.RegisterAt(internalMux, "/internal/v1/config")
-		}
-		verifier := &task.ClaimsVerifier{Audience: cfg.ClaimsAudience, Secret: cfg.ClaimsSecret, Previous: cfg.ClaimsSecretPrevious, V0Disabled: cfg.ClaimsV0Disabled}
-		verifier.Deny = claimsDenyAuditor(pools.Res, lg.With("component", "audit"))
-		guarded := task.BearerGuard(cfg.InternalToken, writeGate.Middleware(verifier.Middleware(internalMux)))
-		api.Mount("/internal/v1/", guarded)
-	}
-
-	// Operation catalog (single source for HTTP/CLI/Skill).
-	if cfg.InternalToken != "" {
-		api.Mount("GET /internal/v1/operations", task.BearerGuard(cfg.InternalToken, http.HandlerFunc(operations.ServeHTTP)))
-	}
-
-	// Kernel module manager face (24/55): the controller triggers, the
-	// kernel executes install/activate/rollback. Without an internal token
-	// the endpoints are not exposed.
-	if cfg.ModulesEnabled {
-		if cfg.InternalToken == "" {
-			lg.Warn("modules enabled without internal token; module endpoints not mounted")
-		} else {
-			mgr := &module.Manager{Root: cfg.ModulesDir, AllowedChannels: cfg.ModulesChannels}
-			if pools.Ops != nil {
-				mgr.Recorder = &module.SQLRecorder{DB: pools.Ops}
-			}
-			if cfg.ModulesTrustedKey != "" {
-				key, err := module.LoadPublicKey(cfg.ModulesTrustedKey)
-				if err != nil {
-					lg.Error("load module trusted key", "err", err)
-					return 1
-				}
-				mgr.TrustedKey = key
-			}
-			up := module.NewUpgrader(mgr)
-			up.StopWrites = writeGate.Set
-			// A3: logical bundle backup before migrations/activation. The root is
-			// configurable (object-store backups stay a deployment concern).
-			backupRoot := os.Getenv("AGENTTEAMS_MODULES_BACKUP_DIR")
-			if backupRoot == "" {
-				backupRoot = filepath.Join(cfg.ModulesDir, "backups")
-			}
-			if backupRoot != "" {
-				// A3: bundle backup before migrations/activation. The root is a
-				// deployment-provided object-store mount point; archive + sha256
-				// sidecar let external sync tooling verify the synced object.
-				up.Backup = func(ctx context.Context, moduleID, version string) error {
-					_, err := mgr.ArchiveBackup(ctx, moduleID, version, backupRoot)
-					return err
-				}
-			}
-			// A3 health-to-process: restart the module process onto the activated
-			// bundle, then judge health (registry modules are also checked through
-			// Module.Health by the gate). PowerContext activation points the module
-			// at <modules>/powercontext/<version> and restarts the adapter.
-			healthProbe := module.ProcessProbe(func(pctx context.Context, moduleID string) (bool, string) {
-				if moduleID == "powercontext" && pcModule != nil {
-					current, err := mgr.Current("powercontext")
-					if err != nil || current == "" {
-						return false, "no active powercontext bundle: " + errString(err)
-					}
-					pcDir := filepath.Join(cfg.ModulesDir, "powercontext", current)
-					pcModule.SetDir(pcDir)
-					if python, err := powercontext.EnsureVenv(pcDir, pcModule.Python); err != nil {
-						return false, "powercontext venv: " + err.Error()
-					} else if python != pcModule.Python {
-						pcModule.SetPython(python)
-					}
-					if err := pcModule.Stop(pctx); err != nil {
-						return false, "powercontext stop: " + err.Error()
-					}
-					if err := pcModule.Start(pctx); err != nil {
-						return false, "powercontext start: " + err.Error()
-					}
-					if detail := waitForPCHealthy(pctx, pcModule, 45*time.Second); detail != "" {
-						return false, "powercontext health: " + detail
-					}
-					return true, ""
-				}
-				if processProbe != nil {
-					return processProbe(pctx, moduleID)
-				}
-				return true, ""
-			})
-			up.Health = module.HealthGate(reg, healthProbe)
-			if pools.Ops != nil {
-				holder := cfg.ServiceID
-				up.Lease = func(ctx context.Context) (func(), error) {
-					return db.AcquireUpgradeLease(ctx, pools.Ops, holder, module.UpgradeLeaseTTL)
-				}
-			}
-			su := &selfupdate.Handler{Manager: mgr, Upgrader: up, Log: lg.With("component", "selfupdate")}
-			guard := func(h http.Handler) http.Handler { return task.BearerGuard(cfg.InternalToken, h) }
-			api.Mount("POST /internal/v1/self/update", guard(http.HandlerFunc(su.Update)))
-			api.Mount("GET /internal/v1/self/modules", guard(http.HandlerFunc(su.Modules)))
-			api.Mount("POST /internal/v1/self/rollback", guard(http.HandlerFunc(su.Rollback)))
-			lg.Info("module manager enabled", "root", cfg.ModulesDir)
-		}
-	}
-
-	tcpSrv := &http.Server{
+	srv := &http.Server{
 		Addr:              cfg.ListenAddr,
-		Handler:           api.Handler(),
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      60 * time.Second,
-		IdleTimeout:       120 * time.Second,
-		// Default is 1 MiB of headers; worker requests carry a bearer token
-		// and small custom headers, so 64 KiB is already generous.
-		MaxHeaderBytes: 64 << 10,
+		Handler:           server.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
 	}
-	var udsSrv *uds.Server
-	if cfg.UDS != "" {
-		udsSrv = uds.New(cfg.UDS, api.HealthHandler(), lg.With("component", "uds"))
-		if err := udsSrv.Listen(); err != nil {
-			lg.Error("uds listen", "err", err)
-			return 1
-		}
-		go udsSrv.Serve()
-	}
-
-	// The outbox dispatcher is the only writer of provision/deprovision
-	// deliveries. Run it on a child context so shutdown can stop it even on
-	// the listen-error path.
-	// Expired idempotency rows ride the dispatcher cadence: same
-	// process, same interval, no separate scheduler.
+	errCh := make(chan error, 1)
 	go func() {
-		ticker := time.NewTicker(time.Hour)
-		defer ticker.Stop()
-		for {
-			if n, err := idemStore.DeleteExpired(ctx); err != nil {
-				lg.Warn("idempotency cleanup failed", "err", err)
-			} else if n > 0 {
-				lg.Info("idempotency rows expired", "rows", n)
-			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-			}
+		lg.Info("agentteams-service listening", "addr", cfg.ListenAddr, "uds", cfg.UDS)
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
 		}
 	}()
 
-	dispCtx, cancelDispatcher := context.WithCancel(ctx)
-	defer cancelDispatcher()
-	dispDone := make(chan struct{})
-	go func() {
-		defer close(dispDone)
-		dispatcher.Run(dispCtx)
-	}()
-
-	listenErr := make(chan error, 1)
-	go func() {
-		if err := tcpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			listenErr <- err
-		}
-	}()
-
-	lg.Info("service started",
-		"service_id", cfg.ServiceID,
-		"listen", cfg.ListenAddr,
-		"uds", cfg.UDS,
-		"controller", cfg.ControllerURL)
-
-	// Graceful shutdown: HTTP faces first, then modules in reverse,
-	// then the DB pools (deferred). Bounded by ShutdownTimeout.
-	shutdown := func() {
-		sctx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
-		defer cancel()
-		if err := tcpSrv.Shutdown(sctx); err != nil {
-			lg.Warn("http shutdown incomplete (forced)", "err", err)
-		}
-		if udsSrv != nil {
-			if err := udsSrv.Shutdown(sctx); err != nil {
-				lg.Warn("uds shutdown incomplete (forced)", "err", err)
-			}
-		}
-		if err := reg.StopAll(sctx); err != nil {
-			lg.Warn("module stop", "err", err)
-		}
-		cancelDispatcher()
-		select {
-		case <-dispDone:
-		case <-time.After(2 * time.Second):
-			lg.Warn("outbox dispatcher did not stop in time")
-		}
-		for _, hook := range shutdownHooks {
-			hook(sctx)
-		}
-	}
-
-	code := 0
 	select {
 	case <-ctx.Done():
 		lg.Info("shutdown signal received", "timeout", cfg.ShutdownTimeout)
-	case err := <-listenErr:
+	case err := <-errCh:
 		lg.Error("http server failed", "err", err)
-		code = 1
 	}
-	shutdown()
-	lg.Info("service stopped")
-	return code
+
+	// Graceful shutdown: drain HTTP first (bounded by ShutdownTimeout),
+	// then stop modules in reverse registration order, then the pools
+	// (deferred).
+	sctx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+	defer cancel()
+	if err := srv.Shutdown(sctx); err != nil {
+		lg.Warn("http drain timed out", "err", err)
+	}
+	registry.StopAll(context.Background())
+	lg.Info("agentteams-service stopped")
+	return 0
 }
 
-// denyAuditor persists handler rejections (4xx/5xx decisions) to
-// ops.audit_events (every decision is auditable). It is best-effort:
-// an audit failure is logged but never changes the client-visible response.
-type denyAuditor struct {
-	db  *sql.DB
-	log *slog.Logger
-}
-
-func (d *denyAuditor) Deny(ctx context.Context, meta *resources.AuditMeta, code, reason string) error {
-	if meta == nil {
-		meta = &resources.AuditMeta{}
+func newLogger(level string) *slog.Logger {
+	var lvl slog.Level
+	switch level {
+	case "debug":
+		lvl = slog.LevelDebug
+	case "warn":
+		lvl = slog.LevelWarn
+	case "error":
+		lvl = slog.LevelError
+	default:
+		lvl = slog.LevelInfo
 	}
-	tx, err := d.db.BeginTx(ctx, nil)
-	if err != nil {
-		d.log.Warn("audit deny: begin", "err", err)
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	if err := audit.Record(ctx, tx, audit.Event{
-		RequestID:       meta.RequestID,
-		ActorType:       meta.ActorType,
-		ActorID:         meta.ActorID,
-		OnBehalfOfType:  meta.OnBehalfOfType,
-		OnBehalfOfID:    meta.OnBehalfOfID,
-		TeamUID:         meta.TeamUID,
-		ProjectUID:      meta.ProjectUID,
-		TaskID:          meta.TaskID,
-		Action:          meta.Action,
-		Decision:        "deny",
-		DenyReason:      truncate(reason+" ("+code+")", 255),
-		TokenJTI:        meta.TokenJTI,
-		Client:          meta.Client,
-		ResourceVersion: meta.ResourceVersion,
-	}, time.Now().UTC()); err != nil {
-		d.log.Warn("audit deny: record", "err", err)
-		return err
-	}
-	return tx.Commit()
-}
-
-// parseObservedTime parses the controller's RFC3339 status timestamps; an
-// empty or malformed value is "not reported" (nil).
-func parseObservedTime(raw string) *time.Time {
-	if raw == "" {
-		return nil
-	}
-	t, err := time.Parse(time.RFC3339Nano, raw)
-	if err != nil {
-		return nil
-	}
-	return &t
-}
-
-func truncate(s string, max int) string {
-	if len(s) <= max {
-		return s
-	}
-	return s[:max]
-}
-
-// noopModule proves the module lifecycle chain end-to-end: R1 registers
-// only a noop module.
-type noopModule struct{ id string }
-
-func (m *noopModule) ID() string                      { return m.id }
-func (m *noopModule) Init(ctx context.Context) error  { return nil }
-func (m *noopModule) Start(ctx context.Context) error { return nil }
-func (m *noopModule) Stop(ctx context.Context) error  { return nil }
-func (m *noopModule) Health(ctx context.Context) module.Health {
-	return module.Health{Status: module.StatusOK}
-}
-
-// claimsDenyAuditor records a failed claims verification in
-// ops.audit_events. It is best effort: an audit failure is logged and
-// never changes the 401 the client sees.
-func claimsDenyAuditor(db *sql.DB, log *slog.Logger) func(context.Context, *http.Request, error) {
-	return func(ctx context.Context, r *http.Request, verifyErr error) {
-		tx, err := db.BeginTx(ctx, nil)
-		if err != nil {
-			log.Warn("claims deny audit: begin", "err", err)
-			return
-		}
-		defer func() { _ = tx.Rollback() }()
-		meta := audit.Event{
-			RequestID: r.Header.Get("X-Request-Id"), ActorType: r.Header.Get("X-Atf-Actor-Type"),
-			ActorID: r.Header.Get("X-Atf-Actor"), Action: "auth.claims", Decision: "deny",
-			DenyReason: verifyErr.Error(), TokenJTI: r.Header.Get("X-Atf-Token-Jti"),
-			Client: r.UserAgent(),
-		}
-		if err := audit.Record(ctx, tx, meta, time.Now().UTC()); err != nil {
-			log.Warn("claims deny audit: record", "err", err)
-			return
-		}
-		if err := tx.Commit(); err != nil {
-			log.Warn("claims deny audit: commit", "err", err)
-		}
-	}
-}
-
-// bootToken returns a per-boot random module internal token (design 60).
-func bootToken() string {
-	var b [32]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return hex.EncodeToString([]byte(time.Now().Format(time.RFC3339Nano)))
-	}
-	return hex.EncodeToString(b[:])
+	return slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: lvl}))
 }

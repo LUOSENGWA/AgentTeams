@@ -1,178 +1,76 @@
 package resources
 
-// The controller -> service observed-state writeback.
-//
-// POST /internal/v1/workers/status is the batch route the controller uses
-// to report execution state (phase, container state, Matrix identity, room,
-// heartbeat and task counters). The handler maps every entry to one
-// Store.UpdateStatus call, which writes observed_* columns only: generation,
-// spec_hash, version and the outbox are untouched, and a callback whose
-// generation is older than the stored one is discarded by the store's
-// generation predicate (out-of-order protection).
-//
-// The route carries no authentication of its own: it is served by the
-// internal face, where httpapi.InternalAuth guards the whole /internal/v1
-// prefix (never exposed publicly).
-
 import (
+	"bytes"
 	"encoding/json"
-	"fmt"
-	"log/slog"
+	"io"
 	"net/http"
-	"time"
 
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/adapter"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/httputil"
 )
 
-// StatusHandler serves the controller status writeback.
-type StatusHandler struct {
-	Store Store
-	// Log is the handler logger; nil -> slog.Default().
-	Log *slog.Logger
-	// Now is the handler clock; nil -> time.Now. The Store stamps the row
-	// timestamps itself, so this exists for symmetry with the other handlers
-	// and for tests.
-	Now func() time.Time
-}
-
-// Register mounts the writeback route on mux.
-func (h *StatusHandler) Register(m *http.ServeMux) {
-	m.HandleFunc("POST /internal/v1/workers/status", h.receive)
-}
-
-// statusReport is the batch request body:
-//
-//	{"workers":[{"name":"w1","generation":3,"phase":"Running"}]}
-type statusReport struct {
-	Workers []statusWorker `json:"workers"`
-}
-
-// statusWorker is one entry of the batch. The JSON tags mirror the
-// controller's execution report (adapter.Execution / WorkerResponse names);
-// encoding/json matches them case-insensitively, so a matrixUserId spelling
-// is accepted too.
-type statusWorker struct {
-	Name             string `json:"name"`
-	Generation       int64  `json:"generation"`
-	Phase            string `json:"phase"`
-	ContainerState   string `json:"containerState,omitempty"`
-	MatrixUserID     string `json:"matrixUserID,omitempty"`
-	RoomID           string `json:"roomID,omitempty"`
-	Message          string `json:"message,omitempty"`
-	LastActiveAt     string `json:"lastActiveAt,omitempty"`
-	AgentStatus      string `json:"agentStatus,omitempty"`
-	RunningTaskCount *int   `json:"runningTaskCount,omitempty"`
-	LastRunAt        string `json:"lastRunAt,omitempty"`
-	LastFinishAt     string `json:"lastFinishAt,omitempty"`
-}
-
-// statusResult is the 200 body: how many rows moved to the reported state
-// and how many stale generations were discarded.
+// statusResult is the POST /internal/v1/workers/status ack. The shape is an
+// R1 choice: 58 freezes the per-report semantics (observed-state write-back
+// with the out-of-order guard), not the ack container.
 type statusResult struct {
-	Updated   int `json:"updated"`
-	Discarded int `json:"discarded"`
+	Received int `json:"received"`
+	Applied  int `json:"applied"`
 }
 
-// receive applies one batch. Validation happens before any write, so a
-// malformed batch never leaves a half-applied set of rows; a store failure
-// aborts the batch with the frozen 500 envelope (the controller resends the
-// whole report — per-row writes are idempotent).
-func (h *StatusHandler) receive(w http.ResponseWriter, r *http.Request) {
-	var report statusReport
-	if err := json.NewDecoder(r.Body).Decode(&report); err != nil {
-		httputil.WriteError(w, http.StatusBadRequest, httputil.CodeInvalidRequest, "invalid JSON: "+err.Error())
+// WorkerStatus applies controller→service observed-state reports (58 §5 —
+// the replacement for the carved-out spec-sync). The body is a single
+// StatusReport or an array of them (58 does not freeze the container
+// shape). Reports with a generation below the stored one are dropped by
+// the store's guard (counted in received, not applied); reports for
+// unknown/soft-deleted workers are dropped the same way.
+//
+// A store error mid-batch answers 500; the already-applied reports keep
+// their effect (the controller re-pushes observed state on the next
+// heartbeat).
+func (h *Handler) WorkerStatus(w http.ResponseWriter, r *http.Request) {
+	const action = "apply worker status"
+	ctx := r.Context()
+
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxProxyBody))
+	if err != nil {
+		h.deny(w, r, action, http.StatusBadRequest, httputil.CodeInvalidRequest, "read request body: "+err.Error())
 		return
 	}
-	updates, err := parseStatusReport(report)
+	reports, err := parseStatusReports(raw)
 	if err != nil {
-		httputil.WriteError(w, http.StatusBadRequest, httputil.CodeInvalidRequest, err.Error())
+		h.deny(w, r, action, http.StatusBadRequest, httputil.CodeInvalidRequest, "invalid JSON: "+err.Error())
 		return
 	}
 
-	var out statusResult
-	for _, u := range updates {
-		updated, err := h.Store.UpdateStatus(r.Context(), u.name, u.observed, u.generation)
+	applied := 0
+	for _, rep := range reports {
+		ok, err := h.Store.ApplyStatus(ctx, rep)
 		if err != nil {
-			h.logger().Error("status writeback failed",
-				"worker", u.name, "generation", u.generation, "err", err,
-				"request_id", httputil.RequestID(r))
-			httputil.WriteError(w, http.StatusInternalServerError, httputil.CodeInternal, "status writeback: internal error")
+			h.deny(w, r, action, http.StatusInternalServerError, httputil.CodeInternal, "apply worker status: "+err.Error())
 			return
 		}
-		if updated {
-			out.Updated++
-		} else {
-			out.Discarded++
+		if ok {
+			applied++
 		}
 	}
-	httputil.WriteJSON(w, http.StatusOK, out)
+	httputil.WriteJSON(w, http.StatusOK, statusResult{Received: len(reports), Applied: applied})
 }
 
-// statusUpdate is one validated report entry.
-type statusUpdate struct {
-	name       string
-	generation int64
-	observed   Observed
-}
-
-// parseStatusReport validates and converts the batch. Times are RFC3339
-// (fractional seconds accepted); an empty string means "not reported" and
-// maps to nil, which the store writes as NULL.
-func parseStatusReport(report statusReport) ([]statusUpdate, error) {
-	out := make([]statusUpdate, 0, len(report.Workers))
-	for i, in := range report.Workers {
-		if in.Name == "" {
-			return nil, fmt.Errorf("workers[%d]: name is required", i)
+// parseStatusReports decodes the status body as an array or a single
+// object (58 leaves the container shape open).
+func parseStatusReports(raw []byte) ([]*adapter.StatusReport, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) > 0 && trimmed[0] == '[' {
+		var out []*adapter.StatusReport
+		if err := json.Unmarshal(trimmed, &out); err != nil {
+			return nil, err
 		}
-		lastActive, err := parseStatusTime(in.LastActiveAt)
-		if err != nil {
-			return nil, fmt.Errorf("workers[%d] %q: lastActiveAt: %w", i, in.Name, err)
-		}
-		lastRun, err := parseStatusTime(in.LastRunAt)
-		if err != nil {
-			return nil, fmt.Errorf("workers[%d] %q: lastRunAt: %w", i, in.Name, err)
-		}
-		lastFinish, err := parseStatusTime(in.LastFinishAt)
-		if err != nil {
-			return nil, fmt.Errorf("workers[%d] %q: lastFinishAt: %w", i, in.Name, err)
-		}
-		out = append(out, statusUpdate{
-			name:       in.Name,
-			generation: in.Generation,
-			observed: Observed{
-				Phase:            in.Phase,
-				ContainerState:   in.ContainerState,
-				MatrixUserID:     in.MatrixUserID,
-				RoomID:           in.RoomID,
-				Message:          in.Message,
-				LastActiveAt:     lastActive,
-				AgentStatus:      in.AgentStatus,
-				RunningTaskCount: in.RunningTaskCount,
-				LastRunAt:        lastRun,
-				LastFinishAt:     lastFinish,
-			},
-		})
+		return out, nil
 	}
-	return out, nil
-}
-
-// parseStatusTime parses one RFC3339 timestamp; "" is "not reported" (nil).
-func parseStatusTime(value string) (*time.Time, error) {
-	if value == "" {
-		return nil, nil
+	var one adapter.StatusReport
+	if err := json.Unmarshal(trimmed, &one); err != nil {
+		return nil, err
 	}
-	t, err := time.Parse(time.RFC3339, value)
-	if err != nil {
-		return nil, fmt.Errorf("invalid RFC3339 timestamp %q: %w", value, err)
-	}
-	t = t.UTC()
-	return &t, nil
-}
-
-// logger returns the configured logger or the process default.
-func (h *StatusHandler) logger() *slog.Logger {
-	if h.Log != nil {
-		return h.Log
-	}
-	return slog.Default()
+	return []*adapter.StatusReport{&one}, nil
 }

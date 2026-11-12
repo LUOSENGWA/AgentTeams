@@ -10,11 +10,10 @@ import (
 	"strings"
 )
 
-// ETagCacheControl mirrors the controller's live value byte for byte
-// (agentteams-controller internal/httputil/etag.go:18). The design doc
-// previously quoted a no-space variant; the implementation is the source
-// of truth — a header-level G1 difference otherwise.
-const ETagCacheControl = "private, max-age=0, must-revalidate"
+// ETagCacheControl is the 58 §1.3 frozen header value for ETag-protected
+// responses (the controller's own value carries spaces after commas; the
+// service follows the 58 contract string verbatim).
+const ETagCacheControl = "private,max-age=0,must-revalidate"
 
 // StrongETag is the spec-only ETag: first 16 bytes of SHA-256 of the exact
 // response body, hex — a pure function of the serialized bytes, identical
@@ -28,7 +27,10 @@ func StrongETag(body []byte) string {
 // BareETag normalizes one entity-tag to its bare opaque form (strip W/
 // and quotes), mirroring the controller.
 func BareETag(raw string) string {
-	tag := strings.TrimPrefix(strings.TrimSpace(raw), "W/")
+	tag := strings.TrimSpace(raw)
+	if strings.HasPrefix(tag, "W/") {
+		tag = strings.TrimPrefix(tag, "W/")
+	}
 	return strings.Trim(tag, `"`)
 }
 
