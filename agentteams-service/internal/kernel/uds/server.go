@@ -1,6 +1,6 @@
 // Package uds serves the internal health face on a Unix domain socket
-// and only the /healthz /readyz routes are ever mounted here
-// (the caller passes httpapi.HealthHandler), the socket is 0600, a stale
+// (任务书 §2.7): only the /healthz /readyz routes are ever mounted here
+// (the caller passes the httpapi handler), the socket is 0600, a stale
 // socket from a crashed instance is removed before listening, and the
 // socket file is removed on shutdown.
 package uds
@@ -57,8 +57,6 @@ func (s *Server) Listen() error {
 	s.srv = &http.Server{
 		Handler:           s.handler,
 		ReadHeaderTimeout: 5 * time.Second,
-		IdleTimeout:       120 * time.Second,
-		MaxHeaderBytes:    64 << 10,
 	}
 	return nil
 }
