@@ -1,0 +1,4 @@
+ALTER TABLE projects
+  ADD COLUMN owner_human_uid CHAR(26) NULL,
+  ADD COLUMN acl_version BIGINT NOT NULL DEFAULT 1,
+  ADD COLUMN workspace_scope VARCHAR(1024) NOT NULL DEFAULT '';
