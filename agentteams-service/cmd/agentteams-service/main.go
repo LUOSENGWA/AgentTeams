@@ -90,6 +90,7 @@ func run(args []string) int {
 	idemStore := idemstore.NewSQLStore(pools.Res)
 	handler := &resources.Handler{
 		Store:          store,
+		Teams:          store,
 		Idem:           idemStore,
 		Log:            lg.With("component", "resources"),
 		DefaultRuntime: cfg.DefaultWorkerRuntime,
@@ -165,6 +166,9 @@ func run(args []string) int {
 	api.Mount("POST /api/v1/workers", authed(handler.CreateHTTP()))
 	api.Mount("GET /api/v1/workers", authed(handler.ListHTTP()))
 	api.Mount("GET /api/v1/workers/{name}", authed(handler.GetHTTP()))
+	// R2-2 read-only teams (native; writes stay on the controller in R1/R2-2).
+	api.Mount("GET /api/v1/teams", authed(handler.ListTeamsHTTP()))
+	api.Mount("GET /api/v1/teams/{name}", authed(handler.GetTeamHTTP()))
 	// D110 = A1: PUT/DELETE keep the controller as write authority and are
 	// forwarded byte-for-byte; the service mirrors the outcome into
 	// res.workers (write-through / status-code rule).
