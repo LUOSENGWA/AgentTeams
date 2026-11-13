@@ -67,8 +67,12 @@ type ServerDeps struct {
 	// TaskForgeGateway is nil unless both TaskForgeURL and the claims secret
 	// are configured. Nil leaves every new T4 route unregistered.
 	TaskForgeGateway *taskforge.Gateway
-	WorkerAgentDir   string // source of builtin agent templates (skill catalog)
-	PluginDir        string // bundled plugin packages (skill catalog plugin source); empty = no plugin entries
+	// TaskForgeTaskListCutover moves GET /api/v1/tasks to the gateway. The
+	// legacy registration is skipped only when both this flag and the gateway
+	// are enabled.
+	TaskForgeTaskListCutover bool
+	WorkerAgentDir           string // source of builtin agent templates (skill catalog)
+	PluginDir                string // bundled plugin packages (skill catalog plugin source); empty = no plugin entries
 }
 
 // HTTPServer serves the unified controller REST API.
@@ -365,7 +369,9 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	projectNameFn := func(r *http.Request) string { return r.PathValue("id") }
 	projectTaskNameFn := func(r *http.Request) string { return r.PathValue("id") + "/" + r.PathValue("taskId") }
 	mux.Handle("GET /api/v1/projects", mw.RequireAuthz(authpkg.ActionList, "project", nil)(http.HandlerFunc(projh.ListProjects)))
-	mux.Handle("GET /api/v1/tasks", mw.RequireAuthz(authpkg.ActionList, "project", nil)(http.HandlerFunc(projh.ListTasks)))
+	if !(deps.TaskForgeTaskListCutover && deps.TaskForgeGateway != nil) {
+		mux.Handle("GET /api/v1/tasks", mw.RequireAuthz(authpkg.ActionList, "project", nil)(http.HandlerFunc(projh.ListTasks)))
+	}
 	mux.Handle("GET /api/v1/projects/{id}/workflow", mw.RequireAuthz(authpkg.ActionGet, "project", projectNameFn)(http.HandlerFunc(projh.GetProjectWorkflow)))
 	mux.Handle("GET /api/v1/projects/{id}/tasks/{taskId}", mw.RequireAuthz(authpkg.ActionGet, "project", projectNameFn)(http.HandlerFunc(projh.GetTaskInspection)))
 	mux.Handle("GET /api/v1/projects/{id}/tasks/{taskId}/traces", mw.RequireAuthz(authpkg.ActionGet, "project", projectNameFn)(http.HandlerFunc(projh.GetTaskTraces)))
@@ -634,7 +640,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// Registered after the public surface; never routed by Higress. The
 	// guard is the shared bearer + replay window, not the public claims
 	// chain (58 §5).
-	registerTaskForgeGateway(mux, mw, deps.TaskForgeGateway)
+	registerTaskForgeGateway(mux, mw, deps.TaskForgeGateway, deps.TaskForgeTaskListCutover)
 	registerInternalRoutes(mux, deps)
 
 	return s
