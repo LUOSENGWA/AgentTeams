@@ -1,7 +1,7 @@
 # agentteams-service R1 operations runbook
 
 Status: R1 (workers only). This is the operator view of the service; the API
-contract and verification evidence are in the service README and tests.
+contract is 58-R1-1 and the evidence log is AgentTeamGuide/state/r1-2/REPORT.md.
 
 ## Configuration
 
@@ -12,10 +12,10 @@ env wins over defaults).
 |---|---|---|---|
 | AGENTTEAMS_SERVICE_RES_DSN | yes | - | res schema DSN. The pool opens every transaction here; ops tables are referenced schema-qualified, so this user must also have ops privileges. |
 | AGENTTEAMS_SERVICE_OPS_DSN | yes | - | ops schema DSN (migrations/health use it). |
-| AGENTTEAMS_SERVICE_LISTEN_ADDR | no | :8080 | TCP listen address (binds all interfaces; put the service behind a gateway in real deployments). |
+| AGENTTEAMS_SERVICE_LISTEN_ADDR | no | 127.0.0.1:8080 | TCP listen address. |
 | AGENTTEAMS_SERVICE_UDS | no | empty | Optional Unix-socket health face (0600). |
-| AGENTTEAMS_SERVICE_CONTROLLER_URL | required when enabled | - | Controller internal API base URL (Validate rejects enabled-without-URL). |
-| AGENTTEAMS_SERVICE_INTERNAL_TOKEN | required when enabled | - | Shared bearer for /internal/v1 (token review, provision, deprovision, execution). |
+| AGENTTEAMS_SERVICE_CONTROLLER_URL | no | empty | Controller base URL. Empty disables the outbox dispatcher and internal client. |
+| AGENTTEAMS_SERVICE_INTERNAL_TOKEN | no | empty | Shared bearer for /internal/v1 (token review, provision, deprovision, execution). |
 | AGENTTEAMS_SERVICE_OUTBOX_INTERVAL | no | 5s | Dispatcher poll interval. |
 | AGENTTEAMS_SERVICE_DEFAULT_WORKER_RUNTIME | no | openclaw | Runtime applied when create omits it. |
 | AGENTTEAMS_SERVICE_DEFAULT_MODEL | no | empty | Model applied when create omits it. |
@@ -33,9 +33,7 @@ env wins over defaults).
 4. Serve TCP (and optional UDS) health and API.
 
 A crash between DDL and the migration record is safe: every file is
-CREATE ... IF NOT EXISTS (or CREATE OR REPLACE VIEW), except the 0024
-ALTER, which is covered by the runner's duplicate-name tolerance
-(see migrate.go).
+CREATE ... IF NOT EXISTS (or CREATE OR REPLACE VIEW).
 
 ## Health
 
@@ -56,7 +54,7 @@ ALTER, which is covered by the runner's duplicate-name tolerance
 | Retry exhaustion | after 5 failed attempts status=dead, attempts=5, last_error kept; no further attempts. |
 
 Retry policy: base 5s, doubling per attempt, cap 5m, dead at 5 attempts
-(kernel constants).
+(kernel constants, 54 §4.4).
 
 ## Outbox statuses
 
@@ -93,9 +91,9 @@ next_attempt_at to NULL, do not edit the payload.
 
 ## R1 known gaps
 
-- team/role and exposedPorts are empty/omitted (no DB columns yet).
+- team/role and exposedPorts are empty/omitted (no DB columns yet; 58 §11).
 - The PUT/DELETE write-through is a transparent proxy; native write authority
-  is R2.
+  is R2 (D110).
 - The dispatcher assumes one instance (no SKIP LOCKED lease); R2 may add it.
 - Spec hashes from the controller and service are not comparable; execution
   refresh uses generation only.
