@@ -54,6 +54,9 @@ type Handler struct {
 	// a controller-side write or delete is reconciled on the next single
 	// read; list never refreshes per row).
 	ResolveExecution ExecutionResolver
+	// Teams enables the R2-2 read-only team routes; nil keeps the R1 route
+	// surface (workers only).
+	Teams TeamStore
 }
 
 // Register mounts the three native routes on mux using Go 1.22
@@ -62,6 +65,10 @@ func (h *Handler) Register(m *http.ServeMux) {
 	m.HandleFunc("POST /api/v1/workers", h.createWorker)
 	m.HandleFunc("GET /api/v1/workers", h.listWorkers)
 	m.HandleFunc("GET /api/v1/workers/{name}", h.getWorker)
+	if h.Teams != nil {
+		m.HandleFunc("GET /api/v1/teams", h.listTeams)
+		m.HandleFunc("GET /api/v1/teams/{name}", h.getTeam)
+	}
 }
 
 // CreateRequest mirrors agentteams-controller internal/server/types.go:10-46

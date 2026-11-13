@@ -18,7 +18,7 @@ func TestR2Schema(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().UTC()
 
-	for _, table := range []string{"teams", "project_teams", "project_members", "project_acl_audit", "project_rooms", "team_rooms"} {
+	for _, table := range []string{"teams", "project_teams", "project_members", "project_acl_audit", "project_rooms", "team_rooms", "team_projections"} {
 		var n int
 		err := h.res.QueryRow("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = ?", table).Scan(&n)
 		if err != nil || n != 1 {

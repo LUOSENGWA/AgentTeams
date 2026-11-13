@@ -32,10 +32,17 @@ func TestMigrateReappliesMissingRecord(t *testing.T) {
 		t.Fatalf("delete ops record: %v", err)
 	}
 	// A newer binary may have recorded a version this build does not embed.
+	// Clear a leftover from a previous failed run first.
+	if _, err := h.res.ExecContext(ctx, "DELETE FROM schema_migrations WHERE version = '9999'"); err != nil {
+		t.Fatalf("clear future version: %v", err)
+	}
 	if _, err := h.res.ExecContext(ctx, "INSERT INTO schema_migrations (version, filename, applied_at) VALUES ('9999', 'future.sql', NOW(6))"); err != nil {
 		t.Fatalf("insert future version: %v", err)
 	}
 
+	t.Cleanup(func() {
+		_, _ = h.res.ExecContext(context.Background(), "DELETE FROM schema_migrations WHERE version = '9999'")
+	})
 	lg := slog.New(slog.NewJSONHandler(io.Discard, nil))
 	if err := db.Migrate(ctx, resDSN, opsDSN, "it-reapply", lg); err != nil {
 		t.Fatalf("Migrate after a lost record: %v", err)

@@ -111,7 +111,7 @@ func TestServiceBinaryEndToEnd(t *testing.T) {
 		t.Fatalf("open res: %v", err)
 	}
 	defer db.Close()
-	for _, stmt := range []string{"DELETE FROM workers", "DELETE FROM ops.outbox", "DELETE FROM ops.audit_events", "DELETE FROM ops.idempotency_keys"} {
+	for _, stmt := range []string{"DELETE FROM team_projections", "DELETE FROM teams", "DELETE FROM workers", "DELETE FROM ops.outbox", "DELETE FROM ops.audit_events", "DELETE FROM ops.idempotency_keys"} {
 		if _, err := db.Exec(stmt); err != nil {
 			t.Fatalf("clean %q: %v", stmt, err)
 		}
@@ -185,6 +185,16 @@ func TestServiceBinaryEndToEnd(t *testing.T) {
 	code, body := get(t, base+"/api/v1/workers", "public-token")
 	if code != http.StatusOK || !strings.Contains(body, `"e2e-w1"`) || !strings.Contains(body, `"total":1`) {
 		t.Fatalf("list = %d %s", code, body)
+	}
+
+	// --- teams read-only routes (R2-2) ------------------------------
+	code, body = get(t, base+"/api/v1/teams", "public-token")
+	if code != http.StatusOK || !strings.Contains(body, `"teams":[]`) || !strings.Contains(body, `"total":0`) {
+		t.Fatalf("teams list = %d %s", code, body)
+	}
+	code, body = get(t, base+"/api/v1/teams/missing", "public-token")
+	if code != http.StatusNotFound || !strings.Contains(body, "not_found") {
+		t.Fatalf("teams get missing = %d %s", code, body)
 	}
 
 	// --- outbox dispatcher delivered provision -----------------------
