@@ -132,6 +132,15 @@ func TestCreateGetListAndCrossSchemaTx(t *testing.T) {
 	if h.count(t, "ops.outbox") != 1 || h.count(t, "ops.audit_events") != 1 {
 		t.Fatalf("outbox=%d audit=%d, want 1/1 (same transaction)", h.count(t, "ops.outbox"), h.count(t, "ops.audit_events"))
 	}
+	// The adapter payload speaks the controller API (camelCase), never the
+	// storage schema (58 §11 I12).
+	var payload []byte
+	if err := h.res.QueryRow("SELECT payload_json FROM ops.outbox WHERE worker_name = 'w1'").Scan(&payload); err != nil {
+		t.Fatalf("outbox payload: %v", err)
+	}
+	if !strings.Contains(string(payload), `"workerName"`) || strings.Contains(string(payload), `"worker_name"`) {
+		t.Fatalf("outbox spec payload is not API-shaped: %s", payload)
+	}
 
 	got, err := h.store.Get(ctx, "w1")
 	if err != nil {
