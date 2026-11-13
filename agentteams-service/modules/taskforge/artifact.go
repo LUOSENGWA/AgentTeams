@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -14,18 +15,19 @@ import (
 var ErrInvalidRequest = errors.New("taskforge: invalid request")
 
 type Artifact struct {
-	ID               string    `json:"artifact_id"`
-	TaskID           string    `json:"task_id"`
-	Name             string    `json:"name"`
-	ObjectKey        string    `json:"object_key"`
-	SHA256           string    `json:"sha256"`
-	Size             int64     `json:"size"`
-	Version          int64     `json:"version"`
-	ContentType      string    `json:"content_type,omitempty"`
-	Source           string    `json:"source"`
-	RegisteredByType string    `json:"registered_by_type,omitempty"`
-	RegisteredByID   string    `json:"registered_by_id,omitempty"`
-	CreatedAt        time.Time `json:"created_at"`
+	ID               string          `json:"artifact_id"`
+	TaskID           string          `json:"task_id"`
+	Name             string          `json:"name"`
+	ObjectKey        string          `json:"object_key"`
+	SHA256           string          `json:"sha256"`
+	Size             int64           `json:"size"`
+	Version          int64           `json:"version"`
+	ContentType      string          `json:"content_type,omitempty"`
+	Source           string          `json:"source"`
+	RegisteredByType string          `json:"registered_by_type,omitempty"`
+	RegisteredByID   string          `json:"registered_by_id,omitempty"`
+	ContentRef       json.RawMessage `json:"content_ref,omitempty"`
+	CreatedAt        time.Time       `json:"created_at"`
 }
 
 type AddArtifactInput struct {
@@ -38,6 +40,7 @@ type AddArtifactInput struct {
 	ActorType   string
 	ActorID     string
 	RequestID   string
+	ContentRef  json.RawMessage
 }
 
 // AddArtifact registers an immutable object reference. The version is
@@ -90,11 +93,11 @@ func (s *Store) AddArtifact(ctx context.Context, in AddArtifactInput) (*Artifact
 	}
 	if _, err := tx.ExecContext(ctx, `
 INSERT INTO task_artifacts (artifact_id, task_id, team_uid, project_uid, name, object_key, sha256, size, version,
-                            content_type, source, registered_by_type, registered_by_id, created_at)
-VALUES (?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?, ?, ?, NULLIF(?, ''), 'worker', NULLIF(?, ''), NULLIF(?, ''), ?)`,
+                            content_type, source, registered_by_type, registered_by_id, content_ref_json, created_at)
+VALUES (?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?, ?, ?, NULLIF(?, ''), 'worker', NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), ?)`,
 		artifact.ID, artifact.TaskID, teamID, projectUID, artifact.Name, artifact.ObjectKey,
 		artifact.SHA256, artifact.Size, artifact.Version, artifact.ContentType,
-		artifact.RegisteredByType, artifact.RegisteredByID, now); err != nil {
+		artifact.RegisteredByType, artifact.RegisteredByID, rawJSON(in.ContentRef), now); err != nil {
 		return nil, fmt.Errorf("taskforge: insert artifact: %w", err)
 	}
 	if err := appendAudit(ctx, tx, in.RequestID, "task.artifact.add", in.TaskID, projectUID, teamID,
@@ -116,7 +119,7 @@ func (s *Store) ListArtifacts(ctx context.Context, taskID string, limit int) ([]
 	}
 	rows, err := s.DB.QueryContext(ctx, `
 SELECT artifact_id, task_id, name, object_key, sha256, size, version, COALESCE(content_type,''),
-       source, COALESCE(registered_by_type,''), COALESCE(registered_by_id,''), created_at
+       source, COALESCE(registered_by_type,''), COALESCE(registered_by_id,''), content_ref_json, created_at
 FROM task_artifacts WHERE task_id = ? ORDER BY created_at DESC, artifact_id ASC LIMIT ?`, taskID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("taskforge: list artifacts: %w", err)
@@ -125,10 +128,14 @@ FROM task_artifacts WHERE task_id = ? ORDER BY created_at DESC, artifact_id ASC 
 	var out []*Artifact
 	for rows.Next() {
 		artifact := &Artifact{}
+		var contentRef []byte
 		if err := rows.Scan(&artifact.ID, &artifact.TaskID, &artifact.Name, &artifact.ObjectKey,
 			&artifact.SHA256, &artifact.Size, &artifact.Version, &artifact.ContentType,
-			&artifact.Source, &artifact.RegisteredByType, &artifact.RegisteredByID, &artifact.CreatedAt); err != nil {
+			&artifact.Source, &artifact.RegisteredByType, &artifact.RegisteredByID, &contentRef, &artifact.CreatedAt); err != nil {
 			return nil, fmt.Errorf("taskforge: scan artifact: %w", err)
+		}
+		if len(contentRef) > 0 {
+			artifact.ContentRef = json.RawMessage(contentRef)
 		}
 		out = append(out, artifact)
 	}

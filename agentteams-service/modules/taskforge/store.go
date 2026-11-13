@@ -187,11 +187,13 @@ type Task struct {
 	LeaseUntil      *time.Time `json:"lease_until,omitempty"`
 	Attempt         int64      `json:"attempt"`
 	Version         int64      `json:"version"`
+	RetryOfTaskID   string     `json:"retry_of_task_id,omitempty"`
 }
 
 const taskSelect = `SELECT id, project_uid, COALESCE(executing_team_id,''), title, COALESCE(description,''), status, priority,
        COALESCE(assignee_type,''), COALESCE(assignee_id,''), COALESCE(result_ref,''), COALESCE(decision_status,''), COALESCE(blocked_reason,''),
-       COALESCE(lease_id,''), COALESCE(lease_holder_type,''), COALESCE(lease_holder_id,''), lease_until, attempt, version
+       COALESCE(lease_id,''), COALESCE(lease_holder_type,''), COALESCE(lease_holder_id,''), lease_until, attempt, version,
+       COALESCE(retry_of_task_id,'')
 FROM tasks WHERE id = ?`
 
 type rowScanner interface {
@@ -203,7 +205,7 @@ func scanTask(row rowScanner) (*Task, error) {
 	var leaseUntil sql.NullTime
 	err := row.Scan(&t.ID, &t.ProjectUID, &t.ExecutingTeamID, &t.Title, &t.Description, &t.Status, &t.Priority,
 		&t.AssigneeType, &t.AssigneeID, &t.ResultRef, &t.DecisionStatus, &t.BlockedReason,
-		&t.LeaseID, &t.LeaseHolderType, &t.LeaseHolderID, &leaseUntil, &t.Attempt, &t.Version)
+		&t.LeaseID, &t.LeaseHolderType, &t.LeaseHolderID, &leaseUntil, &t.Attempt, &t.Version, &t.RetryOfTaskID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -236,7 +238,8 @@ func (s *Store) ListTasks(ctx context.Context, projectUID, status string, limit 
 	}
 	query := `SELECT id, project_uid, COALESCE(executing_team_id,''), title, COALESCE(description,''), status, priority,
        COALESCE(assignee_type,''), COALESCE(assignee_id,''), COALESCE(result_ref,''), COALESCE(decision_status,''), COALESCE(blocked_reason,''),
-       COALESCE(lease_id,''), COALESCE(lease_holder_type,''), COALESCE(lease_holder_id,''), lease_until, attempt, version
+       COALESCE(lease_id,''), COALESCE(lease_holder_type,''), COALESCE(lease_holder_id,''), lease_until, attempt, version,
+       COALESCE(retry_of_task_id,'')
 FROM tasks WHERE 1=1`
 	args := []any{}
 	if projectUID != "" {
@@ -494,7 +497,7 @@ func nextSeq(ctx context.Context, tx *sql.Tx, taskID string) (int64, error) {
 // outbox; prepared/claimed stay internal task_events.
 func shouldNotify(kind string) bool {
 	switch kind {
-	case "created", "assigned", "submitted", "accepted", "rejected", "cancelled", "blocked", "restored":
+	case "created", "assigned", "submitted", "accepted", "rejected", "cancelled", "blocked", "restored", "retried":
 		return true
 	default:
 		return false
