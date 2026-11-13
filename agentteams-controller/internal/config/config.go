@@ -66,6 +66,13 @@ type Config struct {
 	// writeback. Empty disables the status pusher.
 	ServiceURL string
 
+	// TaskForge proxy (P0 controller-internal foundation): the
+	// /internal/v1/taskforge/* pass-through forwards to TaskForgeURL with
+	// Bearer TaskForgeToken. TaskForgeEnabled is derived at load time: true
+	// iff TaskForgeURL is non-empty. No public route exists yet.
+	TaskForgeToken   string
+	TaskForgeEnabled bool
+
 	// Provider selection (driven by Helm values)
 	GatewayProvider string // "higress"     | "ai-gateway"
 	StorageProvider string // "minio" | "oss" | "s3"
@@ -318,6 +325,9 @@ func LoadConfig() *Config {
 			taskForgeTimeout = d
 		}
 	}
+	// TaskForge proxy (P0): the trailing slash is trimmed so suffix
+	// concatenation stays clean.
+	taskForgeURL = strings.TrimRight(taskForgeURL, "/")
 
 	cfg := &Config{
 		KubeMode:        kubeMode,
@@ -345,6 +355,10 @@ func LoadConfig() *Config {
 		TaskForgeTimeout:      taskForgeTimeout,
 		InternalToken: os.Getenv("AGENTTEAMS_INTERNAL_TOKEN"),
 		ServiceURL:    os.Getenv("AGENTTEAMS_SERVICE_URL"),
+
+		TaskForgeURL:     taskForgeURL,
+		TaskForgeToken:   os.Getenv("AGENTTEAMS_TASKFORGE_INTERNAL_TOKEN"),
+		TaskForgeEnabled: taskForgeURL != "",
 
 		GatewayProvider: envOrDefault("AGENTTEAMS_GATEWAY_PROVIDER", "higress"),
 		StorageProvider: envOrDefault("AGENTTEAMS_STORAGE_PROVIDER", "minio"),
