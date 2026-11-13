@@ -35,6 +35,12 @@ func NewClient(baseURL, secret string) (*Client, error) {
 }
 
 func (c *Client) Do(ctx context.Context, cl Claims, method, path string, query url.Values, body []byte) (*http.Response, error) {
+	return c.DoWithHeaders(ctx, cl, method, path, query, body, nil)
+}
+
+// DoWithHeaders is Do plus the caller's Idempotency-Key/If-Match. Only those
+// two headers are forwarded; arbitrary caller headers are not.
+func (c *Client) DoWithHeaders(ctx context.Context, cl Claims, method, path string, query url.Values, body []byte, headers http.Header) (*http.Response, error) {
 	if c == nil || c.BaseURL == nil {
 		return nil, fmt.Errorf("taskforge: client is not configured")
 	}
@@ -58,6 +64,14 @@ func (c *Client) Do(ctx context.Context, cl Claims, method, path string, query u
 	req.Header.Set("X-Atf-Token-Jti", cl.TokenJTI)
 	req.Header.Set("X-Atf-Issued-At", strconv.FormatInt(cl.IssuedAt, 10))
 	req.Header.Set("X-Atf-Signature", Sign(c.Secret, cl))
+	if headers != nil {
+		if v := headers.Get("Idempotency-Key"); v != "" {
+			req.Header.Set("Idempotency-Key", v)
+		}
+		if v := headers.Get("If-Match"); v != "" {
+			req.Header.Set("If-Match", v)
+		}
+	}
 	client := c.HTTP
 	if client == nil {
 		client = &http.Client{Timeout: 10 * time.Second}
