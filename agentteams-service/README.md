@@ -101,6 +101,9 @@ tests skip, so `go test ./...` stays green on a bare machine.
   `SKIP LOCKED`, which seekdb 5.7 lacks); multi-instance claiming lands in
   R2.
 
+Operations runbook (config, failure matrix, outbox statuses, runbook SQL):
+[docs/OPERATIONS.md](docs/OPERATIONS.md).
+
 ## Request limits
 
 - Request bodies are capped at 1 MiB (MaxBytesReader). Larger bodies get the
