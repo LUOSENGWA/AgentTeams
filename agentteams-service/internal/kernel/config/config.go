@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -42,6 +43,7 @@ const (
 	EnvDefaultWorkerRuntime = EnvPrefix + "_DEFAULT_WORKER_RUNTIME"
 	EnvDefaultModel         = EnvPrefix + "_DEFAULT_MODEL"
 	EnvOutboxInterval       = EnvPrefix + "_OUTBOX_INTERVAL"
+	EnvReadThrough          = EnvPrefix + "_READ_THROUGH"
 	EnvLogLevel             = EnvPrefix + "_LOG_LEVEL"
 	EnvShutdownTimeout      = EnvPrefix + "_SHUTDOWN_TIMEOUT"
 )
@@ -95,6 +97,9 @@ type Config struct {
 	// DefaultModel mirrors the controller's defaultWorkerModel (applied
 	// when the create request omits model). Empty = no service-side default.
 	DefaultModel string
+	// ReadThrough refreshes teams/humans from the controller on GET/list
+	// (the controller is authoritative; projections can lag reconcile).
+	ReadThrough bool
 	// OutboxInterval is the outbox dispatcher poll period.
 	OutboxInterval time.Duration
 	// LogLevel is one of debug, info, warn, error.
@@ -128,6 +133,7 @@ func Load(args []string) (*Config, error) {
 	fs.StringVar(&cfg.InternalToken, "internal-token", cfg.InternalToken, "service<->controller shared secret, required when enabled (env "+EnvInternalToken+")")
 	fs.StringVar(&cfg.DefaultWorkerRuntime, "default-worker-runtime", cfg.DefaultWorkerRuntime, "runtime applied when a create request omits it (env "+EnvDefaultWorkerRuntime+")")
 	fs.StringVar(&cfg.DefaultModel, "default-model", cfg.DefaultModel, "model applied when a create request omits it (env "+EnvDefaultModel+")")
+	fs.BoolVar(&cfg.ReadThrough, "read-through", cfg.ReadThrough, "refresh teams/humans from controller on reads (env "+EnvReadThrough+")")
 	fs.DurationVar(&cfg.OutboxInterval, "outbox-interval", cfg.OutboxInterval, "outbox dispatcher poll period (env "+EnvOutboxInterval+")")
 	fs.StringVar(&cfg.LogLevel, "log-level", cfg.LogLevel, "log level: debug|info|warn|error (env "+EnvLogLevel+")")
 	fs.DurationVar(&cfg.ShutdownTimeout, "shutdown-timeout", cfg.ShutdownTimeout, "graceful shutdown deadline (env "+EnvShutdownTimeout+")")
@@ -176,6 +182,13 @@ func Load(args []string) (*Config, error) {
 	}
 	if v, ok := envIfNotSet(explicit, "default-model", EnvDefaultModel); ok {
 		cfg.DefaultModel = v
+	}
+	if v, ok := envIfNotSet(explicit, "read-through", EnvReadThrough); ok {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return nil, fmt.Errorf("%s=%q: %w", EnvReadThrough, v, err)
+		}
+		cfg.ReadThrough = b
 	}
 	if v, ok := envIfNotSet(explicit, "outbox-interval", EnvOutboxInterval); ok {
 		d, err := time.ParseDuration(v)

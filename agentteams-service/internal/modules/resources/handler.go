@@ -63,6 +63,23 @@ type Handler struct {
 	// Humans enables the R2-4d read-only human routes; nil keeps the R1
 	// route surface.
 	Humans HumanStore
+	// TeamRefresh/HumanRefresh implement opt-in read-through refresh from
+	// the controller (projections can lag controller reconcile). nil keeps
+	// the DB-only read behavior.
+	TeamRefresh  TeamRefresher
+	HumanRefresh HumanRefresher
+}
+
+// TeamRefresher refreshes one/all team projections from the controller.
+type TeamRefresher interface {
+	RefreshTeam(ctx context.Context, name, token string) error
+	RefreshTeams(ctx context.Context, token string) error
+}
+
+// HumanRefresher refreshes one/all human projections from the controller.
+type HumanRefresher interface {
+	RefreshHuman(ctx context.Context, name, token string) error
+	RefreshHumans(ctx context.Context, token string) error
 }
 
 // Register mounts the three native routes on mux using Go 1.22

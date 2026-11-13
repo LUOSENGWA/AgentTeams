@@ -6,8 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
+	"strings"
+	"time"
 
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/httputil"
 )
@@ -66,6 +69,82 @@ func (p *HumanProxy) handleDelete(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeUpstream(w, up)
+}
+
+// RefreshHuman GETs one human from the controller and upserts the
+// projection. A 404 records a tombstone.
+func (p *HumanProxy) RefreshHuman(ctx context.Context, name, token string) error {
+	status, body, err := p.getController(ctx, "/api/v1/humans/"+name, token)
+	if err != nil {
+		return err
+	}
+	if status == http.StatusNotFound {
+		return p.Store.MarkHumanDeleted(ctx, name)
+	}
+	if status < 200 || status > 299 {
+		return fmt.Errorf("refresh human %q: controller status %d", name, status)
+	}
+	var resp HumanResponse
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return fmt.Errorf("refresh human %q: decode: %w", name, err)
+	}
+	if resp.Name == "" {
+		return fmt.Errorf("refresh human %q: empty response", name)
+	}
+	return p.Store.UpsertHumanFromResponse(ctx, resp)
+}
+
+// RefreshHumans GETs the controller list and upserts every returned human.
+func (p *HumanProxy) RefreshHumans(ctx context.Context, token string) error {
+	status, body, err := p.getController(ctx, "/api/v1/humans", token)
+	if err != nil {
+		return err
+	}
+	if status < 200 || status > 299 {
+		return fmt.Errorf("refresh humans: controller status %d", status)
+	}
+	var list struct {
+		Humans []HumanResponse `json:"humans"`
+	}
+	if err := json.Unmarshal(body, &list); err != nil {
+		return fmt.Errorf("refresh humans: decode: %w", err)
+	}
+	for _, human := range list.Humans {
+		if human.Name == "" {
+			continue
+		}
+		if err := p.Store.UpsertHumanFromResponse(ctx, human); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (p *HumanProxy) getController(ctx context.Context, path, token string) (int, []byte, error) {
+	if p.ControllerURL == "" {
+		return 0, nil, errors.New("controller URL is empty")
+	}
+	client := p.Client
+	if client == nil {
+		client = &http.Client{Timeout: 30 * time.Second}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(p.ControllerURL, "/")+path, nil)
+	if err != nil {
+		return 0, nil, err
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return 0, nil, err
+	}
+	return resp.StatusCode, body, nil
 }
 
 func (p *HumanProxy) logger() *slog.Logger {

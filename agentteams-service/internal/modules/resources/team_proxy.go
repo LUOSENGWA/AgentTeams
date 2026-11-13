@@ -6,8 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
+	"strings"
+	"time"
 
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/httputil"
 )
@@ -79,6 +82,82 @@ func (p *TeamProxy) handleDelete(w http.ResponseWriter, r *http.Request) {
 // bounded response. On transport failure it writes the frozen 502 envelope.
 func (p *TeamProxy) forward(w http.ResponseWriter, r *http.Request) (*upstreamResponse, bool) {
 	return forwardProxy(w, r, p.ControllerURL, p.Client, p.logger())
+}
+
+// RefreshTeam GETs one team from the controller and upserts the projection.
+// A 404 records a tombstone; other errors are returned for the handler to log.
+func (p *TeamProxy) RefreshTeam(ctx context.Context, name, token string) error {
+	status, body, err := p.getController(ctx, "/api/v1/teams/"+name, token)
+	if err != nil {
+		return err
+	}
+	if status == http.StatusNotFound {
+		return p.Store.MarkTeamDeleted(ctx, name)
+	}
+	if status < 200 || status > 299 {
+		return fmt.Errorf("refresh team %q: controller status %d", name, status)
+	}
+	var resp TeamResponse
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return fmt.Errorf("refresh team %q: decode: %w", name, err)
+	}
+	if resp.Name == "" {
+		return fmt.Errorf("refresh team %q: empty response", name)
+	}
+	return p.Store.UpsertTeamFromResponse(ctx, resp)
+}
+
+// RefreshTeams GETs the controller list and upserts every returned team.
+func (p *TeamProxy) RefreshTeams(ctx context.Context, token string) error {
+	status, body, err := p.getController(ctx, "/api/v1/teams", token)
+	if err != nil {
+		return err
+	}
+	if status < 200 || status > 299 {
+		return fmt.Errorf("refresh teams: controller status %d", status)
+	}
+	var list struct {
+		Teams []TeamResponse `json:"teams"`
+	}
+	if err := json.Unmarshal(body, &list); err != nil {
+		return fmt.Errorf("refresh teams: decode: %w", err)
+	}
+	for _, team := range list.Teams {
+		if team.Name == "" {
+			continue
+		}
+		if err := p.Store.UpsertTeamFromResponse(ctx, team); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (p *TeamProxy) getController(ctx context.Context, path, token string) (int, []byte, error) {
+	if p.ControllerURL == "" {
+		return 0, nil, errors.New("controller URL is empty")
+	}
+	client := p.Client
+	if client == nil {
+		client = &http.Client{Timeout: 30 * time.Second}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(p.ControllerURL, "/")+path, nil)
+	if err != nil {
+		return 0, nil, err
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return 0, nil, err
+	}
+	return resp.StatusCode, body, nil
 }
 
 func (p *TeamProxy) logger() *slog.Logger {

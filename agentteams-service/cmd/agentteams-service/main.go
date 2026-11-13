@@ -191,6 +191,10 @@ func run(args []string) int {
 	api.Mount("POST /api/v1/teams", authed(teamProxy.CreateHTTP()))
 	api.Mount("PUT /api/v1/teams/{name}", authed(teamProxy.UpdateHTTP()))
 	api.Mount("DELETE /api/v1/teams/{name}", authed(teamProxy.DeleteHTTP()))
+	if cfg.ReadThrough {
+		handler.TeamRefresh = teamProxy
+		handler.HumanRefresh = humanProxy
+	}
 	// D110 = A1: PUT/DELETE keep the controller as write authority and are
 	// forwarded byte-for-byte; the service mirrors the outcome into
 	// res.workers (write-through / status-code rule).
