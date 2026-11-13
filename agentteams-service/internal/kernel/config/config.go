@@ -115,6 +115,7 @@ func Load(args []string) (*Config, error) {
 		ListenAddr:      DefaultListenAddr,
 		LogLevel:        DefaultLogLevel,
 		ShutdownTimeout: DefaultShutdownTimeout,
+		ReadThrough:     true,
 	}
 
 	cfg.ServiceID = DefaultServiceID
