@@ -51,6 +51,11 @@ func TestR2Schema(t *testing.T) {
 		"01TEAM0000000000000000001", "alpha", "Alpha", now, now); err != nil {
 		t.Fatalf("insert team: %v", err)
 	}
+	// team_slug is binary-collated: Alpha and alpha are different slugs.
+	if err := exec("INSERT INTO teams (team_uid, team_slug, status, created_at, updated_at) VALUES (?, 'Alpha', 'active', ?, ?)",
+		"01TEAM0000000000000000003", now, now); err != nil {
+		t.Fatalf("case-distinct team_slug rejected (collation is not binary): %v", err)
+	}
 	if err := exec("INSERT INTO teams (team_uid, team_slug, status, created_at, updated_at) VALUES (?, ?, 'active', ?, ?)",
 		"01TEAM0000000000000000002", "alpha", now, now); err == nil || !strings.Contains(err.Error(), "1062") {
 		t.Fatalf("duplicate team_slug = %v, want unique violation", err)
@@ -105,5 +110,45 @@ func TestR2Schema(t *testing.T) {
 	if err := exec("INSERT INTO team_rooms (team_uid, room_id, role, created_at) VALUES (?, '!t1:mx', 'team', ?)",
 		"01TEAM0000000000000000001", now); err != nil {
 		t.Fatalf("insert team room: %v", err)
+	}
+	if err := exec("INSERT INTO team_rooms (team_uid, room_id, role, created_at) VALUES (?, '!T1:mx', 'team', ?)",
+		"01TEAM0000000000000000001", now); err != nil {
+		t.Fatalf("case-distinct room_id rejected (collation is not binary): %v", err)
+	}
+
+	// The view must keep the full principal_type literals (no UNION truncation).
+	for _, want := range []struct{ principal, role string }{
+		{"01HUMAN00000000000000001", "owner"},
+		{"01HUMAN00000000000000002", "reviewer"},
+		{"01TEAM0000000000000000001", "contributor"},
+		{"01TEAM0000000000000000002", "reader"},
+	} {
+		var gotType, gotRole string
+		if err := h.res.QueryRow("SELECT principal_type, role FROM project_acl WHERE project_uid = ? AND principal_uid = ?",
+			"01PROJ000000000000000001", want.principal).Scan(&gotType, &gotRole); err != nil {
+			t.Fatalf("project_acl %s: %v", want.principal, err)
+		}
+		if gotType != "human" && gotType != "team" {
+			t.Fatalf("project_acl principal_type = %q, want human/team (not truncated)", gotType)
+		}
+		if gotRole != want.role {
+			t.Fatalf("project_acl role for %s = %q, want %q", want.principal, gotRole, want.role)
+		}
+	}
+
+	// ACL audit records failures too (ok defaults to 1, explicit 0 allowed).
+	if err := exec("INSERT INTO project_acl_audit (project_uid, actor_type, actor_uid, action, principal_type, principal_uid, created_at) VALUES (?, 'human', ?, 'invite', 'human', ?, ?)",
+		"01PROJ000000000000000001", "01HUMAN00000000000000001", "01HUMAN00000000000000002", now); err != nil {
+		t.Fatalf("insert acl audit: %v", err)
+	}
+	var ok int
+	if err := h.res.QueryRow("SELECT ok FROM project_acl_audit WHERE project_uid = ? ORDER BY id DESC LIMIT 1", "01PROJ000000000000000001").Scan(&ok); err != nil || ok != 1 {
+		t.Fatalf("acl audit ok default = %d err=%v, want 1", ok, err)
+	}
+
+	// Lookup indexes required by team/project hot paths.
+	var idx int
+	if err := h.res.QueryRow("SELECT COUNT(DISTINCT index_name) FROM information_schema.statistics WHERE table_schema = DATABASE() AND index_name IN ('idx_project_teams_team','idx_team_rooms_room')").Scan(&idx); err != nil || idx != 2 {
+		t.Fatalf("lookup indexes = %d err=%v, want 2", idx, err)
 	}
 }

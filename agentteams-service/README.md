@@ -28,7 +28,8 @@ internal/kernel/
   idem/       ops.idempotency_keys (24h, byte-exact replay)
   httputil/   {code,message} envelope + spec-view ETag
 internal/modules/resources/ R1 slice: types, store, spec_hash, handlers, views, authz, validate, proxy
-migrations/res, migrations/ops   forward-only DDL (0001-0004 frozen)
+migrations/res                  forward-only DDL (0001 frozen; 0002+ R2 additions)
+migrations/ops                  forward-only DDL (0001-0004 frozen)
 operations/workers.json          operation manifest (CLI/Skill generator input)
 deploy/higress/routes.yaml       five-route split (never public: /internal/v1)
 test/integration                 real-DB tests (build tag integration)

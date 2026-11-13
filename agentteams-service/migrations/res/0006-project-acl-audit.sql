@@ -10,7 +10,8 @@ CREATE TABLE IF NOT EXISTS project_acl_audit (
   principal_uid CHAR(26) NOT NULL,
   old_role VARCHAR(16) NULL,
   new_role VARCHAR(16) NULL,
-  request_id VARCHAR(64) NULL,
+  request_id VARCHAR(128) NULL,          -- matches ops.audit_events width
+  ok TINYINT(1) NOT NULL DEFAULT 1,      -- ACL §4.5 prose: failures recorded too
   created_at DATETIME(6) NOT NULL,
   PRIMARY KEY (id),
   KEY idx_acl_audit_project (project_uid, created_at),

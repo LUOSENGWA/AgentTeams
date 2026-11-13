@@ -3,7 +3,9 @@
 -- Forward-only. No cross-schema FK.
 CREATE TABLE IF NOT EXISTS teams (
   team_uid CHAR(26) NOT NULL PRIMARY KEY,
-  team_slug VARCHAR(64) NOT NULL,
+  -- Binary collation: team_slug doubles as the storage prefix and is
+  -- case-sensitive (16 号 §2.2); the DB default _ci would merge Alpha/alpha.
+  team_slug VARCHAR(64) COLLATE utf8mb4_bin NOT NULL,
   display_name VARCHAR(255) NULL,
   crd_name VARCHAR(253) NULL,
   crd_uid CHAR(36) NULL,

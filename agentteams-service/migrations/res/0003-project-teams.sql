@@ -13,5 +13,6 @@ CREATE TABLE IF NOT EXISTS project_teams (
   owner_team_flag CHAR(26)
     GENERATED ALWAYS AS (IF(role='owner', project_uid, NULL)) STORED,
   PRIMARY KEY (project_uid, team_uid),
-  UNIQUE KEY uk_project_owner_team (owner_team_flag)
+  UNIQUE KEY uk_project_owner_team (owner_team_flag),
+  KEY idx_project_teams_team (team_uid)
 );
