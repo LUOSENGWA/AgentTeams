@@ -57,6 +57,9 @@ type Handler struct {
 	// Teams enables the R2-2 read-only team routes; nil keeps the R1 route
 	// surface (workers only).
 	Teams TeamStore
+	// Memberships enriches WorkerResponse team/role from imported Team
+	// membership (R2-4b); nil keeps the R1 empty-role behavior.
+	Memberships WorkerMembershipStore
 }
 
 // Register mounts the three native routes on mux using Go 1.22
@@ -380,11 +383,31 @@ func (h *Handler) listWorkers(w http.ResponseWriter, r *http.Request) {
 // name-ASC), authorization filter, caller-scoped env/team reduction, then
 // either the full envelope or the requested projection.
 func (h *Handler) listWorkersCore(w http.ResponseWriter, r *http.Request, caller *identity.Identity, fields workerFields) {
-	rows, err := h.Store.List(r.Context(), ListFilter{TeamSlug: r.URL.Query().Get("team")})
+	teamParam := r.URL.Query().Get("team")
+	filter := ListFilter{TeamSlug: teamParam}
+	if h.Memberships != nil {
+		// The membership table is the authority for team membership; the
+		// workers.team_slug column is not written by R1 create. Filter after
+		// enrichment instead of letting the store drop member rows.
+		filter.TeamSlug = ""
+	}
+	rows, err := h.Store.List(r.Context(), filter)
 	if err != nil {
 		h.logger().Error("list workers failed", "err", err, "request_id", httputil.RequestID(r))
 		h.fail(w, r, caller, "worker.list", http.StatusInternalServerError, httputil.CodeInternal, "list workers: internal error")
 		return
+	}
+	if h.Memberships != nil {
+		h.enrichMemberships(r.Context(), rows)
+		if teamParam != "" {
+			filtered := rows[:0]
+			for _, worker := range rows {
+				if worker.EffectiveTeam() == teamParam {
+					filtered = append(filtered, worker)
+				}
+			}
+			rows = filtered
+		}
 	}
 	rows = FilterList(caller, rows)
 
@@ -449,6 +472,7 @@ func (h *Handler) getWorker(w http.ResponseWriter, r *http.Request) {
 			return // the refresh already wrote 404 (controller deleted it)
 		}
 	}
+	h.enrichMembership(r.Context(), worker)
 
 	resp := worker.Response(caller)
 	if caller.IsWorkerScoped() {
@@ -500,6 +524,42 @@ func (h *Handler) refreshFromController(w http.ResponseWriter, r *http.Request, 
 		}
 	}
 	return worker
+}
+
+// enrichMembership sets the imported Team membership on one worker. A
+// lookup failure is logged and the worker is served without team/role
+// (R1 behavior) rather than failing the read.
+func (h *Handler) enrichMembership(ctx context.Context, worker *Worker) {
+	if h.Memberships == nil || worker == nil {
+		return
+	}
+	m, err := h.Memberships.GetWorkerMembership(ctx, worker.Name)
+	if err != nil {
+		h.logger().Warn("worker membership lookup failed", "worker", worker.Name, "err", err)
+		return
+	}
+	if m != nil {
+		worker.MemberTeamSlug = m.TeamSlug
+		worker.MemberRole = m.Role
+	}
+}
+
+// enrichMemberships is the list form: one query for the whole page.
+func (h *Handler) enrichMemberships(ctx context.Context, workers []*Worker) {
+	if h.Memberships == nil || len(workers) == 0 {
+		return
+	}
+	byName, err := h.Memberships.ListWorkerMemberships(ctx)
+	if err != nil {
+		h.logger().Warn("worker membership list failed", "err", err)
+		return
+	}
+	for _, worker := range workers {
+		if m := byName[worker.Name]; m != nil {
+			worker.MemberTeamSlug = m.TeamSlug
+			worker.MemberRole = m.Role
+		}
+	}
 }
 
 // --- helpers ---

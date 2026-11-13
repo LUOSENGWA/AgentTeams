@@ -34,12 +34,16 @@ var (
 // Worker is one res.workers row (58 §4.1). Nullable columns map to the
 // zero value; timestamps are UTC.
 type Worker struct {
-	Name          string
-	WorkerName    string
-	TeamSlug      string
-	Model         string
-	ModelProvider string
-	SubagentModel string
+	Name       string
+	WorkerName string
+	TeamSlug   string
+	// MemberTeamSlug/MemberRole are populated by the handler from
+	// worker_memberships (R2-4b); they never come from the workers row.
+	MemberTeamSlug string
+	MemberRole     string
+	Model          string
+	ModelProvider  string
+	SubagentModel  string
 
 	LLMStreamFirstContentTimeout string
 	LLMStreamIdleTimeout         string
@@ -134,6 +138,15 @@ type Spec struct {
 }
 
 // Spec projects the worker's configuration fields.
+// EffectiveTeam is the team the controller would report: the imported Team
+// membership wins over the (unused) workers.team_slug spec column.
+func (w *Worker) EffectiveTeam() string {
+	if w.MemberTeamSlug != "" {
+		return w.MemberTeamSlug
+	}
+	return w.TeamSlug
+}
+
 func (w *Worker) Spec() Spec {
 	return Spec{
 		WorkerName:    w.WorkerName,

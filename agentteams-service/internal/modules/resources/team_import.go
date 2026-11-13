@@ -123,6 +123,9 @@ func (s *SQLStore) importTeam(ctx context.Context, raw json.RawMessage, now time
 			if _, err := tx.ExecContext(ctx, "DELETE FROM team_deletions WHERE team_uid = ?", uid); err != nil {
 				return fmt.Errorf("clear tombstone %q: %w", slug, err)
 			}
+			if err := replaceTeamMemberships(ctx, tx, uid, slug, doc.Spec.WorkerMembers, now); err != nil {
+				return err
+			}
 			outcome = teamCreated
 			return nil
 		}
@@ -144,6 +147,11 @@ func (s *SQLStore) importTeam(ctx context.Context, raw json.RawMessage, now time
 		}
 		sameDoc := jsonEqual(existing, raw)
 		if display == doc.Spec.TeamName && status == phase && crdUID == newCRDUID && sameDoc {
+			// The document is unchanged, but the membership table may be
+			// missing/stale from an older build; keep it in sync.
+			if err := replaceTeamMemberships(ctx, tx, uid, slug, doc.Spec.WorkerMembers, now); err != nil {
+				return err
+			}
 			outcome = teamUnchanged
 			return nil
 		}
@@ -159,6 +167,9 @@ func (s *SQLStore) importTeam(ctx context.Context, raw json.RawMessage, now time
 		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM team_deletions WHERE team_uid = ?", uid); err != nil {
 			return fmt.Errorf("clear tombstone %q: %w", slug, err)
+		}
+		if err := replaceTeamMemberships(ctx, tx, uid, slug, doc.Spec.WorkerMembers, now); err != nil {
+			return err
 		}
 		outcome = teamUpdated
 		return nil
