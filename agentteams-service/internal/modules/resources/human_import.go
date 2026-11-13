@@ -29,14 +29,6 @@ type HumanImportResult struct {
 	Errors    []string
 }
 
-type humanDocument struct {
-	Metadata struct {
-		Name        string            `json:"name"`
-		UID         string            `json:"uid,omitempty"`
-		Annotations map[string]string `json:"annotations,omitempty"`
-	} `json:"metadata"`
-}
-
 // ImportHumans upserts controller Human CRs into res.humans. The full CR is
 // stored as the projection; username is the lookup key and human_uid is
 // immutable across renames/updates.
@@ -70,7 +62,7 @@ const (
 )
 
 func (s *SQLStore) importHuman(ctx context.Context, raw json.RawMessage, now time.Time) (humanImportOutcome, error) {
-	var doc humanDocument
+	var doc HumanDocument
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return 0, fmt.Errorf("decode human: %w", err)
 	}
@@ -100,12 +92,18 @@ func (s *SQLStore) importHuman(ctx context.Context, raw json.RawMessage, now tim
 				return fmt.Errorf("clear human tombstone %q: %w", username, err)
 			}
 			if jsonEqual(existing, raw) {
+				if err := replaceHumanAccess(ctx, tx, uid, doc.Spec.AccessibleTeams, doc.Spec.AccessibleWorkers, now); err != nil {
+					return err
+				}
 				outcome = humanUnchanged
 				return nil
 			}
 			if _, err := tx.ExecContext(ctx,
 				"UPDATE humans SET human_json = ?, updated_at = ? WHERE human_uid = ?", raw, now, uid); err != nil {
 				return fmt.Errorf("update human %q: %w", username, err)
+			}
+			if err := replaceHumanAccess(ctx, tx, uid, doc.Spec.AccessibleTeams, doc.Spec.AccessibleWorkers, now); err != nil {
+				return err
 			}
 			outcome = humanUpdated
 			return nil
@@ -126,6 +124,9 @@ func (s *SQLStore) importHuman(ctx context.Context, raw json.RawMessage, now tim
 			}
 			if _, err := tx.ExecContext(ctx, "DELETE FROM human_deletions WHERE human_uid = ?", uid); err != nil {
 				return fmt.Errorf("clear human tombstone %q: %w", username, err)
+			}
+			if err := replaceHumanAccess(ctx, tx, uid, doc.Spec.AccessibleTeams, doc.Spec.AccessibleWorkers, now); err != nil {
+				return err
 			}
 			outcome = humanCreated
 			return nil

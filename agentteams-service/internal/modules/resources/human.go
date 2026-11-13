@@ -18,8 +18,10 @@ type HumanStore interface {
 // HumanDocument is the subset of a controller Human CR the response needs.
 type HumanDocument struct {
 	Metadata struct {
-		Name   string            `json:"name"`
-		Labels map[string]string `json:"labels,omitempty"`
+		Name        string            `json:"name"`
+		UID         string            `json:"uid,omitempty"`
+		Labels      map[string]string `json:"labels,omitempty"`
+		Annotations map[string]string `json:"annotations,omitempty"`
 	} `json:"metadata"`
 	Spec struct {
 		DisplayName       string           `json:"displayName"`

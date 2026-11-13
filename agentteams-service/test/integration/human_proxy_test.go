@@ -21,7 +21,7 @@ import (
 func TestHumanProxyWriteThrough(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
-	for _, q := range []string{"DELETE FROM human_deletions", "DELETE FROM humans"} {
+	for _, q := range []string{"DELETE FROM human_teams", "DELETE FROM human_workers", "DELETE FROM human_deletions", "DELETE FROM humans"} {
 		if _, err := h.res.ExecContext(ctx, q); err != nil {
 			t.Fatalf("cleanup %q: %v", q, err)
 		}

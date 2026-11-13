@@ -170,7 +170,7 @@ func TestServiceBinaryEndToEnd(t *testing.T) {
 		t.Fatalf("open res: %v", err)
 	}
 	defer db.Close()
-	for _, stmt := range []string{"DELETE FROM human_deletions", "DELETE FROM humans", "DELETE FROM worker_memberships", "DELETE FROM team_deletions", "DELETE FROM team_projections", "DELETE FROM teams", "DELETE FROM workers", "DELETE FROM ops.outbox", "DELETE FROM ops.audit_events", "DELETE FROM ops.idempotency_keys"} {
+	for _, stmt := range []string{"DELETE FROM human_workers", "DELETE FROM human_teams", "DELETE FROM human_deletions", "DELETE FROM humans", "DELETE FROM worker_memberships", "DELETE FROM team_deletions", "DELETE FROM team_projections", "DELETE FROM teams", "DELETE FROM workers", "DELETE FROM ops.outbox", "DELETE FROM ops.audit_events", "DELETE FROM ops.idempotency_keys"} {
 		if _, err := db.Exec(stmt); err != nil {
 			t.Fatalf("clean %q: %v", stmt, err)
 		}
