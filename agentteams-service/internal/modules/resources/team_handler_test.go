@@ -99,6 +99,36 @@ func TestTeamHandlerGetVisibility(t *testing.T) {
 	}
 }
 
+func TestTeamHandlerFieldsProjection(t *testing.T) {
+	h, _ := newTeamHandler(&TeamRecord{Slug: "alpha", DisplayName: "Alpha", Status: "Active", Document: []byte(teamDocJSON)})
+
+	rec := hServe(h, http.MethodGet, "/api/v1/teams?fields=summary", "", adminID(), nil)
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK {
+		t.Fatalf("summary list = %d %s", rec.Code, body)
+	}
+	if !strings.Contains(body, `"leaderReady":true`) || !strings.Contains(body, `"workerNames":["w1"]`) {
+		t.Fatalf("summary missing fields: %s", body)
+	}
+	if strings.Contains(body, "workerMembers") || strings.Contains(body, "admin") || strings.Contains(body, "llm") {
+		t.Fatalf("summary leaked full fields: %s", body)
+	}
+
+	rec = hServe(h, http.MethodGet, "/api/v1/teams?fields=all", "", adminID(), nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "workerMembers") {
+		t.Fatalf("all list = %d %s", rec.Code, rec.Body.String())
+	}
+
+	rec = hServe(h, http.MethodGet, "/api/v1/teams?fields=bogus", "", adminID(), nil)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "invalid fields value") {
+		t.Fatalf("bad fields = %d %s", rec.Code, rec.Body.String())
+	}
+	rec = hServe(h, http.MethodGet, "/api/v1/teams?fields=summary,all", "", adminID(), nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("combined fields = %d, want 400", rec.Code)
+	}
+}
+
 func TestTeamHandlerStoreErrors(t *testing.T) {
 	h, st := newTeamHandler()
 	st.listErr = errors.New("db down")

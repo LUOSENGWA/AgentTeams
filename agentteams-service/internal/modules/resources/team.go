@@ -96,6 +96,44 @@ type ExposedPortStatus struct {
 	Domain string `json:"domain"`
 }
 
+// TeamSummaryView is the fields=summary projection of a team: the stable
+// list-card fields, field order identical to the controller.
+type TeamSummaryView struct {
+	Name         string   `json:"name"`
+	TeamName     string   `json:"teamName,omitempty"`
+	Phase        string   `json:"phase"`
+	Description  string   `json:"description,omitempty"`
+	LeaderName   string   `json:"leaderName"`
+	LeaderReady  bool     `json:"leaderReady"`
+	ReadyWorkers int      `json:"readyWorkers"`
+	TotalWorkers int      `json:"totalWorkers"`
+	Message      string   `json:"message,omitempty"`
+	WorkerNames  []string `json:"workerNames,omitempty"`
+}
+
+// SummaryView projects a full team response down to its list summary.
+func (r TeamResponse) SummaryView() TeamSummaryView {
+	return TeamSummaryView{
+		Name:         r.Name,
+		TeamName:     r.TeamName,
+		Phase:        r.Phase,
+		Description:  r.Description,
+		LeaderName:   r.LeaderName,
+		LeaderReady:  r.LeaderReady,
+		ReadyWorkers: r.ReadyWorkers,
+		TotalWorkers: r.TotalWorkers,
+		Message:      r.Message,
+		WorkerNames:  r.WorkerNames,
+	}
+}
+
+// teamListProjection is the envelope of a projected list: same shape as
+// TeamListResponse, rows are summary views.
+type teamListProjection struct {
+	Teams []any `json:"teams"`
+	Total int   `json:"total"`
+}
+
 // TeamResponse mirrors the controller TeamResponse field for field
 // (internal/server/types.go:425) and in the same order, so the service
 // serializes the exact bytes the controller would.
