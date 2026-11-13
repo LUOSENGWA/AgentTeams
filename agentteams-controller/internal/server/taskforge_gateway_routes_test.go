@@ -41,6 +41,13 @@ func TestTaskForgeGatewayRouteRegistration(t *testing.T) {
 	if gotPath != "/internal/v1/tasks/t1/timeline" {
 		t.Fatalf("upstream path = %q", gotPath)
 	}
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/taskforge/tasks?project_uid=p1", nil)
+	req.Header.Set("Authorization", "Bearer sa-token")
+	rec = httptest.NewRecorder()
+	srv.Mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || gotPath != "/internal/v1/tasks" {
+		t.Fatalf("task list route = %d path=%q", rec.Code, gotPath)
+	}
 }
 
 func TestTaskForgeGatewayClosedByDefault(t *testing.T) {
