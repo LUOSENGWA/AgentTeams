@@ -50,25 +50,29 @@ func Record(ctx context.Context, tx *sql.Tx, e Event, now time.Time) error {
 	if decision == "" {
 		decision = "allow"
 	}
+	// Every string is cut to its column width (utf8mb4 characters, not
+	// bytes). These values include client-controlled input (X-Request-Id,
+	// User-Agent); without the cut a long header would make the business
+	// transaction fail with 1406 and turn a create into a 500.
 	if _, err := tx.ExecContext(ctx, insertSQL,
-		e.RequestID,
+		cut(e.RequestID, 128),
 		nil, // trace_id
-		e.ActorType,
-		e.ActorID,
-		nullable(e.OnBehalfOfType),
-		nullable(e.OnBehalfOfID),
-		nullable(e.TeamUID),
-		nullable(e.ProjectUID),
-		nullable(e.TaskID),
-		e.Action,
+		cut(e.ActorType, 16),
+		cut(e.ActorID, 128),
+		nullableCut(e.OnBehalfOfType, 16),
+		nullableCut(e.OnBehalfOfID, 128),
+		nullableCut(e.TeamUID, 26),
+		nullableCut(e.ProjectUID, 26),
+		nullableCut(e.TaskID, 64),
+		cut(e.Action, 128),
 		nullableInt64(e.ResourceVersion),
-		decision,
-		nullable(e.DenyReason),
-		nullable(e.BeforeDigest),
-		nullable(e.AfterDigest),
+		cut(decision, 32),
+		nullableCut(e.DenyReason, 255),
+		nullableCut(e.BeforeDigest, 64),
+		nullableCut(e.AfterDigest, 64),
 		sourceService,
-		nullable(e.TokenJTI),
-		nullable(e.Client),
+		nullableCut(e.TokenJTI, 128),
+		nullableCut(e.Client, 191),
 		now.UTC(),
 	); err != nil {
 		return fmt.Errorf("audit: record %q for request %q: %w", e.Action, e.RequestID, err)
@@ -82,6 +86,27 @@ func nullable(s string) any {
 		return nil
 	}
 	return s
+}
+
+// nullableCut is nullable over a rune-truncated value.
+func nullableCut(s string, max int) any {
+	if s == "" {
+		return nil
+	}
+	return cut(s, max)
+}
+
+// cut truncates s to at most max UTF-8 characters (the DDL widths are
+// character counts, not bytes).
+func cut(s string, max int) string {
+	if max <= 0 || len(s) <= max {
+		return s
+	}
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max])
 }
 
 // nullableInt64 maps a nil pointer to SQL NULL.

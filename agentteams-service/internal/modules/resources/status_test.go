@@ -51,6 +51,10 @@ func (s *statusStore) List(context.Context, ListFilter) ([]*Worker, error) {
 	return nil, errStatusFakeUnused
 }
 
+func (s *statusStore) SyncSpec(context.Context, string, Spec, int64, *AuditMeta) (*Worker, error) {
+	return nil, errors.New("status test store: SyncSpec not implemented")
+}
+
 func (s *statusStore) UpdateSpec(context.Context, string, Spec, int64, *AuditMeta) (*Worker, error) {
 	return nil, errStatusFakeUnused
 }

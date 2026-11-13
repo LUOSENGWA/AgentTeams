@@ -100,7 +100,10 @@ var updateWorkerSQLKeepGeneration = "UPDATE workers SET " + workerSpecAssignment
 // updateWorkerStatusSQL writes observed_* only. It never touches
 // generation/spec_hash/version and emits no outbox event (58 §4.1);
 // generation <= ? discards out-of-order controller callbacks.
-const updateWorkerStatusSQL = "UPDATE workers SET observed_phase = ?, observed_container_state = ?, matrix_user_id = ?, room_id = ?, message = ?, last_active_at = ?, agent_status = ?, running_task_count = ?, last_run_at = ?, last_finish_at = ?, updated_at = ? WHERE name = ? AND generation <= ? AND deleted_at IS NULL"
+// COALESCE keeps the stored value when the callback does not report a field
+// (nil): a partial status push must never silently clear matrix/room ids or
+// task counters (58 §11 I17). A genuine clear is not a R1 use case.
+const updateWorkerStatusSQL = "UPDATE workers SET observed_phase = COALESCE(?, observed_phase), observed_container_state = COALESCE(?, observed_container_state), matrix_user_id = COALESCE(?, matrix_user_id), room_id = COALESCE(?, room_id), message = COALESCE(?, message), last_active_at = COALESCE(?, last_active_at), agent_status = COALESCE(?, agent_status), running_task_count = COALESCE(?, running_task_count), last_run_at = COALESCE(?, last_run_at), last_finish_at = COALESCE(?, last_finish_at), updated_at = ? WHERE name = ? AND generation <= ? AND deleted_at IS NULL"
 
 const softDeleteWorkerSQL = "UPDATE workers SET deleted_at = ?, version = version + 1, updated_at = ? WHERE name = ? AND version = ?"
 
@@ -188,9 +191,10 @@ func (s *SQLStore) Create(ctx context.Context, w *Worker, a *AuditMeta) (*Worker
 			EventType:   "provision",
 			Incarnation: w.CreatedAt.UTC().Format(time.RFC3339Nano),
 			Payload: map[string]any{
-				"name":       w.Name,
-				"generation": w.Generation,
-				"spec":       wire,
+				"name":        w.Name,
+				"generation":  w.Generation,
+				"incarnation": w.CreatedAt.UTC().Format(time.RFC3339Nano),
+				"spec":        wire,
 			},
 		}, now); err != nil {
 			return err
@@ -274,6 +278,16 @@ func (s *SQLStore) List(ctx context.Context, f ListFilter) ([]*Worker, error) {
 // every successful update (the allow decision), with the digest pair
 // before/after.
 func (s *SQLStore) UpdateSpec(ctx context.Context, name string, spec Spec, expectedVersion int64, a *AuditMeta) (*Worker, error) {
+	return s.updateSpec(ctx, name, spec, expectedVersion, a, true)
+}
+
+// SyncSpec applies spec like UpdateSpec but enqueues a generation-only
+// "sync" event (no spec). See the Store interface comment.
+func (s *SQLStore) SyncSpec(ctx context.Context, name string, spec Spec, expectedVersion int64, a *AuditMeta) (*Worker, error) {
+	return s.updateSpec(ctx, name, spec, expectedVersion, a, false)
+}
+
+func (s *SQLStore) updateSpec(ctx context.Context, name string, spec Spec, expectedVersion int64, a *AuditMeta, emitSpec bool) (*Worker, error) {
 	now := s.now()
 	canonical, err := CanonicalSpecJSON(spec)
 	if err != nil {
@@ -332,16 +346,26 @@ func (s *SQLStore) UpdateSpec(ctx context.Context, name string, spec Spec, expec
 		}
 
 		if changed {
+			incarnation := createdAt.UTC().Format(time.RFC3339Nano)
+			eventType := "update"
+			payload := map[string]any{
+				"name":        name,
+				"generation":  generation + 1,
+				"incarnation": incarnation,
+			}
+			if emitSpec {
+				payload["spec"] = wire
+			} else {
+				// Controller already applied the write; only refresh the
+				// applied generation/incarnation bookkeeping.
+				eventType = "sync"
+			}
 			if err := outbox.Enqueue(ctx, tx, outbox.Event{
 				WorkerName:  name,
 				Generation:  generation + 1,
-				EventType:   "update",
-				Incarnation: createdAt.UTC().Format(time.RFC3339Nano),
-				Payload: map[string]any{
-					"name":       name,
-					"generation": generation + 1,
-					"spec":       wire,
-				},
+				EventType:   eventType,
+				Incarnation: incarnation,
+				Payload:     payload,
 			}, now); err != nil {
 				return err
 			}
@@ -386,7 +410,7 @@ func (s *SQLStore) UpdateSpec(ctx context.Context, name string, spec Spec, expec
 // It returns whether a row was updated.
 func (s *SQLStore) UpdateStatus(ctx context.Context, name string, o Observed, generation int64) (bool, error) {
 	res, err := s.DB.ExecContext(ctx, updateWorkerStatusSQL,
-		o.Phase,
+		nullableString(o.Phase),
 		nullableString(o.ContainerState),
 		nullableString(o.MatrixUserID),
 		nullableString(o.RoomID),
@@ -454,8 +478,9 @@ func (s *SQLStore) SoftDelete(ctx context.Context, name string, expectedVersion 
 			EventType:   "deprovision",
 			Incarnation: createdAt.UTC().Format(time.RFC3339Nano),
 			Payload: map[string]any{
-				"name":       name,
-				"generation": generation,
+				"name":        name,
+				"generation":  generation,
+				"incarnation": createdAt.UTC().Format(time.RFC3339Nano),
 			},
 		}, now); err != nil {
 			return err

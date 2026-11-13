@@ -87,9 +87,10 @@ func run(args []string) int {
 	reviewClient := adapter.New(cfg.ControllerURL, cfg.InternalToken)
 	reviews := identity.NewCache(reviewClient)
 
+	idemStore := idemstore.NewSQLStore(pools.Res)
 	handler := &resources.Handler{
 		Store:          store,
-		Idem:           idemstore.NewSQLStore(pools.Res),
+		Idem:           idemStore,
 		Log:            lg.With("component", "resources"),
 		DefaultRuntime: cfg.DefaultWorkerRuntime,
 		DefaultModel:   cfg.DefaultModel,
@@ -107,6 +108,31 @@ func run(args []string) int {
 		Client:   reviewClient,
 		Interval: cfg.OutboxInterval,
 		Log:      lg.With("component", "outbox"),
+	}
+
+	// get-by-name cache-aside (58 §1.3/§5): the controller is authoritative
+	// for execution state and existence; an unreachable controller degrades
+	// to the stored row.
+	handler.ResolveExecution = func(ctx context.Context, name string) (resources.Observed, int64, bool, error) {
+		ex, err := reviewClient.Execution(ctx, name)
+		if err != nil {
+			if errors.Is(err, adapter.ErrNotFound) {
+				return resources.Observed{}, 0, false, nil
+			}
+			return resources.Observed{}, 0, false, err
+		}
+		return resources.Observed{
+			Phase:            ex.Phase,
+			ContainerState:   ex.ContainerState,
+			MatrixUserID:     ex.MatrixUserID,
+			RoomID:           ex.RoomID,
+			Message:          ex.Message,
+			LastActiveAt:     parseObservedTime(ex.LastActiveAt),
+			AgentStatus:      ex.AgentStatus,
+			RunningTaskCount: ex.RunningTaskCount,
+			LastRunAt:        parseObservedTime(ex.LastRunAt),
+			LastFinishAt:     parseObservedTime(ex.LastFinishAt),
+		}, ex.Generation, true, nil
 	}
 
 	reg := module.NewRegistry()
@@ -167,6 +193,25 @@ func run(args []string) int {
 	// The outbox dispatcher is the only writer of provision/deprovision
 	// deliveries. Run it on a child context so shutdown can stop it even on
 	// the listen-error path.
+	// Expired idempotency rows ride the dispatcher cadence (58 §4.5): same
+	// process, same interval, no separate scheduler.
+	go func() {
+		ticker := time.NewTicker(time.Hour)
+		defer ticker.Stop()
+		for {
+			if n, err := idemStore.DeleteExpired(ctx); err != nil {
+				lg.Warn("idempotency cleanup failed", "err", err)
+			} else if n > 0 {
+				lg.Info("idempotency rows expired", "rows", n)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+
 	dispCtx, cancelDispatcher := context.WithCancel(ctx)
 	defer cancelDispatcher()
 	dispDone := make(chan struct{})
@@ -263,6 +308,19 @@ func (d *denyAuditor) Deny(ctx context.Context, meta *resources.AuditMeta, code,
 		return err
 	}
 	return tx.Commit()
+}
+
+// parseObservedTime parses the controller's RFC3339 status timestamps; an
+// empty or malformed value is "not reported" (nil).
+func parseObservedTime(raw string) *time.Time {
+	if raw == "" {
+		return nil
+	}
+	t, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		return nil
+	}
+	return &t
 }
 
 func truncate(s string, max int) string {

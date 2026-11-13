@@ -261,8 +261,12 @@ func (w *Worker) Response(caller *identity.Identity) WorkerResponse {
 		RunningTaskCount: w.RunningTaskCount,
 		LastRunAt:        formatTime(w.LastRunAt),
 		LastFinishAt:     formatTime(w.LastFinishAt),
-		ExposedPorts:     parseExposedPorts(w.Expose),
-		Team:             w.TeamSlug,
+		// ExposedPorts has no R1 column: the controller reports it only in
+		// status (populated by reconcile), never from the request. Deriving it
+		// from spec.expose made create responses diverge from the controller
+		// and poisoned the spec ETag (58 §11 I14). R2 adds the observed column.
+		ExposedPorts: nil,
+		Team:         w.TeamSlug,
 		// Role: see the doc comment — no R1 column.
 		Role: "",
 	}
@@ -387,32 +391,3 @@ func formatTime(t *time.Time) string {
 // exposedPortWire is the tolerant union of the two port shapes that can
 // reach expose_json: the request-side spec.expose entry (port, protocol;
 // api/v1beta1/types.go:391-394) and the controller status.exposedPorts
-// entry (port, domain; server types.go:148-151). R1 stores only the
-// request-side value, so Domain is normally empty until the controller
-// writeback (R2) starts carrying it.
-type exposedPortWire struct {
-	Port     int    `json:"port"`
-	Protocol string `json:"protocol,omitempty"`
-	Domain   string `json:"domain,omitempty"`
-}
-
-// parseExposedPorts turns stored expose JSON into the response shape.
-// Absent/empty/invalid JSON yields nil, which omitempty drops — matching
-// the controller when status.exposedPorts is empty.
-func parseExposedPorts(raw json.RawMessage) []ExposedPortInfo {
-	if len(raw) == 0 {
-		return nil
-	}
-	var in []exposedPortWire
-	if err := json.Unmarshal(raw, &in); err != nil {
-		return nil
-	}
-	if len(in) == 0 {
-		return nil
-	}
-	out := make([]ExposedPortInfo, 0, len(in))
-	for _, p := range in {
-		out = append(out, ExposedPortInfo{Port: p.Port, Domain: p.Domain})
-	}
-	return out
-}

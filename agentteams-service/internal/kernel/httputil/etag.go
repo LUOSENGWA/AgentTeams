@@ -10,10 +10,11 @@ import (
 	"strings"
 )
 
-// ETagCacheControl is the 58 §1.3 frozen header value for ETag-protected
-// responses (the controller's own value carries spaces after commas; the
-// service follows the 58 contract string verbatim).
-const ETagCacheControl = "private,max-age=0,must-revalidate"
+// ETagCacheControl mirrors the controller's live value byte for byte
+// (agentteams-controller internal/httputil/etag.go:18). 58 previously
+// quoted a no-space variant; the implementation is the source of truth
+// (58 §11 I15) — a header-level G1 difference otherwise.
+const ETagCacheControl = "private, max-age=0, must-revalidate"
 
 // StrongETag is the spec-only ETag: first 16 bytes of SHA-256 of the exact
 // response body, hex — a pure function of the serialized bytes, identical

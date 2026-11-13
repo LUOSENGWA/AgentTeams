@@ -90,6 +90,26 @@ func (s *SQLStore) Put(ctx context.Context, key, workerName string, status int, 
 	return nil
 }
 
+// deleteExpiredSQL drops rows past their TTL. 58 §4.5: the cleanup rides
+// the outbox scanner cadence (no separate background job); callers invoke it
+// on the same interval.
+const deleteExpiredSQL = "DELETE FROM ops.idempotency_keys WHERE expires_at <= ?"
+
+// DeleteExpired removes expired idempotency rows and reports how many it
+// deleted. It is safe to call concurrently with Put/Get: an expired row is
+// already invisible to Get.
+func (s *SQLStore) DeleteExpired(ctx context.Context) (int64, error) {
+	res, err := s.DB.ExecContext(ctx, deleteExpiredSQL, s.now())
+	if err != nil {
+		return 0, fmt.Errorf("idem: delete expired: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("idem: delete expired rows affected: %w", err)
+	}
+	return n, nil
+}
+
 // now returns the store clock truncated to UTC.
 func (s *SQLStore) now() time.Time {
 	if s.Now != nil {

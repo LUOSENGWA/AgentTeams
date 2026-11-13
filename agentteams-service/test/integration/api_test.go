@@ -4,10 +4,13 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/identity"
@@ -124,6 +127,77 @@ func TestAPIValidationAndAuth(t *testing.T) {
 	rec = do(t, admin, http.MethodGet, "/api/v1/workers", "", map[string]string{"Authorization": ""})
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("no token = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestAPILongClientHeaders pins the audit-column truncation: a long
+// X-Request-Id / User-Agent must not make the create transaction fail with a
+// 1406 (which would surface as a 500), and the stored row keeps the column
+// widths.
+func TestAPILongClientHeaders(t *testing.T) {
+	h := newHarness(t)
+	api := newAPI(t, h, &identity.Identity{Role: identity.RoleAdmin, Username: "admin"})
+	rec := do(t, api, http.MethodPost, "/api/v1/workers",
+		`{"name":"long-hdr"}`,
+		map[string]string{
+			"X-Request-Id": strings.Repeat("r", 300),
+			"User-Agent":   strings.Repeat("u", 500),
+		})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create with long headers = %d %s", rec.Code, rec.Body.String())
+	}
+	var reqID, client string
+	if err := h.res.QueryRow("SELECT request_id, client FROM ops.audit_events WHERE action = 'worker.create' ORDER BY id DESC LIMIT 1").Scan(&reqID, &client); err != nil {
+		t.Fatalf("audit row: %v", err)
+	}
+	if len([]rune(reqID)) > 128 || len([]rune(client)) > 191 {
+		t.Fatalf("audit columns not truncated: request_id=%d client=%d", len([]rune(reqID)), len([]rune(client)))
+	}
+	if reqID == "" || client == "" {
+		t.Fatalf("audit columns empty: %q / %q", reqID, client)
+	}
+}
+
+// TestHTTPConcurrentCreates drives 15 creates through the full HTTP stack
+// (identity middleware + handler + store) against a real database. It checks
+// that the pool, per-request transactions and response encoding hold up
+// under concurrency, and that every row is visible afterwards.
+func TestHTTPConcurrentCreates(t *testing.T) {
+	h := newHarness(t)
+	api := newAPI(t, h, &identity.Identity{Role: identity.RoleAdmin, Username: "admin"})
+
+	const n = 15
+	var wg sync.WaitGroup
+	errs := make(chan string, n)
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			body := fmt.Sprintf(`{"name":"http-conc-%02d","model":"m"}`, i)
+			rec := do(t, api, http.MethodPost, "/api/v1/workers", body, nil)
+			if rec.Code != http.StatusCreated {
+				errs <- fmt.Sprintf("create %d = %d %s", i, rec.Code, rec.Body.String())
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for msg := range errs {
+		t.Fatal(msg)
+	}
+
+	rec := do(t, api, http.MethodGet, "/api/v1/workers", "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list = %d %s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Total int `json:"total"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode list: %v", err)
+	}
+	if out.Total != n {
+		t.Fatalf("total = %d, want %d", out.Total, n)
 	}
 }
 

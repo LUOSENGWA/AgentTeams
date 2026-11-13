@@ -137,3 +137,20 @@ func TestPutError(t *testing.T) {
 		t.Fatal("Put: want error, got nil")
 	}
 }
+
+func TestDeleteExpired(t *testing.T) {
+	store, mock := newTestStore(t)
+	mock.ExpectExec(regexp.QuoteMeta(deleteExpiredSQL)).
+		WithArgs(idemNow).
+		WillReturnResult(sqlmock.NewResult(0, 3))
+	n, err := store.DeleteExpired(context.Background())
+	if err != nil {
+		t.Fatalf("DeleteExpired: %v", err)
+	}
+	if n != 3 {
+		t.Fatalf("deleted = %d, want 3", n)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("expectations: %v", err)
+	}
+}

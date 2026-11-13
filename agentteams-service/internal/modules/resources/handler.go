@@ -10,12 +10,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/config"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/httputil"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/identity"
 )
 
-// idemTTL is the frozen Idempotency-Key retention (58 §4.5: 24h).
-const idemTTL = 24 * time.Hour
+// idemKeyMaxLen is the ops.idempotency_keys.idem_key column width.
+const idemKeyMaxLen = 128
 
 // DenyAuditor records a deny decision in ops.audit_events. The service
 // owns deny audit rows (the Store writes the allow row inside the create
@@ -24,6 +25,12 @@ const idemTTL = 24 * time.Hour
 type DenyAuditor interface {
 	Deny(ctx context.Context, a *AuditMeta, code, reason string) error
 }
+
+// ExecutionResolver resolves the controller's observed execution state for
+// one worker (GET /internal/v1/workers/{name}/execution). found=false means
+// the controller does not know the worker (404). A nil resolver disables the
+// get-by-name cache-aside refresh, so a bare handler still serves the row.
+type ExecutionResolver func(ctx context.Context, name string) (obs Observed, generation int64, found bool, err error)
 
 // Handler serves the three native worker routes (58 §1.1-§1.3):
 //
@@ -43,6 +50,10 @@ type Handler struct {
 	DefaultRuntime string      // create-time runtime when the request omits it; "" → "openclaw"
 	DefaultModel   string      // create-time model when the request omits it; "" → no default
 	Auditor        DenyAuditor // optional deny-audit sink
+	// ResolveExecution enables the get-by-name cache-aside refresh (58 §1.3:
+	// a controller-side write or delete is reconciled on the next single
+	// read; list never refreshes per row).
+	ResolveExecution ExecutionResolver
 }
 
 // Register mounts the three native routes on mux using Go 1.22
@@ -96,18 +107,18 @@ type CreateRequest struct {
 func (h *Handler) createWorker(w http.ResponseWriter, r *http.Request) {
 	caller := identity.FromContext(r.Context())
 	if caller == nil {
-		h.fail(w, r, nil, "create", http.StatusUnauthorized, httputil.CodeUnauthenticated, "invalid or missing bearer token")
+		h.fail(w, r, nil, "worker.create", http.StatusUnauthorized, httputil.CodeUnauthenticated, "invalid or missing bearer token")
 		return
 	}
 	if !CanCreate(caller) {
-		h.fail(w, r, caller, "create", http.StatusForbidden, httputil.CodeForbidden,
+		h.fail(w, r, caller, "worker.create", http.StatusForbidden, httputil.CodeForbidden,
 			fmt.Sprintf("authorization denied: %s cannot create workers", caller.Role))
 		return
 	}
 
 	var req CreateRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		h.fail(w, r, caller, "create", http.StatusBadRequest, httputil.CodeInvalidRequest, "invalid JSON: "+err.Error())
+		h.fail(w, r, caller, "worker.create", http.StatusBadRequest, httputil.CodeInvalidRequest, "invalid JSON: "+err.Error())
 		return
 	}
 
@@ -116,6 +127,11 @@ func (h *Handler) createWorker(w http.ResponseWriter, r *http.Request) {
 	// other than a miss are logged and the create proceeds (R1 fail-open:
 	// the idem store must not take the create path down with it).
 	key := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	if len(key) > idemKeyMaxLen {
+		h.fail(w, r, caller, "worker.create", http.StatusBadRequest, httputil.CodeInvalidRequest,
+			fmt.Sprintf("Idempotency-Key must be at most %d characters", idemKeyMaxLen))
+		return
+	}
 	if key != "" && h.Idem != nil {
 		rec, err := h.Idem.Get(r.Context(), key)
 		switch {
@@ -130,7 +146,7 @@ func (h *Handler) createWorker(w http.ResponseWriter, r *http.Request) {
 
 	// Frozen validation order: name → runtime → env → assemble (58 §1.1).
 	if err := ValidateName(req.Name); err != nil {
-		h.writeValidationError(w, r, caller, "create", err)
+		h.writeValidationError(w, r, caller, "worker.create", err)
 		return
 	}
 	runtimeName := req.Runtime
@@ -140,12 +156,14 @@ func (h *Handler) createWorker(w http.ResponseWriter, r *http.Request) {
 	if runtimeName == "" {
 		runtimeName = runtimeOpenClaw
 	}
-	if err := ValidateRuntime(runtimeName); err != nil {
-		h.writeValidationError(w, r, caller, "create", err)
+	// Controller order (resource_handler.go:146-166): name -> env -> runtime.
+	// Keeping it identical matters for multi-error G1 fixtures.
+	if err := ValidateEnv(req.Env, caller.CanManageEnv()); err != nil {
+		h.writeValidationError(w, r, caller, "worker.create", err)
 		return
 	}
-	if err := ValidateEnv(req.Env, caller.CanManageEnv()); err != nil {
-		h.writeValidationError(w, r, caller, "create", err)
+	if err := ValidateRuntime(runtimeName); err != nil {
+		h.writeValidationError(w, r, caller, "worker.create", err)
 		return
 	}
 
@@ -202,17 +220,17 @@ func (h *Handler) createWorker(w http.ResponseWriter, r *http.Request) {
 		UpdatedAt:                    now,
 	}
 
-	created, err := h.Store.Create(r.Context(), worker, h.auditMeta(r, caller, "create"))
+	created, err := h.Store.Create(r.Context(), worker, h.auditMeta(r, caller, "worker.create"))
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrAlreadyExists):
 			// No Idempotency-Key (or an expired one) and the name exists:
 			// 58 §2 already_exists. Matches writeK8sError's message shape.
-			httputil.WriteError(w, http.StatusConflict, httputil.CodeAlreadyExists, "create worker: already exists")
+			h.fail(w, r, caller, "worker.create", http.StatusConflict, httputil.CodeAlreadyExists, "create worker: already exists")
 		default:
 			h.logger().Error("create worker failed",
 				"worker", worker.Name, "err", err, "request_id", httputil.RequestID(r))
-			httputil.WriteError(w, http.StatusInternalServerError, httputil.CodeInternal, "create worker: internal error")
+			h.fail(w, r, caller, "worker.create", http.StatusInternalServerError, httputil.CodeInternal, "create worker: internal error")
 		}
 		return
 	}
@@ -224,21 +242,22 @@ func (h *Handler) createWorker(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		h.logger().Error("encode create response failed",
 			"worker", created.Name, "err", err, "request_id", httputil.RequestID(r))
-		httputil.WriteError(w, http.StatusInternalServerError, httputil.CodeInternal, "create worker: internal error")
+		h.fail(w, r, caller, "worker.create", http.StatusInternalServerError, httputil.CodeInternal, "create worker: internal error")
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusCreated)
-	_, _ = w.Write(body)
 
-	// Put failures are logged only: the worker exists and the client must
-	// see its 201 (58 §4.5 keeps idempotency best-effort on the write side).
+	// Record the replay before writing the response: the client may retry the
+	// moment it sees 201, and a Put failure is logged only (the worker exists
+	// and the client must still see its 201 — 58 §4.5 best-effort write side).
 	if key != "" && h.Idem != nil {
-		if err := h.Idem.Put(r.Context(), key, created.Name, http.StatusCreated, body, idemTTL); err != nil {
+		if err := h.Idem.Put(r.Context(), key, created.Name, http.StatusCreated, body, config.IdempotencyTTL); err != nil {
 			h.logger().Warn("idempotency record write failed",
 				"err", err, "key", key, "request_id", httputil.RequestID(r))
 		}
 	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
+	_, _ = w.Write(body)
 }
 
 // --- list ---
@@ -314,18 +333,18 @@ type workerListProjection struct {
 func (h *Handler) listWorkers(w http.ResponseWriter, r *http.Request) {
 	caller := identity.FromContext(r.Context())
 	if caller == nil {
-		h.fail(w, r, nil, "list", http.StatusUnauthorized, httputil.CodeUnauthenticated, "invalid or missing bearer token")
+		h.fail(w, r, nil, "worker.list", http.StatusUnauthorized, httputil.CodeUnauthenticated, "invalid or missing bearer token")
 		return
 	}
 	if !CanList(caller) {
-		h.fail(w, r, caller, "list", http.StatusForbidden, httputil.CodeForbidden,
+		h.fail(w, r, caller, "worker.list", http.StatusForbidden, httputil.CodeForbidden,
 			fmt.Sprintf("authorization denied: %s cannot list workers", caller.Role))
 		return
 	}
 
 	fields, err := parseWorkerListFields(r.URL.Query().Get("fields"))
 	if err != nil {
-		h.fail(w, r, caller, "list", http.StatusBadRequest, httputil.CodeInvalidRequest, err.Error())
+		h.fail(w, r, caller, "worker.list", http.StatusBadRequest, httputil.CodeInvalidRequest, err.Error())
 		return
 	}
 
@@ -348,7 +367,7 @@ func (h *Handler) listWorkersCore(w http.ResponseWriter, r *http.Request, caller
 	rows, err := h.Store.List(r.Context(), ListFilter{TeamSlug: r.URL.Query().Get("team")})
 	if err != nil {
 		h.logger().Error("list workers failed", "err", err, "request_id", httputil.RequestID(r))
-		httputil.WriteError(w, http.StatusInternalServerError, httputil.CodeInternal, "list workers: internal error")
+		h.fail(w, r, caller, "worker.list", http.StatusInternalServerError, httputil.CodeInternal, "list workers: internal error")
 		return
 	}
 	rows = FilterList(caller, rows)
@@ -384,29 +403,35 @@ func (h *Handler) listWorkersCore(w http.ResponseWriter, r *http.Request, caller
 func (h *Handler) getWorker(w http.ResponseWriter, r *http.Request) {
 	caller := identity.FromContext(r.Context())
 	if caller == nil {
-		h.fail(w, r, nil, "get", http.StatusUnauthorized, httputil.CodeUnauthenticated, "invalid or missing bearer token")
+		h.fail(w, r, nil, "worker.get", http.StatusUnauthorized, httputil.CodeUnauthenticated, "invalid or missing bearer token")
 		return
 	}
 	name := r.PathValue("name")
 	if name == "" {
-		h.writeValidationError(w, r, caller, "get", ErrWorkerNameRequired)
+		h.writeValidationError(w, r, caller, "worker.get", ErrWorkerNameRequired)
 		return
 	}
 
 	worker, err := h.Store.Get(r.Context(), name)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
-			httputil.WriteError(w, http.StatusNotFound, httputil.CodeNotFound, "get worker: not found")
+			h.fail(w, r, caller, "worker.get", http.StatusNotFound, httputil.CodeNotFound, "get worker: not found")
 			return
 		}
 		h.logger().Error("get worker failed", "worker", name, "err", err, "request_id", httputil.RequestID(r))
-		httputil.WriteError(w, http.StatusInternalServerError, httputil.CodeInternal, "get worker: internal error")
+		h.fail(w, r, caller, "worker.get", http.StatusInternalServerError, httputil.CodeInternal, "get worker: internal error")
 		return
 	}
 	if !CanRead(caller, worker) {
 		// W8: hide existence from scoped callers — 404, not 403.
-		h.fail(w, r, caller, "get", http.StatusNotFound, httputil.CodeNotFound, "get worker: not found")
+		h.fail(w, r, caller, "worker.get", http.StatusNotFound, httputil.CodeNotFound, "get worker: not found")
 		return
+	}
+	if h.ResolveExecution != nil {
+		worker = h.refreshFromController(w, r, caller, worker)
+		if worker == nil {
+			return // the refresh already wrote 404 (controller deleted it)
+		}
 	}
 
 	resp := worker.Response(caller)
@@ -416,6 +441,49 @@ func (h *Handler) getWorker(w http.ResponseWriter, r *http.Request) {
 	// get-by-name carries no ETag (58 §1.3: controller http.go:127 does not
 	// wrap this route).
 	httputil.WriteJSON(w, http.StatusOK, resp)
+}
+
+// refreshFromController is the cache-aside read path of workers.get
+// (58 §1.3/§5). The controller is authoritative for execution state and for
+// existence: 404 soft-deletes the service row and returns 404; a newer
+// generation refreshes the observed columns; an unavailable controller
+// degrades to the stored row (bounded staleness, D110).
+func (h *Handler) refreshFromController(w http.ResponseWriter, r *http.Request, caller *identity.Identity, worker *Worker) *Worker {
+	ctx := r.Context()
+	obs, generation, found, err := h.ResolveExecution(ctx, worker.Name)
+	if err != nil {
+		h.logger().Warn("get worker: execution refresh unavailable; serving stored row",
+			"worker", worker.Name, "err", err, "request_id", httputil.RequestID(r))
+		return worker
+	}
+	if !found {
+		if derr := h.Store.SoftDelete(ctx, worker.Name, worker.Version, h.auditMeta(r, caller, "worker.get")); derr != nil &&
+			!errors.Is(derr, ErrNotFound) && !errors.Is(derr, ErrConflict) {
+			h.logger().Warn("get worker: soft delete after controller 404 failed",
+				"worker", worker.Name, "err", derr, "request_id", httputil.RequestID(r))
+		}
+		h.fail(w, r, caller, "worker.get", http.StatusNotFound, httputil.CodeNotFound, "get worker: not found")
+		return nil
+	}
+	if generation > 0 && generation >= worker.Generation {
+		ok, uerr := h.Store.UpdateStatus(ctx, worker.Name, obs, generation)
+		if uerr != nil {
+			h.logger().Warn("get worker: observed-state refresh failed",
+				"worker", worker.Name, "err", uerr, "request_id", httputil.RequestID(r))
+		} else if ok {
+			worker.ObservedPhase = obs.Phase
+			worker.ObservedContainerState = obs.ContainerState
+			worker.MatrixUserID = obs.MatrixUserID
+			worker.RoomID = obs.RoomID
+			worker.Message = obs.Message
+			worker.LastActiveAt = obs.LastActiveAt
+			worker.AgentStatus = obs.AgentStatus
+			worker.RunningTaskCount = obs.RunningTaskCount
+			worker.LastRunAt = obs.LastRunAt
+			worker.LastFinishAt = obs.LastFinishAt
+		}
+	}
+	return worker
 }
 
 // --- helpers ---
@@ -443,6 +511,9 @@ func (h *Handler) auditMeta(r *http.Request, caller *identity.Identity, action s
 		RequestID: httputil.RequestID(r),
 		Action:    action,
 		Client:    r.UserAgent(),
+	}
+	if token, ok := identity.BearerToken(r); ok {
+		a.TokenJTI = identity.TokenDigest(token)
 	}
 	if caller != nil {
 		a.ActorType = string(caller.Role)
