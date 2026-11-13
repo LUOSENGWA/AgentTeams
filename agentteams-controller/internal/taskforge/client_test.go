@@ -10,6 +10,31 @@ import (
 	"time"
 )
 
+func TestClientForwardsIdempotencyAndIfMatch(t *testing.T) {
+	const secret = "0123456789abcdef"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Idempotency-Key") != "idem-1" || r.Header.Get("If-Match") != "etag-1" {
+			t.Errorf("headers = %q/%q", r.Header.Get("Idempotency-Key"), r.Header.Get("If-Match"))
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	client, err := NewClient(srv.URL, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cl := Claims{ActorType: ActorHuman, ActorID: "h-1", IssuedAt: time.Now().Unix()}
+	h := http.Header{"Idempotency-Key": []string{"idem-1"}, "If-Match": []string{"etag-1"}}
+	resp, err := client.DoWithHeaders(context.Background(), cl, http.MethodPost, "/internal/v1/tasks/t1/claim", nil, []byte("{}"), h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+}
+
 func TestClientHealthSignsHeaders(t *testing.T) {
 	const secret = "0123456789abcdef"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
