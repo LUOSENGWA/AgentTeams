@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -34,11 +35,24 @@ var (
 	ErrClaimsExpired     = errors.New("taskforge: claims expired")
 	ErrInvalidSignature  = errors.New("taskforge: invalid claims signature")
 	ErrClaimsClockWindow = errors.New("taskforge: claims issued outside the clock window")
+	ErrInvalidClaims     = errors.New("taskforge: invalid claims")
 )
 
 func (c Claims) Canonical() string {
 	return fmt.Sprintf("v1\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%d",
 		c.ActorType, c.ActorID, c.OnBehalfOf, c.TeamID, c.RequestID, c.TraceID, c.TokenJTI, c.IssuedAt)
+}
+
+func (c Claims) Validate() error {
+	for _, field := range []string{string(c.ActorType), c.ActorID, c.OnBehalfOf, c.TeamID, c.RequestID, c.TraceID, c.TokenJTI} {
+		if strings.ContainsAny(field, "\r\n") {
+			return ErrInvalidClaims
+		}
+	}
+	if c.ActorID == "" {
+		return fmt.Errorf("%w: actor id is required", ErrInvalidClaims)
+	}
+	return nil
 }
 
 func Sign(secret string, c Claims) string {
@@ -48,6 +62,9 @@ func Sign(secret string, c Claims) string {
 }
 
 func Verify(secret string, c Claims, sig string, now time.Time) error {
+	if err := c.Validate(); err != nil {
+		return err
+	}
 	expected := Sign(secret, c)
 	if !hmac.Equal([]byte(expected), []byte(sig)) {
 		return ErrInvalidSignature

@@ -35,7 +35,7 @@ func newTestGateway(t *testing.T, healthy bool) (*Gateway, *httptest.Server) {
 func TestGatewayRouteRewriteAndQuery(t *testing.T) {
 	g, upstream := newTestGateway(t, true)
 	defer upstream.Close()
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/tasks/t1/timeline?limit=5&evil=1", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/tasks/t1/timeline?limit=5&project_uid=p1&evil=1", nil)
 	req = req.WithContext(WithClaims(req.Context(), Claims{ActorType: ActorHuman, ActorID: "h1", IssuedAt: time.Now().Unix()}))
 	rec := httptest.NewRecorder()
 	g.Handler().ServeHTTP(rec, req)
@@ -44,8 +44,17 @@ func TestGatewayRouteRewriteAndQuery(t *testing.T) {
 	}
 	var out map[string]string
 	_ = json.Unmarshal(rec.Body.Bytes(), &out)
-	if out["path"] != "/internal/v1/tasks/t1/timeline" || out["query"] != "limit=5" {
+	if out["path"] != "/internal/v1/tasks/t1/timeline" || out["query"] != "limit=5&project_uid=p1" {
 		t.Fatalf("upstream saw %+v", out)
+	}
+}
+
+func TestGatewayRejectsTraversalID(t *testing.T) {
+	if resourceID.MatchString("..") || resourceID.MatchString(".") || resourceID.MatchString("-bad") {
+		t.Fatal("resource id regex accepted a traversal/leading-punctuation id")
+	}
+	if !resourceID.MatchString("t1") || !resourceID.MatchString("A_b-1.2") {
+		t.Fatal("resource id regex rejected a valid id")
 	}
 }
 

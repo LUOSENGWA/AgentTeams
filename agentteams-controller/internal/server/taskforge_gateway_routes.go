@@ -54,6 +54,7 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 	reg := func(pattern string, action authpkg.Action, kind string, nameFn authpkg.ResourceNameFunc) {
 		mux.Handle(pattern, mw.RequireAuthz(action, kind, nameFn)(h))
 	}
+	reg("GET /api/v1/tasks/{id}", authpkg.ActionGet, "task", id)
 	reg("POST /api/v1/tasks/{id}/claim", authpkg.ActionUpdate, "task", id)
 	reg("POST /api/v1/tasks/{id}/submit", authpkg.ActionUpdate, "task", id)
 	reg("POST /api/v1/tasks/{id}/accept", authpkg.ActionUpdate, "task", id)

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -18,6 +19,7 @@ var ErrUnavailable = errors.New("taskforge: unavailable")
 type Client struct {
 	BaseURL   *url.URL
 	Secret    string
+	Token     string
 	HTTP      *http.Client
 	UserAgent string
 }
@@ -44,8 +46,14 @@ func (c *Client) DoWithHeaders(ctx context.Context, cl Claims, method, path stri
 	if c == nil || c.BaseURL == nil {
 		return nil, fmt.Errorf("taskforge: client is not configured")
 	}
+	if err := cl.Validate(); err != nil {
+		return nil, err
+	}
+	if !strings.HasPrefix(path, "/internal/v1/") || strings.Contains(path, "..") {
+		return nil, fmt.Errorf("taskforge: path must be a fixed /internal/v1 path")
+	}
 	u := *c.BaseURL
-	u.Path = path
+	u.Path = strings.TrimRight(c.BaseURL.Path, "/") + path
 	u.RawQuery = query.Encode()
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), bytes.NewReader(body))
 	if err != nil {
@@ -53,6 +61,9 @@ func (c *Client) DoWithHeaders(ctx context.Context, cl Claims, method, path stri
 	}
 	if c.UserAgent != "" {
 		req.Header.Set("User-Agent", c.UserAgent)
+	}
+	if c.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Atf-Actor-Type", string(cl.ActorType))

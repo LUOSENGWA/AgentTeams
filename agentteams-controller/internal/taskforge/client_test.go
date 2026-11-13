@@ -35,6 +35,20 @@ func TestClientForwardsIdempotencyAndIfMatch(t *testing.T) {
 	}
 }
 
+func TestClientRejectsNonInternalPath(t *testing.T) {
+	client, err := NewClient("http://taskforge:8099", "0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cl := Claims{ActorType: ActorHuman, ActorID: "h-1", IssuedAt: time.Now().Unix()}
+	if _, err := client.Do(context.Background(), cl, http.MethodGet, "/api/v1/tasks", nil, nil); err == nil {
+		t.Fatal("non-internal path accepted")
+	}
+	if _, err := client.Do(context.Background(), cl, http.MethodGet, "/internal/v1/../escape", nil, nil); err == nil {
+		t.Fatal("traversal path accepted")
+	}
+}
+
 func TestClientHealthSignsHeaders(t *testing.T) {
 	const secret = "0123456789abcdef"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
