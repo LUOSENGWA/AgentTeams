@@ -28,6 +28,8 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/tasks", a.withAuth(a.listTasks))
 	mux.HandleFunc("GET /api/v1/tasks/{id}", a.withAuth(a.getTask))
 	mux.HandleFunc("GET /api/v1/tasks/{id}/timeline", a.withAuth(a.listEvents))
+	mux.HandleFunc("GET /api/v1/tasks/{id}/artifacts", a.withAuth(a.listArtifacts))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/artifacts", a.withAuth(a.addArtifact))
 	mux.HandleFunc("POST /api/v1/tasks/{id}", a.withAuth(a.transitionTask))
 	mux.HandleFunc("POST /api/v1/projects", a.withAuth(a.createProject))
 	mux.HandleFunc("GET /api/v1/projects", a.withAuth(a.listProjects))
@@ -239,6 +241,48 @@ func (a *API) transitionProject(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, project)
 }
 
+type addArtifactRequest struct {
+	Name        string `json:"name"`
+	ObjectKey   string `json:"object_key"`
+	SHA256      string `json:"sha256"`
+	Size        int64  `json:"size"`
+	ContentType string `json:"content_type"`
+	ActorType   string `json:"actor_type"`
+	ActorID     string `json:"actor_id"`
+	RequestID   string `json:"request_id"`
+}
+
+func (a *API) addArtifact(w http.ResponseWriter, r *http.Request) {
+	var req addArtifactRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON: "+err.Error())
+		return
+	}
+	artifact, err := a.Store.AddArtifact(r.Context(), AddArtifactInput{
+		TaskID: r.PathValue("id"), Name: req.Name, ObjectKey: req.ObjectKey,
+		SHA256: req.SHA256, Size: req.Size, ContentType: req.ContentType,
+		ActorType: req.ActorType, ActorID: req.ActorID, RequestID: req.RequestID,
+	})
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, artifact)
+}
+
+func (a *API) listArtifacts(w http.ResponseWriter, r *http.Request) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	artifacts, err := a.Store.ListArtifacts(r.Context(), r.PathValue("id"), limit)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if artifacts == nil {
+		artifacts = []*Artifact{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"artifacts": artifacts, "total": len(artifacts)})
+}
+
 func writeStoreError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrNotFound):
@@ -252,7 +296,8 @@ func writeStoreError(w http.ResponseWriter, err error) {
 		errors.Is(err, ErrLeaseMismatch), errors.Is(err, ErrNotAssignee),
 		errors.Is(err, ErrProjectInactive), errors.Is(err, ErrCompletionGate):
 		writeError(w, http.StatusConflict, "conflict", err.Error())
-	case errors.Is(err, ErrAssigneeRequired), errors.Is(err, ErrResultRequired), errors.Is(err, ErrReasonRequired):
+	case errors.Is(err, ErrAssigneeRequired), errors.Is(err, ErrResultRequired), errors.Is(err, ErrReasonRequired),
+		errors.Is(err, ErrInvalidRequest):
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 	default:
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
