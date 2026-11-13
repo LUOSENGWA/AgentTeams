@@ -31,8 +31,9 @@ type TeamRecord struct {
 // are ignored (they stay in team_json for later slices).
 type TeamDocument struct {
 	Metadata struct {
-		Name string `json:"name"`
-		UID  string `json:"uid,omitempty"`
+		Name        string            `json:"name"`
+		UID         string            `json:"uid,omitempty"`
+		Annotations map[string]string `json:"annotations,omitempty"`
 	} `json:"metadata"`
 	Spec   TeamSpec   `json:"spec"`
 	Status TeamStatus `json:"status"`
