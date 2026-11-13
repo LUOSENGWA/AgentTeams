@@ -16,6 +16,8 @@ The browser talks to the controller, never to TaskForge directly.
 1. Task board
    - columns by task status;
    - filters: project, team, assignee, updated time;
+   - list from /api/v1/taskforge/tasks?project_uid=... (the legacy
+     /api/v1/tasks route stays on the controller compatibility projection);
    - reads use the task list/query surface, not a database export.
 
 2. Task detail
