@@ -90,6 +90,47 @@ func TestTeamProxyPassthroughAndWriteThrough(t *testing.T) {
 	})
 }
 
+func TestTeamProxyRefresh(t *testing.T) {
+	resp := TeamResponse{Name: "proxy-team", TeamName: "Proxy Team", Phase: "Active"}
+	body, _ := json.Marshal(resp)
+	var gotAuth string
+	controller := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		if r.URL.Path == "/api/v1/teams/missing" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v1/teams" {
+			_, _ = w.Write([]byte(`{"teams":[` + string(body) + `],"total":1}`))
+			return
+		}
+		_, _ = w.Write(body)
+	}))
+	defer controller.Close()
+
+	writer := &fakeTeamWriter{}
+	proxy := &TeamProxy{Store: writer, ControllerURL: controller.URL}
+	if err := proxy.RefreshTeam(context.Background(), "proxy-team", "token"); err != nil {
+		t.Fatalf("refresh one: %v", err)
+	}
+	if len(writer.upserts) != 1 || writer.upserts[0].Name != "proxy-team" || gotAuth != "Bearer token" {
+		t.Fatalf("upserts=%+v auth=%q", writer.upserts, gotAuth)
+	}
+	if err := proxy.RefreshTeams(context.Background(), "token"); err != nil {
+		t.Fatalf("refresh list: %v", err)
+	}
+	if len(writer.upserts) != 2 {
+		t.Fatalf("upserts = %d, want 2", len(writer.upserts))
+	}
+	if err := proxy.RefreshTeam(context.Background(), "missing", "token"); err != nil {
+		t.Fatalf("refresh missing: %v", err)
+	}
+	if len(writer.deletes) != 1 || writer.deletes[0] != "missing" {
+		t.Fatalf("deletes = %+v", writer.deletes)
+	}
+}
+
 func TestTeamProxyErrorsDoNotWriteThrough(t *testing.T) {
 	controller := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"forbidden"}`, http.StatusForbidden)
