@@ -38,6 +38,9 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.UDS != "" {
 		t.Errorf("UDS = %q, want empty (disabled)", cfg.UDS)
 	}
+	if !cfg.ReadThrough {
+		t.Error("ReadThrough = false, want true by default")
+	}
 	if cfg.ResDSN != "" || cfg.OpsDSN != "" {
 		t.Errorf("DSNs must have no default, got res=%q ops=%q", cfg.ResDSN, cfg.OpsDSN)
 	}
@@ -53,6 +56,7 @@ func TestLoadEnvOverride(t *testing.T) {
 	t.Setenv(EnvInternalToken, "tok")
 	t.Setenv(EnvLogLevel, "debug")
 	t.Setenv(EnvShutdownTimeout, "30s")
+	t.Setenv(EnvReadThrough, "false")
 
 	cfg, err := Load(nil)
 	if err != nil {
@@ -81,6 +85,9 @@ func TestLoadEnvOverride(t *testing.T) {
 	}
 	if cfg.ShutdownTimeout != 30*time.Second {
 		t.Errorf("ShutdownTimeout = %v, want 30s", cfg.ShutdownTimeout)
+	}
+	if cfg.ReadThrough {
+		t.Error("ReadThrough = true, want env override false")
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Errorf("Validate with both DSNs set: %v", err)
