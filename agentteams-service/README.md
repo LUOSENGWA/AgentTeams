@@ -108,3 +108,9 @@ tests skip, so `go test ./...` stays green on a bare machine.
   (MySQL 1406) is also 400, never a 500.
 - TCP: 5s read-header, 30s read, 60s write, 120s idle, 64 KiB headers.
   The UDS health listener uses the same header/idle bounds.
+
+## Security / toolchain
+
+- Requires Go 1.26.11 (go.mod). That patch fixes GO-2026-6859, the net/http
+  MaxBytesReader header race that this service's request cap uses.
+- vuln scan (govulncheck) is clean; staticcheck is clean.
