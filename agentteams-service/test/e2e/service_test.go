@@ -142,7 +142,7 @@ func TestServiceBinaryEndToEnd(t *testing.T) {
 		t.Fatalf("open res: %v", err)
 	}
 	defer db.Close()
-	for _, stmt := range []string{"DELETE FROM team_projections", "DELETE FROM teams", "DELETE FROM workers", "DELETE FROM ops.outbox", "DELETE FROM ops.audit_events", "DELETE FROM ops.idempotency_keys"} {
+	for _, stmt := range []string{"DELETE FROM humans", "DELETE FROM worker_memberships", "DELETE FROM team_deletions", "DELETE FROM team_projections", "DELETE FROM teams", "DELETE FROM workers", "DELETE FROM ops.outbox", "DELETE FROM ops.audit_events", "DELETE FROM ops.idempotency_keys"} {
 		if _, err := db.Exec(stmt); err != nil {
 			t.Fatalf("clean %q: %v", stmt, err)
 		}
@@ -257,6 +257,16 @@ func TestServiceBinaryEndToEnd(t *testing.T) {
 	code, _ = get(t, base+"/api/v1/teams/e2e-team", "public-token")
 	if code != http.StatusNotFound {
 		t.Fatalf("team get after delete = %d, want 404", code)
+	}
+
+	// R2-4d Human read routes (empty projection in this test).
+	code, body = get(t, base+"/api/v1/humans", "public-token")
+	if code != http.StatusOK || !strings.Contains(body, `"humans":[]`) || !strings.Contains(body, `"total":0`) {
+		t.Fatalf("humans list = %d %s", code, body)
+	}
+	code, body = get(t, base+"/api/v1/humans/missing", "public-token")
+	if code != http.StatusNotFound || !strings.Contains(body, "not_found") {
+		t.Fatalf("humans get missing = %d %s", code, body)
 	}
 
 	// --- outbox dispatcher delivered provision -----------------------

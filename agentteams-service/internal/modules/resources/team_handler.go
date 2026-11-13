@@ -22,10 +22,10 @@ const (
 	teamFieldsSummary
 )
 
-// parseTeamListFields mirrors parseSummaryListFields: empty or "all" is the
-// full response, "summary" is the list-card projection, and unknown tokens
-// or "all" combined with a subset are a 400.
-func parseTeamListFields(raw string) (teamListFields, error) {
+// parseSummaryListFields is shared by teams and humans: empty or "all" is
+// the full response, "summary" is the list-card projection, and unknown
+// tokens or "all" combined with a subset are a 400.
+func parseSummaryListFields(raw string) (teamListFields, error) {
 	const valid = "summary, all"
 	summary, all := false, false
 	for _, token := range strings.Split(raw, ",") {
@@ -85,7 +85,7 @@ func (h *Handler) listTeams(w http.ResponseWriter, r *http.Request) {
 			"authorization denied: "+string(caller.Role)+" cannot list teams")
 		return
 	}
-	views, err := parseTeamListFields(r.URL.Query().Get("fields"))
+	views, err := parseSummaryListFields(r.URL.Query().Get("fields"))
 	if err != nil {
 		h.fail(w, r, caller, "team.list", http.StatusBadRequest, httputil.CodeInvalidRequest, err.Error())
 		return

@@ -92,6 +92,7 @@ func run(args []string) int {
 		Store:          store,
 		Teams:          store,
 		Memberships:    store,
+		Humans:         store,
 		Idem:           idemStore,
 		Log:            lg.With("component", "resources"),
 		DefaultRuntime: cfg.DefaultWorkerRuntime,
@@ -170,6 +171,8 @@ func run(args []string) int {
 	// R2-2 read-only teams (native; writes stay on the controller in R1/R2-2).
 	api.Mount("GET /api/v1/teams", authed(handler.ListTeamsHTTP()))
 	api.Mount("GET /api/v1/teams/{name}", authed(handler.GetTeamHTTP()))
+	api.Mount("GET /api/v1/humans", authed(handler.ListHumansHTTP()))
+	api.Mount("GET /api/v1/humans/{name}", authed(handler.GetHumanHTTP()))
 	// R2-5a: writes stay on the controller (D110 A1); the service mirrors the
 	// controller response into res.teams/projection and records deletes.
 	teamProxy := &resources.TeamProxy{
