@@ -84,9 +84,11 @@ tests skip, so `go test ./...` stays green on a bare machine.
   (shared bearer + `X-AT-Timestamp` ±5 min + `X-AT-Request-Id`).
 - `team`/`role`: R1 returns `team=team_slug` (no writer yet) and
   `role=""` — the DB has no role column (58 §11 I7).
-- The controller has **no** `/internal/v1` routes yet; the adapter client
-  is verified against a fake controller (58 §11 I8). Real create→provision
-  requires R1-2e.
+- R1-2e adds the controller `/internal/v1` receiver + status pusher (a
+  separate PR, branch `feat/agentteams-controller-internal-r1`). With both
+  branches the cross-process e2e (controller test tag `service_e2e`) and
+  the G1 dual-mode parity test run green on MySQL 8 and seekdb (58 §11
+  I8/I13).
 - The outbox dispatcher assumes a single service instance (no
   `SKIP LOCKED`, which seekdb 5.7 lacks); multi-instance claiming lands in
   R2.
