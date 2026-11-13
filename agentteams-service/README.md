@@ -100,3 +100,11 @@ tests skip, so `go test ./...` stays green on a bare machine.
 - The outbox dispatcher assumes a single service instance (no
   `SKIP LOCKED`, which seekdb 5.7 lacks); multi-instance claiming lands in
   R2.
+
+## Request limits
+
+- Request bodies are capped at 1 MiB (MaxBytesReader). Larger bodies get the
+  normal 400 invalid_request envelope; a value that exceeds a column width
+  (MySQL 1406) is also 400, never a 500.
+- TCP: 5s read-header, 30s read, 60s write, 120s idle, 64 KiB headers.
+  The UDS health listener uses the same header/idle bounds.
