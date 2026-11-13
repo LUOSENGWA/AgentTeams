@@ -28,15 +28,15 @@ func TestLoopIterations(t *testing.T) {
 	if err != nil {
 		t.Fatalf("trigger: %v", err)
 	}
-	claimed, err := store.ClaimLoopOccurrence(ctx, occurrence.ID, "worker", "w1", time.Minute)
+	claimed, err := store.ClaimLoopOccurrence(ctx, loop.ID, occurrence.ID, "worker", "w1", time.Minute)
 	if err != nil || claimed.Status != "claimed" || claimed.Attempt != 1 {
 		t.Fatalf("claim = %+v err=%v", claimed, err)
 	}
-	if _, err := store.ClaimLoopOccurrence(ctx, occurrence.ID, "worker", "w2", time.Minute); !errors.Is(err, ErrConflict) {
+	if _, err := store.ClaimLoopOccurrence(ctx, loop.ID, occurrence.ID, "worker", "w2", time.Minute); !errors.Is(err, ErrConflict) {
 		t.Fatalf("live claim err = %v", err)
 	}
 	now = now.Add(2 * time.Minute)
-	reclaimed, err := store.ClaimLoopOccurrence(ctx, occurrence.ID, "worker", "w2", time.Minute)
+	reclaimed, err := store.ClaimLoopOccurrence(ctx, loop.ID, occurrence.ID, "worker", "w2", time.Minute)
 	if err != nil || reclaimed.Attempt != 2 {
 		t.Fatalf("reclaim = %+v err=%v", reclaimed, err)
 	}
@@ -54,18 +54,18 @@ func TestLoopIterations(t *testing.T) {
 	}); !errors.Is(err, ErrInvalidRequest) {
 		t.Fatalf("self-critic err = %v", err)
 	}
-	finished, err := store.FinishLoopIteration(ctx, iteration.ID, "achieved", "end", "done")
+	finished, err := store.FinishLoopIteration(ctx, loop.ID, iteration.ID, "achieved", "end", "done")
 	if err != nil || finished.Status != "completed" || finished.ReviewVerdict != "achieved" || finished.NextAction != "end" {
 		t.Fatalf("finish = %+v err=%v", finished, err)
 	}
-	if _, err := store.FinishLoopIteration(ctx, iteration.ID, "achieved", "end", "again"); !errors.Is(err, ErrConflict) {
+	if _, err := store.FinishLoopIteration(ctx, loop.ID, iteration.ID, "achieved", "end", "again"); !errors.Is(err, ErrConflict) {
 		t.Fatalf("double finish err = %v", err)
 	}
 	list, err := store.ListLoopIterations(ctx, loop.ID, 10)
 	if err != nil || len(list) != 1 {
 		t.Fatalf("list = %+v err=%v", list, err)
 	}
-	if _, err := store.FinishLoopIteration(ctx, iteration.ID, "bogus", "end", ""); !errors.Is(err, ErrInvalidRequest) {
+	if _, err := store.FinishLoopIteration(ctx, loop.ID, iteration.ID, "bogus", "end", ""); !errors.Is(err, ErrInvalidRequest) {
 		t.Fatalf("bad verdict err = %v", err)
 	}
 }
