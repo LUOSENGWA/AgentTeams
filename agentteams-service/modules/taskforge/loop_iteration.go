@@ -29,7 +29,7 @@ type LoopIteration struct {
 
 // ClaimLoopOccurrence leases one pending occurrence. A second claim while the
 // lease is live is a conflict; an expired lease can be re-claimed.
-func (s *Store) ClaimLoopOccurrence(ctx context.Context, occurrenceID, holderType, holderID string, ttl time.Duration) (*LoopOccurrence, error) {
+func (s *Store) ClaimLoopOccurrence(ctx context.Context, loopID, occurrenceID, holderType, holderID string, ttl time.Duration) (*LoopOccurrence, error) {
 	if ttl <= 0 {
 		ttl = 5 * time.Minute
 	}
@@ -38,8 +38,8 @@ func (s *Store) ClaimLoopOccurrence(ctx context.Context, occurrenceID, holderTyp
 UPDATE loop_occurrences
 SET status = 'claimed', claimed_by_type = NULLIF(?, ''), claimed_by_id = NULLIF(?, ''),
     claimed_at = ?, lease_until = ?, attempt = attempt + 1, updated_at = ?
-WHERE id = ? AND status IN ('pending','claimed') AND (lease_until IS NULL OR lease_until < ?)`,
-		holderType, holderID, now, now.Add(ttl), now, occurrenceID, now)
+WHERE id = ? AND loop_id = ? AND status IN ('pending','claimed') AND (lease_until IS NULL OR lease_until < ?)`,
+		holderType, holderID, now, now.Add(ttl), now, occurrenceID, loopID, now)
 	if err != nil {
 		return nil, fmt.Errorf("taskforge: claim occurrence: %w", err)
 	}
@@ -154,7 +154,7 @@ VALUES (?, ?, ?, ?, 'pending', NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), NULL
 
 // FinishLoopIteration records the VERIFY verdict and the JUDGE next_action as
 // separate fields. wait_human/max iteration handling stays in the scheduler.
-func (s *Store) FinishLoopIteration(ctx context.Context, iterationID, verdict, nextAction, summary string) (*LoopIteration, error) {
+func (s *Store) FinishLoopIteration(ctx context.Context, loopID, iterationID, verdict, nextAction, summary string) (*LoopIteration, error) {
 	switch verdict {
 	case "achieved", "not_achieved", "undecidable":
 	default:
@@ -169,7 +169,7 @@ func (s *Store) FinishLoopIteration(ctx context.Context, iterationID, verdict, n
 	res, err := s.DB.ExecContext(ctx, `
 UPDATE loop_iterations SET status = 'completed', review_verdict = ?, next_action = ?, summary = ?,
                            finished_at = ?, updated_at = ?
-WHERE id = ? AND status = 'pending'`, verdict, nextAction, summary, now, now, iterationID)
+WHERE id = ? AND loop_id = ? AND status = 'pending'`, verdict, nextAction, summary, now, now, iterationID, loopID)
 	if err != nil {
 		return nil, fmt.Errorf("taskforge: finish iteration: %w", err)
 	}

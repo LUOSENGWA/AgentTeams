@@ -481,7 +481,7 @@ func (a *API) claimOccurrence(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON: "+err.Error())
 		return
 	}
-	occurrence, err := a.Store.ClaimLoopOccurrence(r.Context(), oid, req.HolderType, req.HolderID, time.Duration(req.LeaseTTL)*time.Second)
+	occurrence, err := a.Store.ClaimLoopOccurrence(r.Context(), r.PathValue("id"), oid, req.HolderType, req.HolderID, time.Duration(req.LeaseTTL)*time.Second)
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -549,7 +549,7 @@ func (a *API) finishLoopIteration(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON: "+err.Error())
 		return
 	}
-	iteration, err := a.Store.FinishLoopIteration(r.Context(), iid, req.ReviewVerdict, req.NextAction, req.Summary)
+	iteration, err := a.Store.FinishLoopIteration(r.Context(), r.PathValue("id"), iid, req.ReviewVerdict, req.NextAction, req.Summary)
 	if err != nil {
 		writeStoreError(w, err)
 		return
