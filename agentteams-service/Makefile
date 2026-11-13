@@ -1,6 +1,9 @@
 GO ?= go
 
-.PHONY: build test race test-integration test-e2e vet fmt-check run
+.PHONY: build test race test-integration test-e2e vet fmt-check run image
+
+# Image name/tag are release inputs; the default tag is for local smoke tests.
+IMAGE ?= agentteams-service:dev
 
 build:
 	$(GO) build ./...
@@ -30,3 +33,8 @@ fmt-check:
 
 run:
 	$(GO) run ./cmd/agentteams-service $(ARGS)
+
+# Multi-stage build (golang:1.26 -> alpine, non-root). Verified with a real
+# container against MySQL 8 and the fake controller (58 §11).
+image:
+	docker build -t $(IMAGE) .
