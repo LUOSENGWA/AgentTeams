@@ -54,3 +54,10 @@ polls `work.outbox` with SKIP LOCKED and POSTs each event as JSON; 2xx marks
 published, errors retry with exponential backoff and become dead after
 MaxAttempts. The dispatcher is transport-agnostic (Publisher interface); the
 HTTP publisher is the first adapter.
+
+## HTTP API (R3-3 draft)
+
+`cmd/taskforge-api -work-dsn ... -listen 127.0.0.1:8099 -internal-token ...`
+serves task create/get/list, explicit transitions (`:claim`, `:submit`, ...),
+and the timeline. It is an internal backend: role/team authorization belongs
+to the Controller in front of it.
