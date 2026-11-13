@@ -65,15 +65,31 @@ const workerInsertPlaceholders = "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
 // nullable column.
 const workerInsertSQL = "INSERT INTO workers (" + workerColumns + ") VALUES (" + workerInsertPlaceholders + ")"
 
-const selectWorkerSQL = "SELECT " + workerColumns + " FROM workers WHERE name = ? AND deleted_at IS NULL"
+// resurrectWorkerSQL is INSERT ... ON DUPLICATE KEY UPDATE. Every column is
+// rewritten only when the existing row is soft-deleted; a live row is left
+// untouched (RowsAffected 0 -> already_exists). This makes delete->create
+// atomic without the old insert/delete/insert dance that deadlocked under
+// same-name concurrency.
+var resurrectWorkerSQL = buildResurrectWorkerSQL()
 
-// deleteSoftDeletedSQL reclaims a name whose previous incarnation was
-// soft-deleted: the row is invisible to every read path (all filter
-// deleted_at IS NULL) and its history lives in ops.audit_events, so the
-// primary-key collision is resolved by removing it before the re-insert.
-// R1 keeps soft delete for reads; resurrection is a create concern (R2 may
-// replace the primary key with worker_uid).
-const deleteSoftDeletedSQL = "DELETE FROM workers WHERE name = ? AND deleted_at IS NOT NULL"
+func buildResurrectWorkerSQL() string {
+	assigns := make([]string, 0, 47)
+	for _, raw := range strings.Split(workerColumns, ",") {
+		col := strings.TrimSpace(raw)
+		switch col {
+		case "name":
+			continue
+		case "deleted_at":
+			// Must stay last so the IF clauses above see the old value.
+			assigns = append(assigns, col+" = IF("+col+" IS NOT NULL, NULL, "+col+")")
+		default:
+			assigns = append(assigns, col+" = IF(deleted_at IS NOT NULL, VALUES("+col+"), "+col+")")
+		}
+	}
+	return workerInsertSQL + " ON DUPLICATE KEY UPDATE " + strings.Join(assigns, ", ")
+}
+
+const selectWorkerSQL = "SELECT " + workerColumns + " FROM workers WHERE name = ? AND deleted_at IS NULL"
 
 // selectWorkerForUpdateSQL locks the live row for update and returns the
 // three columns UpdateSpec needs to decide conflict/generation/outbox.
@@ -159,37 +175,22 @@ func (s *SQLStore) Create(ctx context.Context, w *Worker, a *AuditMeta) (*Worker
 	}
 	meta := auditMeta(a)
 
+	args, aerr := insertWorkerArgs(w)
+	if aerr != nil {
+		return nil, fmt.Errorf("resources: create worker %q: %w", w.Name, aerr)
+	}
 	err = s.withTx(ctx, func(tx *sql.Tx) error {
-		args, err := insertWorkerArgs(w)
-		if err != nil {
-			return fmt.Errorf("resources: create worker %q: %w", w.Name, err)
+		res, ierr := tx.ExecContext(ctx, resurrectWorkerSQL, args...)
+		if ierr != nil {
+			return createWriteError(w.Name, ierr)
 		}
-		if _, err := tx.ExecContext(ctx, workerInsertSQL, args...); err != nil {
-			if !isDuplicateKey(err) {
-				if isFieldTooLong(err) {
-					return fmt.Errorf("resources: insert worker %q: %w", w.Name, ErrFieldTooLong)
-				}
-				return fmt.Errorf("resources: insert worker %q: %w", w.Name, err)
-			}
-			// The name exists. If the existing row is soft-deleted, reclaim
-			// it (58 §1.1 delete→create must work, exactly like the
-			// controller: a deleted CR frees the name) and retry once.
-			res, derr := tx.ExecContext(ctx, deleteSoftDeletedSQL, w.Name)
-			if derr != nil {
-				return fmt.Errorf("resources: reclaim deleted worker %q: %w", w.Name, derr)
-			}
-			if n, _ := res.RowsAffected(); n != 1 {
-				return fmt.Errorf("resources: create worker %q: %w", w.Name, ErrAlreadyExists)
-			}
-			if _, ierr := tx.ExecContext(ctx, workerInsertSQL, args...); ierr != nil {
-				if isDuplicateKey(ierr) {
-					return fmt.Errorf("resources: create worker %q: %w", w.Name, ErrAlreadyExists)
-				}
-				if isFieldTooLong(ierr) {
-					return fmt.Errorf("resources: insert worker %q: %w", w.Name, ErrFieldTooLong)
-				}
-				return fmt.Errorf("resources: insert worker %q: %w", w.Name, ierr)
-			}
+		n, rerr := res.RowsAffected()
+		if rerr != nil {
+			return fmt.Errorf("resources: create worker %q rows affected: %w", w.Name, rerr)
+		}
+		if n == 0 {
+			// The row exists and is live: the ON DUPLICATE clause was a no-op.
+			return fmt.Errorf("resources: create worker %q: %w", w.Name, ErrAlreadyExists)
 		}
 		if err := outbox.Enqueue(ctx, tx, outbox.Event{
 			WorkerName:  w.Name,
@@ -562,6 +563,18 @@ func isDuplicateKey(err error) bool {
 func isFieldTooLong(err error) bool {
 	var mysqlErr *mysql.MySQLError
 	return errors.As(err, &mysqlErr) && mysqlErr.Number == 1406
+}
+
+// createWriteError maps an INSERT failure to the store's sentinels.
+func createWriteError(name string, err error) error {
+	switch {
+	case isDuplicateKey(err):
+		return fmt.Errorf("resources: create worker %q: %w", name, ErrAlreadyExists)
+	case isFieldTooLong(err):
+		return fmt.Errorf("resources: insert worker %q: %w", name, ErrFieldTooLong)
+	default:
+		return fmt.Errorf("resources: insert worker %q: %w", name, err)
+	}
 }
 
 // insertWorkerArgs builds the 47 INSERT arguments in workerColumns order.

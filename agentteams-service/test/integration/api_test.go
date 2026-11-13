@@ -194,6 +194,44 @@ func TestAPILongClientHeaders(t *testing.T) {
 	}
 }
 
+// TestHTTPConcurrentCreateSameName: concurrent duplicate creates return
+// exactly one 201 and 409s, never the old reclaim deadlock/500.
+func TestHTTPConcurrentCreateSameName(t *testing.T) {
+	h := newHarness(t)
+	api := newAPI(t, h, &identity.Identity{Role: identity.RoleAdmin, Username: "admin"})
+	const n = 10
+	codes := make(chan int, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			rec := do(t, api, http.MethodPost, "/api/v1/workers", `{"name":"http-same"}`, nil)
+			codes <- rec.Code
+		}()
+	}
+	wg.Wait()
+	close(codes)
+
+	var created, conflict int
+	for code := range codes {
+		switch code {
+		case http.StatusCreated:
+			created++
+		case http.StatusConflict:
+			conflict++
+		default:
+			t.Fatalf("unexpected status %d", code)
+		}
+	}
+	if created != 1 || conflict != n-1 {
+		t.Fatalf("created=%d conflict=%d, want 1/%d", created, conflict, n-1)
+	}
+	if got := h.count(t, "res.workers"); got != 1 {
+		t.Fatalf("workers = %d, want 1", got)
+	}
+}
+
 // TestHTTPConcurrentCreates drives 15 creates through the full HTTP stack
 // (identity middleware + handler + store) against a real database. It checks
 // that the pool, per-request transactions and response encoding hold up

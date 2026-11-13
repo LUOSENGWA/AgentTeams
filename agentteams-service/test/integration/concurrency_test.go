@@ -237,3 +237,45 @@ func (h *harness) countWorker(t *testing.T, name string) int {
 	}
 	return n
 }
+
+// TestConcurrentCreatesSameName: a same-name create race must yield exactly
+// one success and N-1 already_exists answers, never a 1213 deadlock/500.
+func TestConcurrentCreatesSameName(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	const n = 10
+
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := h.store.Create(ctx, worker("same-name"), meta("worker.create"))
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	close(errs)
+
+	var ok, exists int
+	for err := range errs {
+		switch {
+		case err == nil:
+			ok++
+		case strings.Contains(err.Error(), resources.ErrAlreadyExists.Error()):
+			exists++
+		default:
+			t.Fatalf("unexpected create error: %v", err)
+		}
+	}
+	if ok != 1 || exists != n-1 {
+		t.Fatalf("ok=%d exists=%d, want 1/%d", ok, exists, n-1)
+	}
+	if got := h.count(t, "res.workers"); got != 1 {
+		t.Fatalf("workers = %d, want 1", got)
+	}
+	if got := h.count(t, "ops.outbox"); got != 1 {
+		t.Fatalf("outbox = %d, want 1", got)
+	}
+}
