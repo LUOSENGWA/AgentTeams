@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/agentconfig"
@@ -57,6 +58,11 @@ type Config struct {
 	// Auth
 	AuthAudience               string // SA token audience for TokenReview
 	AuthTokenExpirationSeconds int64
+
+	// TaskForge T4 gateway (disabled when URL is empty).
+	TaskForgeURL          string
+	TaskForgeClaimsSecret string
+	TaskForgeTimeout      time.Duration
 
 	// Provider selection (driven by Helm values)
 	GatewayProvider string // "higress"     | "ai-gateway"
@@ -291,6 +297,26 @@ func LoadConfig() *Config {
 		containerPrefix = resourcePrefix + "worker-"
 	}
 
+	taskForgeURL := strings.TrimSpace(os.Getenv("AGENTTEAMS_TASKFORGE_URL"))
+	taskForgeSecret := os.Getenv("AGENTTEAMS_TASKFORGE_CLAIMS_SECRET")
+	taskForgeTimeout := 10 * time.Second
+	if taskForgeURL != "" {
+		u, err := url.Parse(taskForgeURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			panic("AGENTTEAMS_TASKFORGE_URL must be an absolute http(s) URL")
+		}
+		if len(taskForgeSecret) < 16 {
+			panic("AGENTTEAMS_TASKFORGE_CLAIMS_SECRET must be at least 16 bytes when AGENTTEAMS_TASKFORGE_URL is set")
+		}
+		if raw := strings.TrimSpace(os.Getenv("AGENTTEAMS_TASKFORGE_TIMEOUT")); raw != "" {
+			d, err := time.ParseDuration(raw)
+			if err != nil || d <= 0 {
+				panic("AGENTTEAMS_TASKFORGE_TIMEOUT must be a positive duration")
+			}
+			taskForgeTimeout = d
+		}
+	}
+
 	cfg := &Config{
 		KubeMode:        kubeMode,
 		DataDir:         dataDir,
@@ -311,6 +337,10 @@ func LoadConfig() *Config {
 			envOrDefault("AGENTTEAMS_AUTH_AUDIENCE", "agentteams-controller"),
 		),
 		AuthTokenExpirationSeconds: int64(envOrDefaultInt("AGENTTEAMS_AUTH_TOKEN_EXPIRATION_SECONDS", int(backend.DefaultAuthTokenExpirationSeconds))),
+
+		TaskForgeURL:          taskForgeURL,
+		TaskForgeClaimsSecret: taskForgeSecret,
+		TaskForgeTimeout:      taskForgeTimeout,
 
 		GatewayProvider: envOrDefault("AGENTTEAMS_GATEWAY_PROVIDER", "higress"),
 		StorageProvider: envOrDefault("AGENTTEAMS_STORAGE_PROVIDER", "minio"),
