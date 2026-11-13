@@ -15,30 +15,36 @@ var ErrConflict = errors.New("taskforge: conflict")
 
 // Project is the work.projects read model.
 type Project struct {
-	UID         string    `json:"project_uid"`
-	Key         string    `json:"project_key"`
-	OwnerScope  string    `json:"owner_scope"`
-	OwnerTeamID string    `json:"owner_team_id,omitempty"`
-	Name        string    `json:"name"`
-	Status      string    `json:"status"`
-	OwnerType   string    `json:"owner_type,omitempty"`
-	OwnerID     string    `json:"owner_id,omitempty"`
-	Version     int64     `json:"version"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	UID            string    `json:"project_uid"`
+	Key            string    `json:"project_key"`
+	OwnerScope     string    `json:"owner_scope"`
+	OwnerTeamID    string    `json:"owner_team_id,omitempty"`
+	Name           string    `json:"name"`
+	Status         string    `json:"status"`
+	OwnerType      string    `json:"owner_type,omitempty"`
+	OwnerID        string    `json:"owner_id,omitempty"`
+	OwnerHumanUID  string    `json:"owner_human_uid,omitempty"`
+	ACLVersion     int64     `json:"acl_version"`
+	WorkspaceScope string    `json:"workspace_scope,omitempty"`
+	Version        int64     `json:"version"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
 }
 
 type CreateProjectInput struct {
-	UID         string
-	Key         string
-	OwnerScope  string
-	OwnerTeamID string
-	Name        string
-	OwnerType   string
-	OwnerID     string
-	ActorType   string
-	ActorID     string
-	RequestID   string
+	UID            string
+	Key            string
+	OwnerScope     string
+	OwnerTeamID    string
+	Name           string
+	OwnerType      string
+	OwnerID        string
+	OwnerHumanUID  string
+	RoomID         string
+	WorkspaceScope string
+	ActorType      string
+	ActorID        string
+	RequestID      string
 }
 
 const ulidAlphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
@@ -139,10 +145,10 @@ func (s *Store) GetProject(ctx context.Context, uid string) (*Project, error) {
 	project := &Project{}
 	err := s.DB.QueryRowContext(ctx, `
 SELECT project_uid, project_key, owner_scope, COALESCE(owner_team_id,''), name, status,
-       COALESCE(owner_type,''), COALESCE(owner_id,''), version, created_at, updated_at
+       COALESCE(owner_type,''), COALESCE(owner_id,''), COALESCE(owner_human_uid,''), acl_version, workspace_scope, version, created_at, updated_at
 FROM projects WHERE project_uid = ?`, uid).
 		Scan(&project.UID, &project.Key, &project.OwnerScope, &project.OwnerTeamID, &project.Name,
-			&project.Status, &project.OwnerType, &project.OwnerID, &project.Version,
+			&project.Status, &project.OwnerType, &project.OwnerID, &project.OwnerHumanUID, &project.ACLVersion, &project.WorkspaceScope, &project.Version,
 			&project.CreatedAt, &project.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -162,7 +168,7 @@ func (s *Store) ListProjects(ctx context.Context, ownerTeamID, status string, li
 	}
 	query := `
 SELECT project_uid, project_key, owner_scope, COALESCE(owner_team_id,''), name, status,
-       COALESCE(owner_type,''), COALESCE(owner_id,''), version, created_at, updated_at
+       COALESCE(owner_type,''), COALESCE(owner_id,''), COALESCE(owner_human_uid,''), acl_version, workspace_scope, version, created_at, updated_at
 FROM projects WHERE 1=1`
 	args := []any{}
 	if ownerTeamID != "" {
@@ -185,6 +191,7 @@ FROM projects WHERE 1=1`
 		project := &Project{}
 		if err := rows.Scan(&project.UID, &project.Key, &project.OwnerScope, &project.OwnerTeamID,
 			&project.Name, &project.Status, &project.OwnerType, &project.OwnerID,
+			&project.OwnerHumanUID, &project.ACLVersion, &project.WorkspaceScope,
 			&project.Version, &project.CreatedAt, &project.UpdatedAt); err != nil {
 			return nil, fmt.Errorf("taskforge: scan project: %w", err)
 		}

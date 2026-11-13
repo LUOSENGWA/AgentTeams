@@ -66,8 +66,8 @@ func TestApplyWorkSchema(t *testing.T) {
 		dbName).Scan(&tables); err != nil {
 		t.Fatalf("count tables: %v", err)
 	}
-	if tables != 17 {
-		t.Fatalf("tables = %d, want 17 (16 work + schema_migrations)", tables)
+	if tables != 21 {
+		t.Fatalf("tables = %d, want 21 (20 work + schema_migrations)", tables)
 	}
 	var generated int
 	if err := db.QueryRowContext(ctx,
@@ -91,7 +91,7 @@ func TestApplyWorkSchema(t *testing.T) {
 	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM schema_migrations").Scan(&applied); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if applied != 18 {
+	if applied != 23 {
 		t.Fatalf("schema_migrations = %d, want 14", applied)
 	}
 

@@ -29,7 +29,7 @@ work (45/55).
    `IF NOT EXISTS`, so a crash between DDL and ledger insert is repaired by
    re-running.
 
-## Tables (16)
+## Tables (20)
 
 projects, project_aliases, tasks, task_dependencies, task_events,
 task_checkpoints, task_artifacts, task_approvals, outbox, audit_events,
@@ -43,7 +43,7 @@ AGENTTEAMS_TEST_RES_DSN='root:...@tcp(127.0.0.1:13306)/res?parseTime=true' \
   go test -tags integration -run TestApplyWorkSchema ./modules/taskforge/
 ```
 
-The test asserts 17 tables (16 + ledger), the generated
+The test asserts 21 tables (20 + ledger), the generated
 `projects.owner_team_key` column, idempotent re-apply, and checksum drift
 rejection on both engines.
 
