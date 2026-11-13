@@ -74,6 +74,45 @@ func TestHumanProxyPassthroughAndWriteThrough(t *testing.T) {
 	}
 }
 
+func TestHumanProxyRefresh(t *testing.T) {
+	resp := HumanResponse{Name: "proxy-human", DisplayName: "Proxy Human", Phase: "Active", InitialPassword: "one-shot"}
+	body, _ := json.Marshal(resp)
+	controller := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/humans/missing" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v1/humans" {
+			_, _ = w.Write([]byte(`{"humans":[` + string(body) + `],"total":1}`))
+			return
+		}
+		_, _ = w.Write(body)
+	}))
+	defer controller.Close()
+
+	writer := &fakeHumanWriter{}
+	proxy := &HumanProxy{Store: writer, ControllerURL: controller.URL}
+	if err := proxy.RefreshHuman(context.Background(), "proxy-human", ""); err != nil {
+		t.Fatalf("refresh one: %v", err)
+	}
+	if len(writer.upserts) != 1 || writer.upserts[0].Name != "proxy-human" {
+		t.Fatalf("upserts = %+v", writer.upserts)
+	}
+	if err := proxy.RefreshHumans(context.Background(), ""); err != nil {
+		t.Fatalf("refresh list: %v", err)
+	}
+	if len(writer.upserts) != 2 {
+		t.Fatalf("upserts = %d", len(writer.upserts))
+	}
+	if err := proxy.RefreshHuman(context.Background(), "missing", ""); err != nil {
+		t.Fatalf("refresh missing: %v", err)
+	}
+	if len(writer.deletes) != 1 || writer.deletes[0] != "missing" {
+		t.Fatalf("deletes = %+v", writer.deletes)
+	}
+}
+
 func TestHumanProxyErrorsDoNotWriteThrough(t *testing.T) {
 	controller := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"forbidden"}`, http.StatusForbidden)
