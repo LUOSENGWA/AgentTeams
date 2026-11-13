@@ -32,6 +32,7 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/projects", a.withAuth(a.createProject))
 	mux.HandleFunc("GET /api/v1/projects", a.withAuth(a.listProjects))
 	mux.HandleFunc("GET /api/v1/projects/{uid}", a.withAuth(a.getProject))
+	mux.HandleFunc("POST /api/v1/projects/{uid}", a.withAuth(a.transitionProject))
 	return mux
 }
 
@@ -212,6 +213,32 @@ func (a *API) listProjects(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"projects": projects, "total": len(projects)})
 }
 
+type projectActionRequest struct {
+	ActorType string `json:"actor_type"`
+	ActorID   string `json:"actor_id"`
+	RequestID string `json:"request_id"`
+}
+
+func (a *API) transitionProject(w http.ResponseWriter, r *http.Request) {
+	segment := r.PathValue("uid")
+	uid, action, ok := strings.Cut(segment, ":")
+	if !ok || uid == "" || action == "" {
+		writeError(w, http.StatusNotFound, "not_found", "use /api/v1/projects/{uid}:pause|resume|complete|cancel")
+		return
+	}
+	var req projectActionRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON: "+err.Error())
+		return
+	}
+	project, err := a.Store.TransitionProject(r.Context(), uid, action, req.ActorType, req.ActorID, req.RequestID)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, project)
+}
+
 func writeStoreError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrNotFound):
@@ -223,7 +250,7 @@ func writeStoreError(w http.ResponseWriter, err error) {
 	case errors.Is(err, ErrInvalidTransition), errors.Is(err, ErrVersionConflict),
 		errors.Is(err, ErrLeaseRequired), errors.Is(err, ErrLeaseExpired),
 		errors.Is(err, ErrLeaseMismatch), errors.Is(err, ErrNotAssignee),
-		errors.Is(err, ErrProjectInactive):
+		errors.Is(err, ErrProjectInactive), errors.Is(err, ErrCompletionGate):
 		writeError(w, http.StatusConflict, "conflict", err.Error())
 	case errors.Is(err, ErrAssigneeRequired), errors.Is(err, ErrResultRequired), errors.Is(err, ErrReasonRequired):
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
