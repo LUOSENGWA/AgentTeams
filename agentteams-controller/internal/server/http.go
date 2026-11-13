@@ -19,6 +19,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/runtimeconfig/openclaw"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/skillscan"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskforge"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
@@ -63,6 +64,9 @@ type ServerDeps struct {
 	TaskForgeURL     string
 	TaskForgeToken   string
 	TaskForgeEnabled bool
+	// TaskForgeGateway is nil unless both TaskForgeURL and the claims secret
+	// are configured. Nil leaves every new T4 route unregistered.
+	TaskForgeGateway *taskforge.Gateway
 	WorkerAgentDir   string // source of builtin agent templates (skill catalog)
 	PluginDir        string // bundled plugin packages (skill catalog plugin source); empty = no plugin entries
 }
@@ -630,6 +634,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// Registered after the public surface; never routed by Higress. The
 	// guard is the shared bearer + replay window, not the public claims
 	// chain (58 §5).
+	registerTaskForgeGateway(mux, mw, deps.TaskForgeGateway)
 	registerInternalRoutes(mux, deps)
 
 	return s

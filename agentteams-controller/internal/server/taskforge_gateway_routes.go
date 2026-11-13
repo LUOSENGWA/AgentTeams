@@ -1,0 +1,74 @@
+package server
+
+import (
+	"net/http"
+	"time"
+
+	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskforge"
+)
+
+func taskForgeClaims(c *authpkg.CallerIdentity, r *http.Request) taskforge.Claims {
+	actorType := taskforge.ActorHuman
+	switch c.Role {
+	case authpkg.RoleManager:
+		actorType = taskforge.ActorManager
+	case authpkg.RoleTeamLeader:
+		actorType = taskforge.ActorLeader
+	case authpkg.RoleWorker:
+		actorType = taskforge.ActorWorker
+	}
+	actorID := c.WorkerName
+	if actorID == "" {
+		actorID = c.Username
+	}
+	if actorID == "" {
+		actorID = c.MatrixUserID
+	}
+	return taskforge.Claims{
+		ActorType: actorType, ActorID: actorID, TeamID: c.Team,
+		RequestID: r.Header.Get("X-Request-Id"), TraceID: r.Header.Get("X-Trace-Id"),
+		IssuedAt: time.Now().Unix(),
+	}
+}
+
+func withTaskForgeClaims(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		caller := authpkg.CallerFromContext(r.Context())
+		if caller == nil {
+			http.Error(w, "invalid or missing bearer token", http.StatusUnauthorized)
+			return
+		}
+		ctx := taskforge.WithClaims(r.Context(), taskForgeClaims(caller, r))
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *taskforge.Gateway) {
+	if gw == nil {
+		return
+	}
+	h := withTaskForgeClaims(gw.Handler())
+	id := func(r *http.Request) string { return r.PathValue("id") }
+	name := func(r *http.Request) string { return r.PathValue("name") }
+	reg := func(pattern string, action authpkg.Action, kind string, nameFn authpkg.ResourceNameFunc) {
+		mux.Handle(pattern, mw.RequireAuthz(action, kind, nameFn)(h))
+	}
+	reg("POST /api/v1/tasks/{id}/claim", authpkg.ActionUpdate, "task", id)
+	reg("POST /api/v1/tasks/{id}/submit", authpkg.ActionUpdate, "task", id)
+	reg("POST /api/v1/tasks/{id}/accept", authpkg.ActionUpdate, "task", id)
+	reg("POST /api/v1/tasks/{id}/reject", authpkg.ActionUpdate, "task", id)
+	reg("POST /api/v1/tasks/{id}/cancel", authpkg.ActionUpdate, "task", id)
+	reg("POST /api/v1/tasks/{id}/restore", authpkg.ActionUpdate, "task", id)
+	reg("GET /api/v1/tasks/{id}/timeline", authpkg.ActionGet, "task", id)
+	reg("GET /api/v1/tasks/{id}/checkpoints", authpkg.ActionGet, "checkpoint", id)
+	reg("GET /api/v1/tasks/{id}/artifacts", authpkg.ActionGet, "task", id)
+	reg("GET /api/v1/loops", authpkg.ActionList, "loop", nil)
+	reg("GET /api/v1/loops/{name}", authpkg.ActionGet, "loop", name)
+	reg("GET /api/v1/events", authpkg.ActionList, "task", nil)
+	reg("GET /api/v1/approvals", authpkg.ActionList, "task", nil)
+	reg("GET /api/v1/approvals/{id}", authpkg.ActionGet, "task", id)
+	reg("POST /api/v1/approvals/{id}", authpkg.ActionUpdate, "task", id)
+	reg("GET /api/v1/runner-modules/taskforge/status", authpkg.ActionGet, "runner-module", nil)
+	reg("POST /api/v1/runner-modules/taskforge/update", authpkg.ActionUpdate, "runner-module", nil)
+}
