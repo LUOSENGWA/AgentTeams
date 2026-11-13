@@ -26,11 +26,12 @@ The browser talks to the controller, never to TaskForge directly.
      controller routes and show 403/409/503 inline.
 
 3. Approvals
-   - pending list with subject, action, requester, required role, expiry;
-   - detail with approval_id, version, reason/comment;
-   - decide sends approved/rejected plus comment and If-Match;
-   - self-approval and non-pending responses are rendered as terminal errors,
-     not retried.
+   - pending list from /api/v1/approvals?subject_type=task|project&subject_id=...;
+   - detail from /api/v1/approvals/{id};
+   - decide through POST /api/v1/approvals/{id}:decide with
+     approver_type/approver_id/decision/comment and expect_version when known;
+   - self-approval and non-pending responses are terminal (403/409), not retried;
+   - after a decision, refetch the list and append the audit event.
 
 4. Loops
    - list and detail with status, budget, iteration history;
