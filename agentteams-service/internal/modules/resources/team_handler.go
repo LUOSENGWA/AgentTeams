@@ -1,7 +1,9 @@
 package resources
 
 import (
+	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/httputil"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/identity"
@@ -11,6 +13,40 @@ import (
 type TeamListResponse struct {
 	Teams []TeamResponse `json:"teams"`
 	Total int            `json:"total"`
+}
+
+type teamListFields int
+
+const (
+	teamFieldsAll teamListFields = iota
+	teamFieldsSummary
+)
+
+// parseTeamListFields mirrors parseSummaryListFields: empty or "all" is the
+// full response, "summary" is the list-card projection, and unknown tokens
+// or "all" combined with a subset are a 400.
+func parseTeamListFields(raw string) (teamListFields, error) {
+	const valid = "summary, all"
+	summary, all := false, false
+	for _, token := range strings.Split(raw, ",") {
+		token = strings.TrimSpace(token)
+		switch token {
+		case "":
+		case "summary":
+			summary = true
+		case "all":
+			all = true
+		default:
+			return 0, fmt.Errorf("invalid fields value %q: valid values are %s", token, valid)
+		}
+	}
+	if all && summary {
+		return 0, fmt.Errorf("invalid fields value: %q cannot be combined with other values; valid values are %s", "all", valid)
+	}
+	if summary {
+		return teamFieldsSummary, nil
+	}
+	return teamFieldsAll, nil
 }
 
 // CanListTeams mirrors the controller team list/get authorization: admin and
@@ -49,6 +85,11 @@ func (h *Handler) listTeams(w http.ResponseWriter, r *http.Request) {
 			"authorization denied: "+string(caller.Role)+" cannot list teams")
 		return
 	}
+	views, err := parseTeamListFields(r.URL.Query().Get("fields"))
+	if err != nil {
+		h.fail(w, r, caller, "team.list", http.StatusBadRequest, httputil.CodeInvalidRequest, err.Error())
+		return
+	}
 	records, err := h.Teams.ListTeams(r.Context())
 	if err != nil {
 		h.fail(w, r, caller, "team.list", http.StatusInternalServerError, httputil.CodeInternal, "list teams: internal error")
@@ -61,7 +102,15 @@ func (h *Handler) listTeams(w http.ResponseWriter, r *http.Request) {
 		}
 		teams = append(teams, rec.Response())
 	}
-	httputil.WriteJSON(w, http.StatusOK, TeamListResponse{Teams: teams, Total: len(teams)})
+	if views == teamFieldsAll {
+		httputil.WriteJSON(w, http.StatusOK, TeamListResponse{Teams: teams, Total: len(teams)})
+		return
+	}
+	projected := make([]any, 0, len(teams))
+	for _, t := range teams {
+		projected = append(projected, t.SummaryView())
+	}
+	httputil.WriteJSON(w, http.StatusOK, teamListProjection{Teams: projected, Total: len(projected)})
 }
 
 func (h *Handler) getTeam(w http.ResponseWriter, r *http.Request) {
