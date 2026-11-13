@@ -691,6 +691,7 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		if err != nil {
 			return fmt.Errorf("taskforge client: %w", err)
 		}
+		client.Token = a.cfg.TaskForgeToken
 		if a.cfg.TaskForgeTimeout > 0 && client.HTTP != nil {
 			client.HTTP.Timeout = a.cfg.TaskForgeTimeout
 		}

@@ -36,12 +36,16 @@ func NewGateway(client *Client) *Gateway {
 	return &Gateway{Client: client, Health: &HealthCache{Client: client, TTL: 5 * time.Second}}
 }
 
-var resourceID = regexp.MustCompile("^[A-Za-z0-9._-]{1,128}$")
+var resourceID = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
-var queryWhitelist = map[string]bool{"limit": true, "before": true, "after": true, "status": true, "include": true}
+var queryWhitelist = map[string]bool{
+	"limit": true, "before": true, "after": true, "status": true, "include": true,
+	"project_uid": true, "subject_type": true, "subject_id": true,
+}
 
 func (g *Gateway) Handler() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/tasks/{id}", g.forward("GET", "/internal/v1/tasks/%s"))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/claim", g.forward("POST", "/internal/v1/tasks/%s/claim"))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/submit", g.forward("POST", "/internal/v1/tasks/%s/submit"))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/accept", g.forward("POST", "/internal/v1/tasks/%s/accept"))
@@ -137,6 +141,7 @@ func (g *Gateway) proxy(w http.ResponseWriter, r *http.Request, method, internal
 		writeGatewayError(w, http.StatusBadGateway, "taskforge_response_too_large", "task system response too large")
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	for k, values := range resp.Header {
 		if isHopHeader(k) {
 			continue
@@ -186,7 +191,7 @@ func (g *Gateway) now() time.Time {
 
 func isHopHeader(k string) bool {
 	switch http.CanonicalHeaderKey(k) {
-	case "Connection", "Keep-Alive", "Transfer-Encoding", "Upgrade":
+	case "Connection", "Keep-Alive", "Transfer-Encoding", "Upgrade", "Trailer", "TE":
 		return true
 	}
 	return strings.HasPrefix(http.CanonicalHeaderKey(k), "Proxy-")

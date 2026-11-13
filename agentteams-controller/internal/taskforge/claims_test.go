@@ -25,4 +25,7 @@ func TestClaimsGolden(t *testing.T) {
 	if err := Verify(secret, c, Sign(secret, Claims{ActorType: ActorWorker, ActorID: "w-1", TeamID: "sysdev", RequestID: "req-1", TraceID: "trace-1", TokenJTI: "jti-1", IssuedAt: 1700000000}), time.Unix(1700000000, 0)); err != ErrInvalidSignature {
 		t.Fatalf("tampered = %v", err)
 	}
+	if err := (Claims{ActorType: ActorWorker, ActorID: "a\nb"}).Validate(); err == nil {
+		t.Fatal("newline in claims accepted")
+	}
 }
