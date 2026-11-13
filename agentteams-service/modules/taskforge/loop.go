@@ -75,6 +75,17 @@ func (s *Store) CreateLoop(ctx context.Context, in CreateLoopInput) (*Loop, erro
 	if in.MinInterval > in.MaxInterval {
 		return nil, fmt.Errorf("%w: min_interval_seconds > max_interval_seconds", ErrInvalidRequest)
 	}
+	var projectStatus string
+	err := s.DB.QueryRowContext(ctx, "SELECT status FROM projects WHERE project_uid = ?", in.ProjectUID).Scan(&projectStatus)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("taskforge: loop project: %w", err)
+	}
+	if projectStatus != "active" {
+		return nil, ErrProjectInactive
+	}
 	id := in.ID
 	if id == "" {
 		generated, err := newID("loop-")
