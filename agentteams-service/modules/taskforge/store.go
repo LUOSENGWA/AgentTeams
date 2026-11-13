@@ -169,24 +169,24 @@ func (s *Store) CreateTask(ctx context.Context, in CreateTaskInput) (*Task, erro
 
 // Task is the subset the store returns.
 type Task struct {
-	ID              string
-	ProjectUID      string
-	ExecutingTeamID string
-	Title           string
-	Description     string
-	Status          string
-	Priority        int
-	AssigneeType    string
-	AssigneeID      string
-	ResultRef       string
-	DecisionStatus  string
-	BlockedReason   string
-	LeaseID         string
-	LeaseHolderType string
-	LeaseHolderID   string
-	LeaseUntil      *time.Time
-	Attempt         int64
-	Version         int64
+	ID              string     `json:"id"`
+	ProjectUID      string     `json:"project_uid"`
+	ExecutingTeamID string     `json:"executing_team_id,omitempty"`
+	Title           string     `json:"title"`
+	Description     string     `json:"description,omitempty"`
+	Status          string     `json:"status"`
+	Priority        int        `json:"priority"`
+	AssigneeType    string     `json:"assignee_type,omitempty"`
+	AssigneeID      string     `json:"assignee_id,omitempty"`
+	ResultRef       string     `json:"result_ref,omitempty"`
+	DecisionStatus  string     `json:"decision_status,omitempty"`
+	BlockedReason   string     `json:"blocked_reason,omitempty"`
+	LeaseID         string     `json:"lease_id,omitempty"`
+	LeaseHolderType string     `json:"lease_holder_type,omitempty"`
+	LeaseHolderID   string     `json:"lease_holder_id,omitempty"`
+	LeaseUntil      *time.Time `json:"lease_until,omitempty"`
+	Attempt         int64      `json:"attempt"`
+	Version         int64      `json:"version"`
 }
 
 const taskSelect = `SELECT id, project_uid, COALESCE(executing_team_id,''), title, COALESCE(description,''), status, priority,

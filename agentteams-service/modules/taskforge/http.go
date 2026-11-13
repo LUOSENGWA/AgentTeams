@@ -1,0 +1,207 @@
+package taskforge
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// API is the R3-3 HTTP surface for the task store. It is intentionally a
+// thin transport: the store enforces the transition/lease/version rules;
+// this layer only parses JSON, maps errors to status codes, and exposes the
+// task/timeline read models. Team/role authorization is still upstream.
+type API struct {
+	Store *Store
+	Token string
+	Log   *slog.Logger
+}
+
+func (a *API) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+	mux.HandleFunc("POST /api/v1/tasks", a.withAuth(a.createTask))
+	mux.HandleFunc("GET /api/v1/tasks", a.withAuth(a.listTasks))
+	mux.HandleFunc("GET /api/v1/tasks/{id}", a.withAuth(a.getTask))
+	mux.HandleFunc("GET /api/v1/tasks/{id}/timeline", a.withAuth(a.listEvents))
+	mux.HandleFunc("POST /api/v1/tasks/{id}", a.withAuth(a.transitionTask))
+	return mux
+}
+
+func (a *API) logger() *slog.Logger {
+	if a.Log != nil {
+		return a.Log
+	}
+	return slog.Default()
+}
+
+func (a *API) withAuth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if a.Token != "" && r.Header.Get("Authorization") != "Bearer "+a.Token {
+			writeError(w, http.StatusUnauthorized, "unauthenticated", "invalid or missing bearer token")
+			return
+		}
+		next(w, r)
+	}
+}
+
+type createTaskRequest struct {
+	ID              string `json:"id"`
+	ProjectUID      string `json:"project_uid"`
+	ExecutingTeamID string `json:"executing_team_id"`
+	Title           string `json:"title"`
+	Description     string `json:"description"`
+	Priority        int    `json:"priority"`
+	ActorType       string `json:"actor_type"`
+	ActorID         string `json:"actor_id"`
+	RequestID       string `json:"request_id"`
+}
+
+func (a *API) createTask(w http.ResponseWriter, r *http.Request) {
+	var req createTaskRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON: "+err.Error())
+		return
+	}
+	task, err := a.Store.CreateTask(r.Context(), CreateTaskInput{
+		ID: req.ID, ProjectUID: req.ProjectUID, ExecutingTeamID: req.ExecutingTeamID,
+		Title: req.Title, Description: req.Description, Priority: req.Priority,
+		ActorType: req.ActorType, ActorID: req.ActorID, RequestID: req.RequestID,
+	})
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, task)
+}
+
+func (a *API) listTasks(w http.ResponseWriter, r *http.Request) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	tasks, err := a.Store.ListTasks(r.Context(), r.URL.Query().Get("project_uid"), r.URL.Query().Get("status"), limit)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if tasks == nil {
+		tasks = []*Task{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tasks": tasks, "total": len(tasks)})
+}
+
+func (a *API) getTask(w http.ResponseWriter, r *http.Request) {
+	task, err := a.Store.GetTask(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, task)
+}
+
+func (a *API) listEvents(w http.ResponseWriter, r *http.Request) {
+	after, _ := strconv.ParseInt(r.URL.Query().Get("after_seq"), 10, 64)
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	events, err := a.Store.ListTaskEvents(r.Context(), r.PathValue("id"), after, limit)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	out := make([]map[string]any, 0, len(events))
+	for _, event := range events {
+		out = append(out, map[string]any{
+			"event_id": event.EventID, "seq": event.Seq, "kind": event.Kind,
+			"from_status": event.FromStatus, "to_status": event.ToStatus,
+			"actor_type": event.ActorType, "actor_id": event.ActorID,
+			"payload": event.Payload, "created_at": event.CreatedAt,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"events": out, "total": len(out)})
+}
+
+type transitionRequest struct {
+	ActorType     string `json:"actor_type"`
+	ActorID       string `json:"actor_id"`
+	ExpectVersion int64  `json:"expect_version"`
+	AssigneeType  string `json:"assignee_type"`
+	AssigneeID    string `json:"assignee_id"`
+	ResultRef     string `json:"result_ref"`
+	Reason        string `json:"reason"`
+	LeaseID       string `json:"lease_id"`
+	RequestID     string `json:"request_id"`
+	LeaseTTL      int    `json:"lease_ttl_seconds"`
+}
+
+// transitionTask accepts /api/v1/tasks/{id}:action; the Go mux captures the
+// whole segment, so the colon is parsed here.
+func (a *API) transitionTask(w http.ResponseWriter, r *http.Request) {
+	segment := r.PathValue("id")
+	id, action, ok := strings.Cut(segment, ":")
+	if !ok || id == "" || action == "" {
+		writeError(w, http.StatusNotFound, "not_found", "use /api/v1/tasks/{id}:prepare|assign|claim|submit|accept|reject|block|cancel")
+		return
+	}
+	var req transitionRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		// An empty body is valid for actions without fields.
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON: "+err.Error())
+		return
+	}
+	input := TransitionInput{
+		TaskID: id, Action: action, ActorType: req.ActorType, ActorID: req.ActorID,
+		ExpectVersion: req.ExpectVersion, AssigneeType: req.AssigneeType,
+		AssigneeID: req.AssigneeID, ResultRef: req.ResultRef, Reason: req.Reason,
+		LeaseID: req.LeaseID, RequestID: req.RequestID,
+	}
+	if req.LeaseTTL > 0 {
+		input.LeaseTTL = time.Duration(req.LeaseTTL) * time.Second
+	}
+	task, err := a.Store.Transition(r.Context(), input)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, task)
+}
+
+func writeStoreError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, ErrNotFound):
+		writeError(w, http.StatusNotFound, "not_found", "not found")
+	case errors.Is(err, ErrActorNotAllowed):
+		writeError(w, http.StatusForbidden, "forbidden", err.Error())
+	case errors.Is(err, ErrInvalidTransition), errors.Is(err, ErrVersionConflict),
+		errors.Is(err, ErrLeaseRequired), errors.Is(err, ErrLeaseExpired),
+		errors.Is(err, ErrLeaseMismatch), errors.Is(err, ErrNotAssignee),
+		errors.Is(err, ErrProjectInactive):
+		writeError(w, http.StatusConflict, "conflict", err.Error())
+	case errors.Is(err, ErrAssigneeRequired), errors.Is(err, ErrResultRequired), errors.Is(err, ErrReasonRequired):
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+	default:
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+	}
+}
+
+type errorBody struct {
+	Error struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+func writeError(w http.ResponseWriter, status int, code, message string) {
+	var body errorBody
+	body.Error.Code = code
+	body.Error.Message = message
+	writeJSON(w, status, body)
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
