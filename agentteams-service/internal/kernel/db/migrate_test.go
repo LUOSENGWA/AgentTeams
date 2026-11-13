@@ -66,6 +66,7 @@ func TestMigrationsEmbedded(t *testing.T) {
 		"0006-project-acl-audit.sql", "0007-project-rooms.sql", "0008-team-rooms.sql",
 		"0009-team-projections.sql", "0010-team-deletions.sql",
 		"0011-worker-memberships.sql", "0012-humans.sql", "0013-human-deletions.sql",
+		"0014-human-teams.sql", "0015-human-workers.sql",
 	}
 	if len(res) != len(wantRes) {
 		t.Fatalf("res files = %v, want %v", res, wantRes)
@@ -150,7 +151,7 @@ func TestMigrateFresh(t *testing.T) {
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	// res: apply the frozen files in lexical order.
-	freshNamespace(resMock, "workers", "teams", "project_teams", "project_members", "VIEW:project_acl", "project_acl_audit", "project_rooms", "team_rooms", "team_projections", "team_deletions", "worker_memberships", "humans", "human_deletions")
+	freshNamespace(resMock, "workers", "teams", "project_teams", "project_members", "VIEW:project_acl", "project_acl_audit", "project_rooms", "team_rooms", "team_projections", "team_deletions", "worker_memberships", "humans", "human_deletions", "human_teams", "human_workers")
 
 	if err := newTestRunner(resDB, opsDB).Migrate(context.Background()); err != nil {
 		t.Fatalf("Migrate: %v", err)
@@ -193,7 +194,7 @@ func TestMigrateIdempotent(t *testing.T) {
 	resMock.ExpectQuery(regexp.QuoteMeta(appliedSQL)).
 		WillReturnRows(sqlmock.NewRows([]string{"version"}).
 			AddRow("0001").AddRow("0002").AddRow("0003").AddRow("0004").
-			AddRow("0005").AddRow("0006").AddRow("0007").AddRow("0008").AddRow("0009").AddRow("0010").AddRow("0011").AddRow("0012").AddRow("0013"))
+			AddRow("0005").AddRow("0006").AddRow("0007").AddRow("0008").AddRow("0009").AddRow("0010").AddRow("0011").AddRow("0012").AddRow("0013").AddRow("0014").AddRow("0015"))
 
 	if err := newTestRunner(resDB, opsDB).Migrate(context.Background()); err != nil {
 		t.Fatalf("Migrate: %v", err)
@@ -272,7 +273,7 @@ func TestMigrateStealExpiredLease(t *testing.T) {
 	opsMock.ExpectExec(regexp.QuoteMeta(releaseLeaseSQL)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
-	freshNamespace(resMock, "workers", "teams", "project_teams", "project_members", "VIEW:project_acl", "project_acl_audit", "project_rooms", "team_rooms", "team_projections", "team_deletions", "worker_memberships", "humans", "human_deletions")
+	freshNamespace(resMock, "workers", "teams", "project_teams", "project_members", "VIEW:project_acl", "project_acl_audit", "project_rooms", "team_rooms", "team_projections", "team_deletions", "worker_memberships", "humans", "human_deletions", "human_teams", "human_workers")
 
 	if err := newTestRunner(resDB, opsDB).Migrate(context.Background()); err != nil {
 		t.Fatalf("Migrate: %v", err)

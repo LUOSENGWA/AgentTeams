@@ -14,8 +14,10 @@ import (
 func TestHumanImport(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
-	if _, err := h.res.ExecContext(ctx, "DELETE FROM humans"); err != nil {
-		t.Fatalf("clean humans: %v", err)
+	for _, q := range []string{"DELETE FROM human_teams", "DELETE FROM human_workers", "DELETE FROM human_deletions", "DELETE FROM humans"} {
+		if _, err := h.res.ExecContext(ctx, q); err != nil {
+			t.Fatalf("cleanup %q: %v", q, err)
+		}
 	}
 
 	doc := json.RawMessage(`{"metadata":{"name":"alice","uid":"crd-h"},"spec":{"displayName":"Alice","permissionLevel":2,"accessibleTeams":["team-a"]},"status":{"phase":"Active","matrixUserID":"@alice:mtx"}}`)
