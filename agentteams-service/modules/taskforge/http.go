@@ -43,6 +43,10 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/loops", a.withAuth(a.listLoops))
 	mux.HandleFunc("GET /api/v1/loops/{id}", a.withAuth(a.getLoop))
 	mux.HandleFunc("GET /api/v1/loops/{id}/occurrences", a.withAuth(a.listLoopOccurrences))
+	mux.HandleFunc("POST /api/v1/loops/{id}/occurrences/{oid}", a.withAuth(a.claimOccurrence))
+	mux.HandleFunc("GET /api/v1/loops/{id}/iterations", a.withAuth(a.listLoopIterations))
+	mux.HandleFunc("POST /api/v1/loops/{id}/iterations", a.withAuth(a.createLoopIteration))
+	mux.HandleFunc("POST /api/v1/loops/{id}/iterations/{iid}", a.withAuth(a.finishLoopIteration))
 	mux.HandleFunc("POST /api/v1/loops/{id}", a.withAuth(a.loopAction))
 	return mux
 }
@@ -458,6 +462,99 @@ func (a *API) loopAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, loop)
+}
+
+type claimOccurrenceRequest struct {
+	HolderType string `json:"holder_type"`
+	HolderID   string `json:"holder_id"`
+	LeaseTTL   int    `json:"lease_ttl_seconds"`
+}
+
+func (a *API) claimOccurrence(w http.ResponseWriter, r *http.Request) {
+	oid, action, ok := strings.Cut(r.PathValue("oid"), ":")
+	if !ok || action != "claim" || oid == "" {
+		writeError(w, http.StatusNotFound, "not_found", "use /occurrences/{oid}:claim")
+		return
+	}
+	var req claimOccurrenceRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON: "+err.Error())
+		return
+	}
+	occurrence, err := a.Store.ClaimLoopOccurrence(r.Context(), oid, req.HolderType, req.HolderID, time.Duration(req.LeaseTTL)*time.Second)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, occurrence)
+}
+
+type createIterationRequest struct {
+	OccurrenceID string `json:"occurrence_id"`
+	ExecutorType string `json:"executor_type"`
+	ExecutorID   string `json:"executor_id"`
+	CriticType   string `json:"critic_type"`
+	CriticID     string `json:"critic_id"`
+	ActorType    string `json:"actor_type"`
+	ActorID      string `json:"actor_id"`
+	RequestID    string `json:"request_id"`
+}
+
+func (a *API) createLoopIteration(w http.ResponseWriter, r *http.Request) {
+	var req createIterationRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON: "+err.Error())
+		return
+	}
+	iteration, err := a.Store.CreateLoopIteration(r.Context(), CreateIterationInput{
+		LoopID: r.PathValue("id"), OccurrenceID: req.OccurrenceID,
+		ExecutorType: req.ExecutorType, ExecutorID: req.ExecutorID,
+		CriticType: req.CriticType, CriticID: req.CriticID,
+		ActorType: req.ActorType, ActorID: req.ActorID, RequestID: req.RequestID,
+	})
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, iteration)
+}
+
+func (a *API) listLoopIterations(w http.ResponseWriter, r *http.Request) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	iterations, err := a.Store.ListLoopIterations(r.Context(), r.PathValue("id"), limit)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if iterations == nil {
+		iterations = []*LoopIteration{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"iterations": iterations, "total": len(iterations)})
+}
+
+type finishIterationRequest struct {
+	ReviewVerdict string `json:"review_verdict"`
+	NextAction    string `json:"next_action"`
+	Summary       string `json:"summary"`
+}
+
+func (a *API) finishLoopIteration(w http.ResponseWriter, r *http.Request) {
+	iid, action, ok := strings.Cut(r.PathValue("iid"), ":")
+	if !ok || action != "finish" || iid == "" {
+		writeError(w, http.StatusNotFound, "not_found", "use /iterations/{iid}:finish")
+		return
+	}
+	var req finishIterationRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON: "+err.Error())
+		return
+	}
+	iteration, err := a.Store.FinishLoopIteration(r.Context(), iid, req.ReviewVerdict, req.NextAction, req.Summary)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, iteration)
 }
 
 func writeStoreError(w http.ResponseWriter, err error) {
