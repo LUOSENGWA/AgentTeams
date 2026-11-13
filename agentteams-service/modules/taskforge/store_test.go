@@ -89,7 +89,7 @@ func TestTaskLifecycle(t *testing.T) {
 	if err != nil || task.Status != "assigned" || task.AssigneeID != "w1" {
 		t.Fatalf("assign = %+v err=%v", task, err)
 	}
-	task, err = store.Transition(ctx, TransitionInput{TaskID: "task-1", Action: "claim", ActorType: "worker", ActorID: "w1", LeaseTTL: 5 * time.Minute})
+	task, err = store.Transition(ctx, TransitionInput{TaskID: "task-1", Action: "claim", ActorType: "worker", ActorID: "w1", LeaseTTL: 5 * time.Minute, RequestID: "req-claim"})
 	if err != nil || task.Status != "in_progress" || task.LeaseID == "" || task.Attempt != 1 {
 		t.Fatalf("claim = %+v err=%v", task, err)
 	}
@@ -132,6 +132,45 @@ func TestTaskLifecycle(t *testing.T) {
 		if seq != int64(i+1) {
 			t.Fatalf("seqs = %v", seqs)
 		}
+	}
+
+	var outboxCount int
+	if err := db.QueryRow("SELECT COUNT(*) FROM outbox WHERE task_id = 'task-1'").Scan(&outboxCount); err != nil {
+		t.Fatalf("count outbox: %v", err)
+	}
+	if outboxCount != 4 {
+		t.Fatalf("outbox = %d, want 4 (created/assigned/submitted/accepted)", outboxCount)
+	}
+	outRows, _ := db.Query("SELECT event_type FROM outbox WHERE task_id = 'task-1' ORDER BY id")
+	var eventTypes []string
+	for outRows.Next() {
+		var kind string
+		_ = outRows.Scan(&kind)
+		eventTypes = append(eventTypes, kind)
+	}
+	outRows.Close()
+	wantTypes := []string{"created", "assigned", "submitted", "accepted"}
+	if len(eventTypes) != len(wantTypes) {
+		t.Fatalf("outbox types = %v", eventTypes)
+	}
+	for i := range wantTypes {
+		if eventTypes[i] != wantTypes[i] {
+			t.Fatalf("outbox types = %v, want %v", eventTypes, wantTypes)
+		}
+	}
+	var auditCount int
+	if err := db.QueryRow("SELECT COUNT(*) FROM audit_events WHERE task_id = 'task-1'").Scan(&auditCount); err != nil {
+		t.Fatalf("count audit: %v", err)
+	}
+	if auditCount != 6 {
+		t.Fatalf("audit = %d, want 6", auditCount)
+	}
+	var requestID string
+	if err := db.QueryRow("SELECT request_id FROM audit_events WHERE task_id = 'task-1' AND action = 'task.claim'").Scan(&requestID); err != nil {
+		t.Fatalf("claim audit: %v", err)
+	}
+	if requestID != "req-claim" {
+		t.Fatalf("claim request_id = %q", requestID)
 	}
 }
 

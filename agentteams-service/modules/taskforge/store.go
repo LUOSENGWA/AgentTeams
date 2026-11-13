@@ -57,6 +57,7 @@ type CreateTaskInput struct {
 	Priority        int
 	ActorType       string
 	ActorID         string
+	RequestID       string
 }
 
 type TransitionInput struct {
@@ -71,6 +72,7 @@ type TransitionInput struct {
 	Reason        string
 	LeaseID       string
 	LeaseTTL      time.Duration
+	RequestID     string
 }
 
 type transitionRule struct {
@@ -150,6 +152,13 @@ func (s *Store) CreateTask(ctx context.Context, in CreateTaskInput) (*Task, erro
 		return nil, fmt.Errorf("taskforge: insert task: %w", err)
 	}
 	if err := appendEvent(ctx, tx, taskID, in.ProjectUID, in.ExecutingTeamID, 1, "created", "", "planned", in.ActorType, in.ActorID, nil, now); err != nil {
+		return nil, err
+	}
+	if err := appendOutbox(ctx, tx, taskID, in.ProjectUID, in.ExecutingTeamID, "created", "planned", in.ActorType, in.ActorID, now); err != nil {
+		return nil, err
+	}
+	if err := appendAudit(ctx, tx, in.RequestID, "task.create", taskID, in.ProjectUID, in.ExecutingTeamID,
+		in.ActorType, in.ActorID, 1, now); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -448,6 +457,13 @@ func (s *Store) Transition(ctx context.Context, in TransitionInput) (*Task, erro
 	if err := appendEvent(ctx, tx, in.TaskID, projectUID, teamID, seq, rule.kind, status, rule.to, in.ActorType, in.ActorID, payload, now); err != nil {
 		return nil, err
 	}
+	if err := appendOutbox(ctx, tx, in.TaskID, projectUID, teamID, rule.kind, rule.to, in.ActorType, in.ActorID, now); err != nil {
+		return nil, err
+	}
+	if err := appendAudit(ctx, tx, in.RequestID, "task."+in.Action, in.TaskID, projectUID, teamID,
+		in.ActorType, in.ActorID, version+1, now); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("taskforge: commit: %w", err)
 	}
@@ -472,6 +488,58 @@ func nextSeq(ctx context.Context, tx *sql.Tx, taskID string) (int64, error) {
 		return 0, fmt.Errorf("taskforge: next event seq: %w", err)
 	}
 	return seq, nil
+}
+
+// shouldNotify mirrors 22 号 §4.3: only key task-card transitions go to the
+// outbox; prepared/claimed stay internal task_events.
+func shouldNotify(kind string) bool {
+	switch kind {
+	case "created", "assigned", "submitted", "accepted", "rejected", "cancelled", "blocked", "restored":
+		return true
+	default:
+		return false
+	}
+}
+
+func appendOutbox(ctx context.Context, tx *sql.Tx, taskID, projectUID, teamID, kind, to, actorType, actorID string, now time.Time) error {
+	if !shouldNotify(kind) {
+		return nil
+	}
+	eventID, err := newID("obx-")
+	if err != nil {
+		return err
+	}
+	payload, err := json.Marshal(map[string]any{
+		"kind": kind, "task_id": taskID, "project_uid": projectUID,
+		"team_uid": teamID, "to_status": to, "actor_type": actorType, "actor_id": actorID,
+	})
+	if err != nil {
+		return fmt.Errorf("taskforge: encode outbox: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx,
+		"INSERT INTO outbox (event_id, scope, team_uid, project_uid, task_id, event_type, destination, payload_json, status, attempts, created_at, updated_at) "+
+			"VALUES (?, 'task', NULLIF(?, ''), NULLIF(?, ''), ?, ?, 'matrix_room', ?, 'pending', 0, ?, ?)",
+		eventID, teamID, projectUID, taskID, kind, payload, now, now); err != nil {
+		return fmt.Errorf("taskforge: append outbox: %w", err)
+	}
+	return nil
+}
+
+func appendAudit(ctx context.Context, tx *sql.Tx, requestID, action, taskID, projectUID, teamID, actorType, actorID string, version int64, now time.Time) error {
+	if requestID == "" {
+		generated, err := newID("req-")
+		if err != nil {
+			return err
+		}
+		requestID = generated
+	}
+	if _, err := tx.ExecContext(ctx,
+		"INSERT INTO audit_events (request_id, actor_type, actor_id, team_uid, project_uid, task_id, action, resource_version, decision, source, created_at) "+
+			"VALUES (?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?, 'allow', 'taskforge', ?)",
+		requestID, actorType, actorID, teamID, projectUID, taskID, action, version, now); err != nil {
+		return fmt.Errorf("taskforge: append audit: %w", err)
+	}
+	return nil
 }
 
 func appendEvent(ctx context.Context, tx *sql.Tx, taskID, projectUID, teamID string, seq int64, kind, from, to, actorType, actorID string, payload map[string]any, now time.Time) error {
