@@ -30,6 +30,10 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/tasks/{id}/timeline", a.withAuth(a.listEvents))
 	mux.HandleFunc("GET /api/v1/tasks/{id}/artifacts", a.withAuth(a.listArtifacts))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/artifacts", a.withAuth(a.addArtifact))
+	mux.HandleFunc("GET /api/v1/tasks/{id}/checkpoints", a.withAuth(a.listCheckpoints))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/checkpoints", a.withAuth(a.createCheckpoint))
+	mux.HandleFunc("GET /api/v1/tasks/{id}/checkpoints/{cid}", a.withAuth(a.getCheckpoint))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/checkpoints/{cid}", a.withAuth(a.restoreCheckpoint))
 	mux.HandleFunc("POST /api/v1/tasks/{id}", a.withAuth(a.transitionTask))
 	mux.HandleFunc("POST /api/v1/projects", a.withAuth(a.createProject))
 	mux.HandleFunc("GET /api/v1/projects", a.withAuth(a.listProjects))
@@ -281,6 +285,76 @@ func (a *API) listArtifacts(w http.ResponseWriter, r *http.Request) {
 		artifacts = []*Artifact{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"artifacts": artifacts, "total": len(artifacts)})
+}
+
+type checkpointRequest struct {
+	Name      string `json:"name"`
+	Kind      string `json:"kind"`
+	ActorType string `json:"actor_type"`
+	ActorID   string `json:"actor_id"`
+	RequestID string `json:"request_id"`
+	DryRun    bool   `json:"dry_run"`
+}
+
+func (a *API) createCheckpoint(w http.ResponseWriter, r *http.Request) {
+	var req checkpointRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON: "+err.Error())
+		return
+	}
+	checkpoint, err := a.Store.CreateCheckpoint(r.Context(), r.PathValue("id"), req.Kind, req.Name, req.ActorType, req.ActorID, req.RequestID)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, checkpoint)
+}
+
+func (a *API) listCheckpoints(w http.ResponseWriter, r *http.Request) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	checkpoints, err := a.Store.ListCheckpoints(r.Context(), r.PathValue("id"), limit)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if checkpoints == nil {
+		checkpoints = []*Checkpoint{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"checkpoints": checkpoints, "total": len(checkpoints)})
+}
+
+func (a *API) getCheckpoint(w http.ResponseWriter, r *http.Request) {
+	checkpoint, err := a.Store.GetCheckpoint(r.Context(), r.PathValue("cid"))
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if checkpoint.TaskID != r.PathValue("id") {
+		writeError(w, http.StatusNotFound, "not_found", "not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, checkpoint)
+}
+
+// restoreCheckpoint accepts /tasks/{id}/checkpoints/{cid}:restore; a bare
+// {cid} is a 404 to keep the verb explicit.
+func (a *API) restoreCheckpoint(w http.ResponseWriter, r *http.Request) {
+	cid, action, ok := strings.Cut(r.PathValue("cid"), ":")
+	if !ok || action != "restore" || cid == "" {
+		writeError(w, http.StatusNotFound, "not_found", "use /checkpoints/{cid}:restore")
+		return
+	}
+	var req checkpointRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON: "+err.Error())
+		return
+	}
+	result, err := a.Store.RestoreCheckpoint(r.Context(), r.PathValue("id"), cid, req.DryRun, req.ActorType, req.ActorID, req.RequestID)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func writeStoreError(w http.ResponseWriter, err error) {
