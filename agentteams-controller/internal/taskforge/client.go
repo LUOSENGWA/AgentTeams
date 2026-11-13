@@ -1,0 +1,87 @@
+package taskforge
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"time"
+)
+
+var ErrUnavailable = errors.New("taskforge: unavailable")
+
+type Client struct {
+	BaseURL   *url.URL
+	Secret    string
+	HTTP      *http.Client
+	UserAgent string
+}
+
+type HealthStatus struct {
+	Status string `json:"status"`
+}
+
+func NewClient(baseURL, secret string) (*Client, error) {
+	u, err := url.Parse(baseURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return nil, fmt.Errorf("taskforge: invalid base URL")
+	}
+	return &Client{BaseURL: u, Secret: secret, HTTP: &http.Client{Timeout: 10 * time.Second}, UserAgent: "agentteams-controller"}, nil
+}
+
+func (c *Client) Do(ctx context.Context, cl Claims, method, path string, query url.Values, body []byte) (*http.Response, error) {
+	if c == nil || c.BaseURL == nil {
+		return nil, fmt.Errorf("taskforge: client is not configured")
+	}
+	u := *c.BaseURL
+	u.Path = path
+	u.RawQuery = query.Encode()
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	if c.UserAgent != "" {
+		req.Header.Set("User-Agent", c.UserAgent)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Atf-Actor-Type", string(cl.ActorType))
+	req.Header.Set("X-Atf-Actor", cl.ActorID)
+	req.Header.Set("X-Atf-On-Behalf-Of", cl.OnBehalfOf)
+	req.Header.Set("X-Atf-Team", cl.TeamID)
+	req.Header.Set("X-Request-Id", cl.RequestID)
+	req.Header.Set("X-Trace-Id", cl.TraceID)
+	req.Header.Set("X-Atf-Token-Jti", cl.TokenJTI)
+	req.Header.Set("X-Atf-Issued-At", strconv.FormatInt(cl.IssuedAt, 10))
+	req.Header.Set("X-Atf-Signature", Sign(c.Secret, cl))
+	client := c.HTTP
+	if client == nil {
+		client = &http.Client{Timeout: 10 * time.Second}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	return resp, nil
+}
+
+func (c *Client) Health(ctx context.Context, cl Claims) (HealthStatus, error) {
+	resp, err := c.Do(ctx, cl, http.MethodGet, "/internal/v1/healthz", nil, nil)
+	if err != nil {
+		return HealthStatus{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return HealthStatus{}, fmt.Errorf("taskforge: health status %d", resp.StatusCode)
+	}
+	var out HealthStatus
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return HealthStatus{}, fmt.Errorf("taskforge: decode health: %w", err)
+	}
+	return out, nil
+}
