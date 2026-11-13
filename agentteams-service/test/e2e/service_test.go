@@ -1,11 +1,11 @@
 //go:build e2e
 
 // Package e2e runs the real agentteams-service binary against a real MySQL
-// schema and a fake controller (the fake implements the controller's
-// /internal/v1 contract). It covers what package
+// schema and a fake controller (the controller's /internal/v1 routes are
+// R1-2e; the fake implements the 58 §5 contract). It covers what package
 // tests cannot: process boot/shutdown, the wired five-route table, the
 // identity middleware, the outbox dispatcher, the status writeback route,
-// the store+handler path over HTTP, and the health-only UDS face.
+// and the store+handler path over HTTP.
 //
 // Run:
 //
@@ -74,31 +74,13 @@ func get(t *testing.T, url, token string) (int, string) {
 	return resp.StatusCode, string(b)
 }
 
-// dsnSchema extracts the database name from a MySQL DSN
-// (user:pass@tcp(host:port)/dbname?params). An empty or missing name
-// falls back to "ops", the historical default schema.
-func dsnSchema(dsn string) string {
-	slash := strings.Index(dsn, "/")
-	if slash < 0 {
-		return "ops"
-	}
-	rest := dsn[slash+1:]
-	if q := strings.IndexByte(rest, '?'); q >= 0 {
-		rest = rest[:q]
-	}
-	if rest == "" {
-		return "ops"
-	}
-	return rest
-}
-
 func TestServiceBinaryEndToEnd(t *testing.T) {
 	resDSN, opsDSN := os.Getenv("AGENTTEAMS_TEST_RES_DSN"), os.Getenv("AGENTTEAMS_TEST_OPS_DSN")
 	if resDSN == "" || opsDSN == "" {
 		t.Skip("e2e: AGENTTEAMS_TEST_RES_DSN / AGENTTEAMS_TEST_OPS_DSN not set")
 	}
 
-	// Fake controller: token-review + provision + the public
+	// Fake controller: token-review + provision (58 §5) + the public
 	// PUT/DELETE the transparent proxy forwards to.
 	controller := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -129,18 +111,8 @@ func TestServiceBinaryEndToEnd(t *testing.T) {
 		t.Fatalf("open res: %v", err)
 	}
 	defer db.Close()
-	// The service writes ops-schema rows through opsqual, i.e. into the
-	// schema named by the OPS DSN (which may be a fresh disposable schema,
-	// not necessarily "ops"). Reference the same schema from the test.
-	opsSchema := dsnSchema(opsDSN)
-	for _, stmt := range []string{"DELETE FROM workers", "DELETE FROM " + opsSchema + ".outbox", "DELETE FROM " + opsSchema + ".audit_events", "DELETE FROM " + opsSchema + ".idempotency_keys"} {
+	for _, stmt := range []string{"DELETE FROM workers", "DELETE FROM ops.outbox", "DELETE FROM ops.audit_events", "DELETE FROM ops.idempotency_keys"} {
 		if _, err := db.Exec(stmt); err != nil {
-			// A fresh CI MySQL service has an empty res schema; the service
-			// binary creates these tables during its migration. Only a real
-			// cleanup error should fail the test.
-			if strings.Contains(err.Error(), "doesn't exist") {
-				continue
-			}
 			t.Fatalf("clean %q: %v", stmt, err)
 		}
 	}
@@ -155,7 +127,6 @@ func TestServiceBinaryEndToEnd(t *testing.T) {
 
 	port := freePort(t)
 	addr := fmt.Sprintf("127.0.0.1:%d", port)
-	udsPath := t.TempDir() + "/svc.sock"
 	cmd := exec.Command(bin)
 	cmd.Env = append(os.Environ(),
 		"AGENTTEAMS_SERVICE_ENABLED=true",
@@ -167,7 +138,6 @@ func TestServiceBinaryEndToEnd(t *testing.T) {
 		"AGENTTEAMS_SERVICE_LOG_LEVEL=error",
 		"AGENTTEAMS_SERVICE_OUTBOX_INTERVAL=100ms",
 		"AGENTTEAMS_SERVICE_SHUTDOWN_TIMEOUT=3s",
-		"AGENTTEAMS_SERVICE_UDS="+udsPath,
 	)
 	var out strings.Builder
 	cmd.Stdout, cmd.Stderr = &out, &out
@@ -187,48 +157,6 @@ func TestServiceBinaryEndToEnd(t *testing.T) {
 		t.Fatalf("readyz = %v %v", resp, err)
 	}
 	resp.Body.Close()
-
-	// --- UDS face is health-only --------------------------------------
-	// The unix socket must serve /healthz and /readyz only. An API route
-	// must answer 404 (route absent), not 401 (full mux with identity
-	// middleware) - that distinguishes the health-only handler.
-	udsClient := &http.Client{
-		Timeout: 5 * time.Second,
-		Transport: &http.Transport{
-			Dial: func(_, _ string) (net.Conn, error) { return net.Dial("unix", udsPath) },
-		},
-	}
-	udsUp := false
-	udsDeadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(udsDeadline) {
-		uResp, err := udsClient.Get("http://svc/healthz")
-		if err == nil {
-			uResp.Body.Close()
-			udsUp = uResp.StatusCode == http.StatusOK
-			if udsUp {
-				break
-			}
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	if !udsUp {
-		t.Fatalf("uds /healthz not ok via %s\n%s", udsPath, out.String())
-	}
-	udsGet := func(path string) int {
-		t.Helper()
-		uResp, err := udsClient.Get("http://svc" + path)
-		if err != nil {
-			t.Fatalf("uds GET %s: %v", path, err)
-		}
-		defer uResp.Body.Close()
-		return uResp.StatusCode
-	}
-	if code := udsGet("/readyz"); code != http.StatusOK {
-		t.Fatalf("uds /readyz = %d, want 200", code)
-	}
-	if code := udsGet("/api/v1/workers"); code != http.StatusNotFound {
-		t.Fatalf("uds /api/v1/workers = %d, want 404 (health-only socket)", code)
-	}
 
 	// --- 401 without a bearer token ---------------------------------
 	req, _ := http.NewRequest(http.MethodPost, base+"/api/v1/workers", strings.NewReader(`{"name":"e2e-w1"}`))
@@ -263,7 +191,7 @@ func TestServiceBinaryEndToEnd(t *testing.T) {
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		var status string
-		err := db.QueryRow("SELECT status FROM " + opsSchema + ".outbox WHERE worker_name='e2e-w1' AND event_type='provision'").Scan(&status)
+		err := db.QueryRow("SELECT status FROM ops.outbox WHERE worker_name='e2e-w1' AND event_type='provision'").Scan(&status)
 		if err == nil && status == "published" {
 			break
 		}

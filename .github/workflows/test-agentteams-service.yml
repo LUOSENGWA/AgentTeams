@@ -70,3 +70,32 @@ jobs:
           AGENTTEAMS_TEST_RES_DSN: 'root:at_svc_root@tcp(127.0.0.1:3306)/res?parseTime=true&loc=UTC'
           AGENTTEAMS_TEST_OPS_DSN: 'root:at_svc_root@tcp(127.0.0.1:3306)/ops?parseTime=true&loc=UTC'
         run: go test -tags integration -count=1 ./test/integration/...
+
+  e2e:
+    name: real binary against fake controller
+    needs: unit
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: at_svc_root
+          MYSQL_DATABASE: res
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -pat_svc_root"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: agentteams-service/go.mod
+          cache-dependency-path: agentteams-service/go.sum
+      - name: create ops schema
+        run: mysql --protocol=TCP -h127.0.0.1 -uroot -pat_svc_root -e 'CREATE DATABASE IF NOT EXISTS ops'
+      - name: e2e (boot, auth, create/list, SIGTERM)
+        env:
+          AGENTTEAMS_TEST_RES_DSN: 'root:at_svc_root@tcp(127.0.0.1:3306)/res?parseTime=true&loc=UTC'
+          AGENTTEAMS_TEST_OPS_DSN: 'root:at_svc_root@tcp(127.0.0.1:3306)/ops?parseTime=true&loc=UTC'
+        run: go test -tags e2e -count=1 ./test/e2e/...

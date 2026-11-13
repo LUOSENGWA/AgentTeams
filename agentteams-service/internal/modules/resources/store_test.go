@@ -288,7 +288,7 @@ func TestSQLStoreCreate(t *testing.T) {
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO ops.outbox")).
 		WithArgs(
 			hexID{},
-			outbox.IdemKey("worker-a", 1, "provision"),
+			outbox.IdemKey("worker-a", 1, "provision", storeTestNow.UTC().Format(time.RFC3339Nano)),
 			"worker-a",
 			int64(1),
 			"provision",
@@ -360,11 +360,45 @@ func TestSQLStoreCreateDuplicate(t *testing.T) {
 	mock.ExpectExec(regexp.QuoteMeta(workerInsertSQL)).
 		WithArgs(workerInsertValues(want)...).
 		WillReturnError(&mysql.MySQLError{Number: 1062, Message: "Duplicate entry 'worker-a' for key 'workers.PRIMARY'"})
+	// A live row owns the name: the soft-delete reclaim deletes nothing and
+	// the create fails with ErrAlreadyExists.
+	mock.ExpectExec(regexp.QuoteMeta(deleteSoftDeletedSQL)).
+		WithArgs("worker-a").
+		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectRollback()
 
 	_, err := store.Create(context.Background(), w, &AuditMeta{Action: "worker.create"})
 	if !errors.Is(err, ErrAlreadyExists) {
 		t.Fatalf("Create duplicate error = %v, want ErrAlreadyExists", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("expectations: %v", err)
+	}
+}
+
+// TestSQLStoreCreateResurrectsSoftDeleted pins the delete→create path: a
+// soft-deleted row still owns the primary key, so the create reclaims it and
+// inserts the new incarnation in the same transaction.
+func TestSQLStoreCreateResurrectsSoftDeleted(t *testing.T) {
+	store, mock := newMockStore(t)
+	w, want := prepareCreate(t)
+
+	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta(workerInsertSQL)).
+		WithArgs(workerInsertValues(want)...).
+		WillReturnError(&mysql.MySQLError{Number: 1062, Message: "Duplicate entry 'worker-a' for key 'workers.PRIMARY'"})
+	mock.ExpectExec(regexp.QuoteMeta(deleteSoftDeletedSQL)).
+		WithArgs("worker-a").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(regexp.QuoteMeta(workerInsertSQL)).
+		WithArgs(workerInsertValues(want)...).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO ops.outbox")).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO ops.audit_events")).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+
+	if _, err := store.Create(context.Background(), w, &AuditMeta{Action: "worker.create"}); err != nil {
+		t.Fatalf("Create after soft delete = %v, want success", err)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("expectations: %v", err)
@@ -559,8 +593,8 @@ func TestSQLStoreUpdateSpecChanged(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectQuery(regexp.QuoteMeta(selectWorkerForUpdateSQL)).
 		WithArgs("worker-a").
-		WillReturnRows(sqlmock.NewRows([]string{"spec_hash", "generation", "version"}).
-			AddRow(oldHash, int64(3), int64(7)))
+		WillReturnRows(sqlmock.NewRows([]string{"spec_hash", "generation", "version", "created_at"}).
+			AddRow(oldHash, int64(3), int64(7), storeTestNow))
 	updateArgs := append(workerSpecValues(spec), newHash, storeTestNow, "worker-a", int64(7))
 	mock.ExpectExec(regexp.QuoteMeta(updateSpecSETPrefix) + ".*").
 		WithArgs(updateArgs...).
@@ -568,7 +602,7 @@ func TestSQLStoreUpdateSpecChanged(t *testing.T) {
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO ops.outbox")).
 		WithArgs(
 			hexID{},
-			outbox.IdemKey("worker-a", 4, "update"),
+			outbox.IdemKey("worker-a", 4, "update", storeTestNow.UTC().Format(time.RFC3339Nano)),
 			"worker-a",
 			int64(4),
 			"update",
@@ -621,8 +655,8 @@ func TestSQLStoreUpdateSpecUnchanged(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectQuery(regexp.QuoteMeta(selectWorkerForUpdateSQL)).
 		WithArgs("worker-a").
-		WillReturnRows(sqlmock.NewRows([]string{"spec_hash", "generation", "version"}).
-			AddRow(hash, int64(3), int64(7)))
+		WillReturnRows(sqlmock.NewRows([]string{"spec_hash", "generation", "version", "created_at"}).
+			AddRow(hash, int64(3), int64(7), storeTestNow))
 	updateArgs := append(workerSpecValues(spec), hash, storeTestNow, "worker-a", int64(7))
 	mock.ExpectExec(regexp.QuoteMeta(updateSpecSETPrefix) + ".*").
 		WithArgs(updateArgs...).
@@ -733,8 +767,8 @@ func TestSQLStoreUpdateSpecVersionConflict(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectQuery(regexp.QuoteMeta(selectWorkerForUpdateSQL)).
 		WithArgs("worker-a").
-		WillReturnRows(sqlmock.NewRows([]string{"spec_hash", "generation", "version"}).
-			AddRow(hash, int64(3), int64(6)))
+		WillReturnRows(sqlmock.NewRows([]string{"spec_hash", "generation", "version", "created_at"}).
+			AddRow(hash, int64(3), int64(6), storeTestNow))
 	mock.ExpectRollback()
 
 	_, err = store.UpdateSpec(context.Background(), "worker-a", old.Spec(), 7, nil)
@@ -751,7 +785,7 @@ func TestSQLStoreUpdateSpecNotFound(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectQuery(regexp.QuoteMeta(selectWorkerForUpdateSQL)).
 		WithArgs("missing").
-		WillReturnRows(sqlmock.NewRows([]string{"spec_hash", "generation", "version"}))
+		WillReturnRows(sqlmock.NewRows([]string{"spec_hash", "generation", "version", "created_at"}))
 	mock.ExpectRollback()
 
 	_, err := store.UpdateSpec(context.Background(), "missing", Spec{}, 1, nil)
@@ -774,8 +808,8 @@ func TestSQLStoreUpdateSpecRowsAffectedZero(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectQuery(regexp.QuoteMeta(selectWorkerForUpdateSQL)).
 		WithArgs("worker-a").
-		WillReturnRows(sqlmock.NewRows([]string{"spec_hash", "generation", "version"}).
-			AddRow(hash, int64(3), int64(7)))
+		WillReturnRows(sqlmock.NewRows([]string{"spec_hash", "generation", "version", "created_at"}).
+			AddRow(hash, int64(3), int64(7), storeTestNow))
 	mock.ExpectExec(regexp.QuoteMeta(updateSpecSETPrefix) + ".*").
 		WithArgs(append(workerSpecValues(spec), hash, storeTestNow, "worker-a", int64(7))...).
 		WillReturnResult(sqlmock.NewResult(0, 0))
@@ -877,15 +911,15 @@ func TestSQLStoreSoftDelete(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectQuery(regexp.QuoteMeta(selectWorkerForDeleteSQL)).
 		WithArgs("worker-a").
-		WillReturnRows(sqlmock.NewRows([]string{"version", "generation", "spec_hash"}).
-			AddRow(int64(3), int64(5), hash))
+		WillReturnRows(sqlmock.NewRows([]string{"version", "generation", "spec_hash", "created_at"}).
+			AddRow(int64(3), int64(5), hash, storeTestNow))
 	mock.ExpectExec(regexp.QuoteMeta(softDeleteWorkerSQL)).
 		WithArgs(storeTestNow, storeTestNow, "worker-a", int64(3)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO ops.outbox")).
 		WithArgs(
 			hexID{},
-			outbox.IdemKey("worker-a", 5, "deprovision"),
+			outbox.IdemKey("worker-a", 5, "deprovision", storeTestNow.UTC().Format(time.RFC3339Nano)),
 			"worker-a",
 			int64(5),
 			"deprovision",
@@ -914,8 +948,8 @@ func TestSQLStoreSoftDeleteConflict(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectQuery(regexp.QuoteMeta(selectWorkerForDeleteSQL)).
 		WithArgs("worker-a").
-		WillReturnRows(sqlmock.NewRows([]string{"version", "generation", "spec_hash"}).
-			AddRow(int64(4), int64(5), "hash"))
+		WillReturnRows(sqlmock.NewRows([]string{"version", "generation", "spec_hash", "created_at"}).
+			AddRow(int64(4), int64(5), "hash", storeTestNow))
 	mock.ExpectRollback()
 
 	err := store.SoftDelete(context.Background(), "worker-a", 3, nil)
@@ -929,7 +963,7 @@ func TestSQLStoreSoftDeleteNotFound(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectQuery(regexp.QuoteMeta(selectWorkerForDeleteSQL)).
 		WithArgs("missing").
-		WillReturnRows(sqlmock.NewRows([]string{"version", "generation", "spec_hash"}))
+		WillReturnRows(sqlmock.NewRows([]string{"version", "generation", "spec_hash", "created_at"}))
 	mock.ExpectRollback()
 
 	err := store.SoftDelete(context.Background(), "missing", 1, nil)

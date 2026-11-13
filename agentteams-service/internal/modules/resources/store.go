@@ -67,14 +67,22 @@ const workerInsertSQL = "INSERT INTO workers (" + workerColumns + ") VALUES (" +
 
 const selectWorkerSQL = "SELECT " + workerColumns + " FROM workers WHERE name = ? AND deleted_at IS NULL"
 
+// deleteSoftDeletedSQL reclaims a name whose previous incarnation was
+// soft-deleted: the row is invisible to every read path (all filter
+// deleted_at IS NULL) and its history lives in ops.audit_events, so the
+// primary-key collision is resolved by removing it before the re-insert.
+// R1 keeps soft delete for reads; resurrection is a create concern (R2 may
+// replace the primary key with worker_uid).
+const deleteSoftDeletedSQL = "DELETE FROM workers WHERE name = ? AND deleted_at IS NOT NULL"
+
 // selectWorkerForUpdateSQL locks the live row for update and returns the
 // three columns UpdateSpec needs to decide conflict/generation/outbox.
-const selectWorkerForUpdateSQL = "SELECT spec_hash, generation, version FROM workers WHERE name = ? AND deleted_at IS NULL FOR UPDATE"
+const selectWorkerForUpdateSQL = "SELECT spec_hash, generation, version, created_at FROM workers WHERE name = ? AND deleted_at IS NULL FOR UPDATE"
 
 // selectWorkerForDeleteSQL locks the live row and returns what SoftDelete
 // needs: the optimistic-lock version, the unchanged generation for the
 // deprovision idem key, and the pre-delete digest for the audit trail.
-const selectWorkerForDeleteSQL = "SELECT version, generation, spec_hash FROM workers WHERE name = ? AND deleted_at IS NULL FOR UPDATE"
+const selectWorkerForDeleteSQL = "SELECT version, generation, spec_hash, created_at FROM workers WHERE name = ? AND deleted_at IS NULL FOR UPDATE"
 
 const listWorkersSQL = "SELECT " + workerColumns + " FROM workers WHERE deleted_at IS NULL"
 
@@ -154,15 +162,31 @@ func (s *SQLStore) Create(ctx context.Context, w *Worker, a *AuditMeta) (*Worker
 			return fmt.Errorf("resources: create worker %q: %w", w.Name, err)
 		}
 		if _, err := tx.ExecContext(ctx, workerInsertSQL, args...); err != nil {
-			if isDuplicateKey(err) {
+			if !isDuplicateKey(err) {
+				return fmt.Errorf("resources: insert worker %q: %w", w.Name, err)
+			}
+			// The name exists. If the existing row is soft-deleted, reclaim
+			// it (58 §1.1 delete→create must work, exactly like the
+			// controller: a deleted CR frees the name) and retry once.
+			res, derr := tx.ExecContext(ctx, deleteSoftDeletedSQL, w.Name)
+			if derr != nil {
+				return fmt.Errorf("resources: reclaim deleted worker %q: %w", w.Name, derr)
+			}
+			if n, _ := res.RowsAffected(); n != 1 {
 				return fmt.Errorf("resources: create worker %q: %w", w.Name, ErrAlreadyExists)
 			}
-			return fmt.Errorf("resources: insert worker %q: %w", w.Name, err)
+			if _, ierr := tx.ExecContext(ctx, workerInsertSQL, args...); ierr != nil {
+				if isDuplicateKey(ierr) {
+					return fmt.Errorf("resources: create worker %q: %w", w.Name, ErrAlreadyExists)
+				}
+				return fmt.Errorf("resources: insert worker %q: %w", w.Name, ierr)
+			}
 		}
 		if err := outbox.Enqueue(ctx, tx, outbox.Event{
-			WorkerName: w.Name,
-			Generation: w.Generation,
-			EventType:  "provision",
+			WorkerName:  w.Name,
+			Generation:  w.Generation,
+			EventType:   "provision",
+			Incarnation: w.CreatedAt.UTC().Format(time.RFC3339Nano),
 			Payload: map[string]any{
 				"name":       w.Name,
 				"generation": w.Generation,
@@ -264,9 +288,10 @@ func (s *SQLStore) UpdateSpec(ctx context.Context, name string, spec Spec, expec
 			oldHash    string
 			generation int64
 			version    int64
+			createdAt  time.Time
 		)
 		err := tx.QueryRowContext(ctx, selectWorkerForUpdateSQL, name).
-			Scan(&oldHash, &generation, &version)
+			Scan(&oldHash, &generation, &version, &createdAt)
 		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("resources: update worker %q: %w", name, ErrNotFound)
 		}
@@ -304,9 +329,10 @@ func (s *SQLStore) UpdateSpec(ctx context.Context, name string, spec Spec, expec
 
 		if changed {
 			if err := outbox.Enqueue(ctx, tx, outbox.Event{
-				WorkerName: name,
-				Generation: generation + 1,
-				EventType:  "update",
+				WorkerName:  name,
+				Generation:  generation + 1,
+				EventType:   "update",
+				Incarnation: createdAt.UTC().Format(time.RFC3339Nano),
 				Payload: map[string]any{
 					"name":       name,
 					"generation": generation + 1,
@@ -392,9 +418,10 @@ func (s *SQLStore) SoftDelete(ctx context.Context, name string, expectedVersion 
 			version    int64
 			generation int64
 			specHash   string
+			createdAt  time.Time
 		)
 		err := tx.QueryRowContext(ctx, selectWorkerForDeleteSQL, name).
-			Scan(&version, &generation, &specHash)
+			Scan(&version, &generation, &specHash, &createdAt)
 		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("resources: delete worker %q: %w", name, ErrNotFound)
 		}
@@ -418,9 +445,10 @@ func (s *SQLStore) SoftDelete(ctx context.Context, name string, expectedVersion 
 		}
 
 		if err := outbox.Enqueue(ctx, tx, outbox.Event{
-			WorkerName: name,
-			Generation: generation,
-			EventType:  "deprovision",
+			WorkerName:  name,
+			Generation:  generation,
+			EventType:   "deprovision",
+			Incarnation: createdAt.UTC().Format(time.RFC3339Nano),
 			Payload: map[string]any{
 				"name":       name,
 				"generation": generation,

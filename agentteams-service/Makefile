@@ -1,6 +1,6 @@
 GO ?= go
 
-.PHONY: build test race test-integration vet fmt-check run
+.PHONY: build test race test-integration test-e2e vet fmt-check run
 
 build:
 	$(GO) build ./...
@@ -15,6 +15,12 @@ race:
 # standalone seekdb). The tests skip when the DSNs are unset.
 test-integration:
 	$(GO) test -tags integration -count=1 ./test/integration/...
+
+# Same DSN prerequisites as test-integration; builds and runs the real
+# binary against a fake controller (the controller /internal/v1 routes are
+# R1-2e).
+test-e2e:
+	$(GO) test -tags e2e -count=1 ./test/e2e/...
 
 vet:
 	$(GO) vet ./...

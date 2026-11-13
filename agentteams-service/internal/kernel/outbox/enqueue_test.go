@@ -15,7 +15,7 @@ var enqueueNow = time.Date(2026, 11, 13, 10, 30, 0, 0, time.UTC)
 
 func TestIdemKeyBounded(t *testing.T) {
 	name := strings.Repeat("w", 253)
-	key := IdemKey(name, 9223372036854775807, "deprovision")
+	key := IdemKey(name, 9223372036854775807, "deprovision", "")
 	// 2 ("w:") + 32 (sha256 prefix) + 1 + 19 (max int64) + 1 + 11.
 	if len(key) != 66 {
 		t.Fatalf("len(IdemKey) = %d, want 66 (%q)", len(key), key)
@@ -37,15 +37,32 @@ func TestIdemKeyBounded(t *testing.T) {
 	}
 }
 
+// TestIdemKeyDistinguishesIncarnation pins the delete→create case: the same
+// (name, generation, event type) in a new worker life must not collide with
+// the deleted life's outbox row.
+func TestIdemKeyDistinguishesIncarnation(t *testing.T) {
+	a := IdemKey("worker-a", 1, "provision", "2026-11-13T00:00:00Z")
+	b := IdemKey("worker-a", 1, "provision", "2026-11-13T01:00:00Z")
+	if a == b {
+		t.Fatalf("different incarnations share idem key %q", a)
+	}
+	if a == IdemKey("worker-a", 1, "provision", "") {
+		t.Fatalf("incarnated key must differ from the legacy empty key")
+	}
+	if len(a) > 191 {
+		t.Fatalf("len(IdemKey) = %d, want <= 191", len(a))
+	}
+}
+
 func TestIdemKeyDistinguishesTuple(t *testing.T) {
-	base := IdemKey("worker-a", 1, "provision")
-	if base != IdemKey("worker-a", 1, "provision") {
+	base := IdemKey("worker-a", 1, "provision", "")
+	if base != IdemKey("worker-a", 1, "provision", "") {
 		t.Fatal("IdemKey is not deterministic")
 	}
 	for _, other := range []string{
-		IdemKey("worker-b", 1, "provision"),
-		IdemKey("worker-a", 2, "provision"),
-		IdemKey("worker-a", 1, "update"),
+		IdemKey("worker-b", 1, "provision", ""),
+		IdemKey("worker-a", 2, "provision", ""),
+		IdemKey("worker-a", 1, "update", ""),
 	} {
 		if base == other {
 			t.Fatalf("IdemKey collision: %q == %q", base, other)
@@ -83,7 +100,7 @@ func TestEnqueue(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectExec(regexp.QuoteMeta(insertSQL)).WithArgs(
 		sqlmock.AnyArg(),
-		IdemKey("worker-a", 2, "update"),
+		IdemKey("worker-a", 2, "update", ""),
 		"worker-a",
 		int64(2),
 		"update",
@@ -127,7 +144,7 @@ func TestEnqueueCustomDestination(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectExec(regexp.QuoteMeta(insertSQL)).WithArgs(
 		sqlmock.AnyArg(),
-		IdemKey("worker-a", 1, "provision"),
+		IdemKey("worker-a", 1, "provision", ""),
 		"worker-a",
 		int64(1),
 		"provision",
