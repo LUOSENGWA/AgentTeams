@@ -1,5 +1,5 @@
 // Package audit writes ops.audit_events rows inside the caller's business
-// transaction. Only the service-originated
+// transaction (58 §2/§4.3; 15 号审计模型). Only the service-originated
 // decision stream lives here; controller/agent events are not recorded.
 package audit
 
@@ -9,8 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"time"
-
-	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/opsqual"
 )
 
 // Event is one service audit record. Empty optional fields are stored as
@@ -35,16 +33,12 @@ type Event struct {
 	ResourceVersion *int64
 }
 
-// sourceService is the only source this service writes.
+// sourceService is frozen by 58 §4.3 (the only source this service writes).
 const sourceService = "service"
 
 // insertSQL names every column. trace_id is inserted as NULL: the service
-// audit model does not carry a trace id yet (the column stays nullable).
-// The schema qualifier follows the configured OPS_DSN schema (opsqual),
-// never a hardcoded literal.
-func insertSQL() string {
-	return "INSERT INTO " + opsqual.Table("audit_events") + " (request_id, trace_id, actor_type, actor_id, on_behalf_of_type, on_behalf_of_id, team_uid, project_uid, task_id, action, resource_version, decision, deny_reason, before_digest, after_digest, source, token_jti, client, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-}
+// audit model does not carry a trace id yet (58 §4.3 keeps it nullable).
+const insertSQL = "INSERT INTO ops.audit_events (request_id, trace_id, actor_type, actor_id, on_behalf_of_type, on_behalf_of_id, team_uid, project_uid, task_id, action, resource_version, decision, deny_reason, before_digest, after_digest, source, token_jti, client, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 
 // Record inserts one audit row through tx so it commits or rolls back with
 // the mutation it describes.
@@ -56,29 +50,25 @@ func Record(ctx context.Context, tx *sql.Tx, e Event, now time.Time) error {
 	if decision == "" {
 		decision = "allow"
 	}
-	// Every string is cut to its column width (utf8mb4 characters, not
-	// bytes). These values include client-controlled input (X-Request-Id,
-	// User-Agent); without the cut a long header would make the business
-	// transaction fail with 1406 and turn a create into a 500.
-	if _, err := tx.ExecContext(ctx, insertSQL(),
-		cut(e.RequestID, 128),
+	if _, err := tx.ExecContext(ctx, insertSQL,
+		e.RequestID,
 		nil, // trace_id
-		cut(e.ActorType, 16),
-		cut(e.ActorID, 128),
-		nullableCut(e.OnBehalfOfType, 16),
-		nullableCut(e.OnBehalfOfID, 128),
-		nullableCut(e.TeamUID, 26),
-		nullableCut(e.ProjectUID, 26),
-		nullableCut(e.TaskID, 64),
-		cut(e.Action, 128),
+		e.ActorType,
+		e.ActorID,
+		nullable(e.OnBehalfOfType),
+		nullable(e.OnBehalfOfID),
+		nullable(e.TeamUID),
+		nullable(e.ProjectUID),
+		nullable(e.TaskID),
+		e.Action,
 		nullableInt64(e.ResourceVersion),
-		cut(decision, 32),
-		nullableCut(e.DenyReason, 255),
-		nullableCut(e.BeforeDigest, 64),
-		nullableCut(e.AfterDigest, 64),
+		decision,
+		nullable(e.DenyReason),
+		nullable(e.BeforeDigest),
+		nullable(e.AfterDigest),
 		sourceService,
-		nullableCut(e.TokenJTI, 128),
-		nullableCut(e.Client, 191),
+		nullable(e.TokenJTI),
+		nullable(e.Client),
 		now.UTC(),
 	); err != nil {
 		return fmt.Errorf("audit: record %q for request %q: %w", e.Action, e.RequestID, err)
@@ -86,25 +76,12 @@ func Record(ctx context.Context, tx *sql.Tx, e Event, now time.Time) error {
 	return nil
 }
 
-// nullableCut is nullable over a rune-truncated value.
-func nullableCut(s string, max int) any {
+// nullable maps an empty string to SQL NULL.
+func nullable(s string) any {
 	if s == "" {
 		return nil
 	}
-	return cut(s, max)
-}
-
-// cut truncates s to at most max UTF-8 characters (the DDL widths are
-// character counts, not bytes).
-func cut(s string, max int) string {
-	if max <= 0 || len(s) <= max {
-		return s
-	}
-	r := []rune(s)
-	if len(r) <= max {
-		return s
-	}
-	return string(r[:max])
+	return s
 }
 
 // nullableInt64 maps a nil pointer to SQL NULL.

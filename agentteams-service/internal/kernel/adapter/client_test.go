@@ -60,7 +60,7 @@ func TestProvisionRequestShape(t *testing.T) {
 	c.RequestID = func() string { return "req-1" }
 
 	spec := json.RawMessage(`{"runtime":"openclaw","model":"qwen3"}`)
-	if err := c.Provision(context.Background(), "w1", 7, spec, "inc-1"); err != nil {
+	if err := c.Provision(context.Background(), "w1", 7, spec); err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
 
@@ -110,7 +110,7 @@ func TestDeprovisionRequestShape(t *testing.T) {
 	fc := newFakeController(t, http.StatusOK, "")
 	c := New(fc.srv.URL, "tok")
 
-	if err := c.Deprovision(context.Background(), "w2", 3, "inc-2"); err != nil {
+	if err := c.Deprovision(context.Background(), "w2", 3); err != nil {
 		t.Fatalf("Deprovision: %v", err)
 	}
 	got := <-fc.seen
@@ -156,7 +156,7 @@ func TestHeadersCarryReplayWindowTimestamp(t *testing.T) {
 		t.Fatalf("%s = %q is not RFC3339: %v", headerTimestamp, raw, err)
 	}
 	if skew := ts.Sub(before); skew < -5*time.Minute || skew > 5*time.Minute {
-		t.Fatalf("%s skew = %v, want within ±5min (replay window)", headerTimestamp, skew)
+		t.Fatalf("%s skew = %v, want within ±5min (replay window, 58 §5)", headerTimestamp, skew)
 	}
 	rid := got.header.Get(headerRequestID)
 	if len(rid) != 32 {
@@ -223,7 +223,7 @@ func TestExecutionWithoutSpecHash(t *testing.T) {
 }
 
 // TestTokenReviewShape pins POST /internal/v1/token-review and the identity
-// body mapping (CallerIdentity).
+// body mapping (CallerIdentity, 58 §5).
 func TestTokenReviewShape(t *testing.T) {
 	const body = `{"matrixUserID":"@admin:agentteams.local","humanPermissionLevel":1,"role":"admin",` +
 		`"username":"admin","team":"t1","teams":["t1","t2"],"capabilities":["workers.read"],` +
@@ -289,8 +289,8 @@ func TestStatusMapping(t *testing.T) {
 		name string
 		call func(c *Client) error
 	}{
-		{"provision", func(c *Client) error { return c.Provision(context.Background(), "w1", 1, nil, "") }},
-		{"deprovision", func(c *Client) error { return c.Deprovision(context.Background(), "w1", 1, "") }},
+		{"provision", func(c *Client) error { return c.Provision(context.Background(), "w1", 1, nil) }},
+		{"deprovision", func(c *Client) error { return c.Deprovision(context.Background(), "w1", 1) }},
 		{"execution", func(c *Client) error { _, err := c.Execution(context.Background(), "w1"); return err }},
 		{"token-review", func(c *Client) error { _, err := c.TokenReview(context.Background(), "tok"); return err }},
 	}
@@ -346,7 +346,7 @@ func TestUpstreamErrorKeepsCauseAndBody(t *testing.T) {
 	fc := newFakeController(t, http.StatusInternalServerError, `{"error":"etcd is down"}`)
 	c := New(fc.srv.URL, "tok")
 
-	err := c.Provision(context.Background(), "w1", 1, nil, "")
+	err := c.Provision(context.Background(), "w1", 1, nil)
 	if !errors.Is(err, ErrUpstream) {
 		t.Fatalf("err = %v, want ErrUpstream", err)
 	}
@@ -411,7 +411,7 @@ func TestClientTimeoutIsUpstream(t *testing.T) {
 	}
 }
 
-// TestNewInstallsDefaultTimeout pins the 10s default (bounded calls).
+// TestNewInstallsDefaultTimeout pins the 10s default (58 §4 bounded calls).
 func TestNewInstallsDefaultTimeout(t *testing.T) {
 	c := New("http://agentteams-controller:8090", "tok")
 	if c.HTTP == nil {

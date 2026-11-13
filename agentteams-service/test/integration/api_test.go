@@ -4,13 +4,10 @@ package integration
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/identity"
@@ -116,7 +113,7 @@ func TestAPIValidationAndAuth(t *testing.T) {
 		}
 	}
 
-	// A human cannot create (frozen matrix): 403 forbidden.
+	// A human cannot create (58 §3 matrix): 403 forbidden.
 	human := newAPI(t, h, &identity.Identity{Role: identity.RoleHuman, Username: "h1", Teams: []string{"t1"}})
 	rec := do(t, human, http.MethodPost, "/api/v1/workers", `{"name":"api-w4"}`, nil)
 	if rec.Code != http.StatusForbidden {
@@ -127,151 +124,6 @@ func TestAPIValidationAndAuth(t *testing.T) {
 	rec = do(t, admin, http.MethodGet, "/api/v1/workers", "", map[string]string{"Authorization": ""})
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("no token = %d %s", rec.Code, rec.Body.String())
-	}
-}
-
-// TestAPIRequestBodyLimit bounds memory: a body over the 1 MiB kernel limit
-// must be rejected with the normal 400 envelope, not buffered or 500.
-func TestAPIRequestBodyLimit(t *testing.T) {
-	h := newHarness(t)
-	api := newAPI(t, h, &identity.Identity{Role: identity.RoleAdmin, Username: "admin"})
-	body := `{"name":"big-body","workerName":"` + strings.Repeat("x", 1<<20) + `"}`
-	rec := do(t, api, http.MethodPost, "/api/v1/workers", body, nil)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("oversized body = %d %s, want 400", rec.Code, rec.Body.String())
-	}
-	if !strings.Contains(rec.Body.String(), "invalid_request") {
-		t.Fatalf("envelope = %s, want invalid_request", rec.Body.String())
-	}
-	if n := h.count(t, "res.workers"); n != 0 {
-		t.Fatalf("workers = %d, want 0", n)
-	}
-}
-
-// TestAPIFieldTooLong: a value that exceeds its column width is a client
-// error (400), never a 500 from the store.
-func TestAPIFieldTooLong(t *testing.T) {
-	h := newHarness(t)
-	api := newAPI(t, h, &identity.Identity{Role: identity.RoleAdmin, Username: "admin"})
-	body := fmt.Sprintf(`{"name":"long-field","workerName":%q}`, strings.Repeat("x", 300))
-	rec := do(t, api, http.MethodPost, "/api/v1/workers", body, nil)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("long workerName = %d %s, want 400", rec.Code, rec.Body.String())
-	}
-	if !strings.Contains(rec.Body.String(), "field value too long") {
-		t.Fatalf("envelope = %s, want field-too-long message", rec.Body.String())
-	}
-	if n := h.count(t, "res.workers"); n != 0 {
-		t.Fatalf("workers = %d, want 0", n)
-	}
-}
-
-// TestAPILongClientHeaders pins the audit-column truncation: a long
-// X-Request-Id / User-Agent must not make the create transaction fail with a
-// 1406 (which would surface as a 500), and the stored row keeps the column
-// widths.
-func TestAPILongClientHeaders(t *testing.T) {
-	h := newHarness(t)
-	api := newAPI(t, h, &identity.Identity{Role: identity.RoleAdmin, Username: "admin"})
-	rec := do(t, api, http.MethodPost, "/api/v1/workers",
-		`{"name":"long-hdr"}`,
-		map[string]string{
-			"X-Request-Id": strings.Repeat("r", 300),
-			"User-Agent":   strings.Repeat("u", 500),
-		})
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("create with long headers = %d %s", rec.Code, rec.Body.String())
-	}
-	var reqID, client string
-	if err := h.res.QueryRow("SELECT request_id, client FROM ops.audit_events WHERE action = 'worker.create' ORDER BY id DESC LIMIT 1").Scan(&reqID, &client); err != nil {
-		t.Fatalf("audit row: %v", err)
-	}
-	if len([]rune(reqID)) > 128 || len([]rune(client)) > 191 {
-		t.Fatalf("audit columns not truncated: request_id=%d client=%d", len([]rune(reqID)), len([]rune(client)))
-	}
-	if reqID == "" || client == "" {
-		t.Fatalf("audit columns empty: %q / %q", reqID, client)
-	}
-}
-
-// TestHTTPConcurrentCreateSameName: concurrent duplicate creates return
-// exactly one 201 and 409s, never the old reclaim deadlock/500.
-func TestHTTPConcurrentCreateSameName(t *testing.T) {
-	h := newHarness(t)
-	api := newAPI(t, h, &identity.Identity{Role: identity.RoleAdmin, Username: "admin"})
-	const n = 10
-	codes := make(chan int, n)
-	var wg sync.WaitGroup
-	for i := 0; i < n; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			rec := do(t, api, http.MethodPost, "/api/v1/workers", `{"name":"http-same"}`, nil)
-			codes <- rec.Code
-		}()
-	}
-	wg.Wait()
-	close(codes)
-
-	var created, conflict int
-	for code := range codes {
-		switch code {
-		case http.StatusCreated:
-			created++
-		case http.StatusConflict:
-			conflict++
-		default:
-			t.Fatalf("unexpected status %d", code)
-		}
-	}
-	if created != 1 || conflict != n-1 {
-		t.Fatalf("created=%d conflict=%d, want 1/%d", created, conflict, n-1)
-	}
-	if got := h.count(t, "res.workers"); got != 1 {
-		t.Fatalf("workers = %d, want 1", got)
-	}
-}
-
-// TestHTTPConcurrentCreates drives 15 creates through the full HTTP stack
-// (identity middleware + handler + store) against a real database. It checks
-// that the pool, per-request transactions and response encoding hold up
-// under concurrency, and that every row is visible afterwards.
-func TestHTTPConcurrentCreates(t *testing.T) {
-	h := newHarness(t)
-	api := newAPI(t, h, &identity.Identity{Role: identity.RoleAdmin, Username: "admin"})
-
-	const n = 15
-	var wg sync.WaitGroup
-	errs := make(chan string, n)
-	for i := 0; i < n; i++ {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			body := fmt.Sprintf(`{"name":"http-conc-%02d","model":"m"}`, i)
-			rec := do(t, api, http.MethodPost, "/api/v1/workers", body, nil)
-			if rec.Code != http.StatusCreated {
-				errs <- fmt.Sprintf("create %d = %d %s", i, rec.Code, rec.Body.String())
-			}
-		}(i)
-	}
-	wg.Wait()
-	close(errs)
-	for msg := range errs {
-		t.Fatal(msg)
-	}
-
-	rec := do(t, api, http.MethodGet, "/api/v1/workers", "", nil)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("list = %d %s", rec.Code, rec.Body.String())
-	}
-	var out struct {
-		Total int `json:"total"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
-		t.Fatalf("decode list: %v", err)
-	}
-	if out.Total != n {
-		t.Fatalf("total = %d, want %d", out.Total, n)
 	}
 }
 

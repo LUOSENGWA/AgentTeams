@@ -1,19 +1,17 @@
 // Package idem stores first responses for the Idempotency-Key header in
-// ops.idempotency_keys. Get replays only unexpired records; Put
+// ops.idempotency_keys (58 §4.5). Get replays only unexpired records; Put
 // writes/overwrites with a caller-supplied TTL (24h in R1). Expired rows
-// are deleted by the outbox scanner, not here.
+// are deleted by the outbox scanner (58 §4.5), not here.
 package idem
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
 
-	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/opsqual"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/resources"
 )
 
@@ -31,32 +29,18 @@ func NewSQLStore(db *sql.DB) *SQLStore {
 // Compile-time contract check (resources does not import idem, so no cycle).
 var _ resources.IdemStore = (*SQLStore)(nil)
 
-// selectSQL reads an unexpired idem row; the schema qualifier follows the
-// configured OPS_DSN schema (opsqual), never a hardcoded literal.
-func selectSQL() string {
-	return "SELECT worker_name, request_hash, response_status, response_body, replayable, COALESCE(resource_ref, ''), response_hash, created_at, expires_at FROM " + opsqual.Table("idempotency_keys") + " WHERE idem_key = ? AND expires_at > ?"
-}
-
-// scopedKey binds the client key to the authenticated principal. The stored
-// idem_key is a hash so the 128-char column cannot overflow and two callers
-// can never share a replay row.
-func scopedKey(principal, key string) string {
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(principal+"\x00"+key)))
-}
+const selectSQL = "SELECT worker_name, response_status, response_body, created_at, expires_at FROM ops.idempotency_keys WHERE idem_key = ? AND expires_at > ?"
 
 // Get returns the first response for key. A missing or expired row is
 // resources.ErrIdemMiss (expiry is enforced in SQL, so an expired row never
 // leaves the database).
-func (s *SQLStore) Get(ctx context.Context, principal, key string) (*resources.IdemRecord, error) {
+func (s *SQLStore) Get(ctx context.Context, key string) (*resources.IdemRecord, error) {
 	var (
-		rec     resources.IdemRecord
-		body    []byte
-		replay  int
-		refHash sql.NullString
-		hash    string
+		rec  resources.IdemRecord
+		body []byte
 	)
-	err := s.DB.QueryRowContext(ctx, selectSQL(), scopedKey(principal, key), s.now()).
-		Scan(&rec.WorkerName, &rec.RequestHash, &rec.Status, &body, &replay, &refHash, &hash, &rec.CreatedAt, &rec.ExpiresAt)
+	err := s.DB.QueryRowContext(ctx, selectSQL, key, s.now()).
+		Scan(&rec.WorkerName, &rec.Status, &body, &rec.CreatedAt, &rec.ExpiresAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("idem: key %q: %w", key, resources.ErrIdemMiss)
 	}
@@ -74,9 +58,6 @@ func (s *SQLStore) Get(ctx context.Context, principal, key string) (*resources.I
 		}
 		rec.Body = []byte(s)
 	}
-	rec.Replayable = replay == 1
-	rec.ResourceRef = refHash.String
-	rec.ResponseHash = hash
 	rec.CreatedAt = rec.CreatedAt.UTC()
 	rec.ExpiresAt = rec.ExpiresAt.UTC()
 	return &rec, nil
@@ -86,61 +67,27 @@ func (s *SQLStore) Get(ctx context.Context, principal, key string) (*resources.I
 // resolved last-writer-wins: MySQL serialises the INSERT ... ON DUPLICATE
 // KEY UPDATE, and the later row overwrites worker/status/body/expires_at.
 // created_at keeps the first write's timestamp.
-func putSQL() string {
-	return "INSERT INTO " + opsqual.Table("idempotency_keys") + " (idem_key, principal_id, request_hash, worker_name, response_status, response_body, replayable, resource_ref, response_hash, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE principal_id = VALUES(principal_id), request_hash = VALUES(request_hash), worker_name = VALUES(worker_name), response_status = VALUES(response_status), response_body = VALUES(response_body), replayable = VALUES(replayable), resource_ref = VALUES(resource_ref), response_hash = VALUES(response_hash), expires_at = VALUES(expires_at)"
-}
+const putSQL = "INSERT INTO ops.idempotency_keys (idem_key, worker_name, response_status, response_body, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE worker_name = VALUES(worker_name), response_status = VALUES(response_status), response_body = VALUES(response_body), expires_at = VALUES(expires_at)"
 
-// Put stores p as the first response for key, expiring after p.TTL. A
+// Put stores body as the first response for key, expiring after ttl. A
 // non-empty body is stored as a JSON string (json.Marshal(string(body))):
 // MySQL/seekdb normalise a JSON object's whitespace/key order, while a JSON
 // string round-trips the exact bytes. An empty body is stored as SQL NULL
-// (response_body is a nullable JSON column). Replayable/ResourceRef/
-// ResponseHash are persisted for B13-8 reference replay: a record with
-// Replayable = false and an empty body still round-trips through Get.
-func (s *SQLStore) Put(ctx context.Context, principal, key string, p resources.IdemPut) error {
+// (response_body is a nullable JSON column).
+func (s *SQLStore) Put(ctx context.Context, key, workerName string, status int, body []byte, ttl time.Duration) error {
 	now := s.now()
 	var bodyArg any
-	if len(p.Body) > 0 {
-		raw, err := json.Marshal(string(p.Body))
+	if len(body) > 0 {
+		raw, err := json.Marshal(string(body))
 		if err != nil {
 			return fmt.Errorf("idem: encode body for key %q: %w", key, err)
 		}
 		bodyArg = raw
 	}
-	replayable := 0
-	if p.Replayable {
-		replayable = 1
-	}
-	ref := any(nil)
-	if p.ResourceRef != "" {
-		ref = p.ResourceRef
-	}
-	if _, err := s.DB.ExecContext(ctx, putSQL(), scopedKey(principal, key), principal, p.RequestHash, p.WorkerName, p.Status, bodyArg, replayable, ref, p.ResponseHash, now, now.Add(p.TTL).UTC()); err != nil {
+	if _, err := s.DB.ExecContext(ctx, putSQL, key, workerName, status, bodyArg, now, now.Add(ttl).UTC()); err != nil {
 		return fmt.Errorf("idem: put key %q: %w", key, err)
 	}
 	return nil
-}
-
-// deleteExpiredSQL drops rows past their TTL. The cleanup rides
-// the outbox scanner cadence (no separate background job); callers invoke it
-// on the same interval.
-func deleteExpiredSQL() string {
-	return "DELETE FROM " + opsqual.Table("idempotency_keys") + " WHERE expires_at <= ?"
-}
-
-// DeleteExpired removes expired idempotency rows and reports how many it
-// deleted. It is safe to call concurrently with Put/Get: an expired row is
-// already invisible to Get.
-func (s *SQLStore) DeleteExpired(ctx context.Context) (int64, error) {
-	res, err := s.DB.ExecContext(ctx, deleteExpiredSQL(), s.now())
-	if err != nil {
-		return 0, fmt.Errorf("idem: delete expired: %w", err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return 0, fmt.Errorf("idem: delete expired rows affected: %w", err)
-	}
-	return n, nil
 }
 
 // now returns the store clock truncated to UTC.
