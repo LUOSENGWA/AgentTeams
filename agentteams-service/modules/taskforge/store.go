@@ -185,7 +185,11 @@ const taskSelect = `SELECT id, project_uid, COALESCE(executing_team_id,''), titl
        COALESCE(lease_id,''), COALESCE(lease_holder_type,''), COALESCE(lease_holder_id,''), lease_until, attempt, version
 FROM tasks WHERE id = ?`
 
-func scanTask(row *sql.Row) (*Task, error) {
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanTask(row rowScanner) (*Task, error) {
 	t := &Task{}
 	var leaseUntil sql.NullTime
 	err := row.Scan(&t.ID, &t.ProjectUID, &t.ExecutingTeamID, &t.Title, &t.Description, &t.Status, &t.Priority,
@@ -210,6 +214,94 @@ func (s *Store) GetTask(ctx context.Context, taskID string) (*Task, error) {
 		return nil, fmt.Errorf("taskforge: get task %q: %w", taskID, err)
 	}
 	return t, nil
+}
+
+// ListTasks returns tasks newest-updated first, optionally filtered by project
+// and status. limit defaults to 100 and is capped at 500.
+func (s *Store) ListTasks(ctx context.Context, projectUID, status string, limit int) ([]*Task, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	if limit > 500 {
+		limit = 500
+	}
+	query := `SELECT id, project_uid, COALESCE(executing_team_id,''), title, COALESCE(description,''), status, priority,
+       COALESCE(assignee_type,''), COALESCE(assignee_id,''), COALESCE(result_ref,''), COALESCE(decision_status,''), COALESCE(blocked_reason,''),
+       COALESCE(lease_id,''), COALESCE(lease_holder_type,''), COALESCE(lease_holder_id,''), lease_until, attempt, version
+FROM tasks WHERE 1=1`
+	args := []any{}
+	if projectUID != "" {
+		query += " AND project_uid = ?"
+		args = append(args, projectUID)
+	}
+	if status != "" {
+		query += " AND status = ?"
+		args = append(args, status)
+	}
+	query += " ORDER BY updated_at DESC, id ASC LIMIT ?"
+	args = append(args, limit)
+	rows, err := s.DB.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("taskforge: list tasks: %w", err)
+	}
+	defer rows.Close()
+	var out []*Task
+	for rows.Next() {
+		task, err := scanTask(rows)
+		if err != nil {
+			return nil, fmt.Errorf("taskforge: scan task: %w", err)
+		}
+		out = append(out, task)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("taskforge: list tasks: %w", err)
+	}
+	return out, nil
+}
+
+// TaskEvent is one row of task_events.
+type TaskEvent struct {
+	EventID    string
+	Seq        int64
+	Kind       string
+	FromStatus string
+	ToStatus   string
+	ActorType  string
+	ActorID    string
+	Payload    json.RawMessage
+	CreatedAt  time.Time
+}
+
+// ListTaskEvents returns events in seq order after the given seq.
+func (s *Store) ListTaskEvents(ctx context.Context, taskID string, afterSeq int64, limit int) ([]TaskEvent, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	if limit > 500 {
+		limit = 500
+	}
+	rows, err := s.DB.QueryContext(ctx, `
+SELECT event_id, seq, kind, COALESCE(from_status,''), COALESCE(to_status,''), COALESCE(actor_type,''), COALESCE(actor_id,''), payload_json, created_at
+FROM task_events WHERE task_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?`, taskID, afterSeq, limit)
+	if err != nil {
+		return nil, fmt.Errorf("taskforge: list events: %w", err)
+	}
+	defer rows.Close()
+	var out []TaskEvent
+	for rows.Next() {
+		var event TaskEvent
+		var payload []byte
+		if err := rows.Scan(&event.EventID, &event.Seq, &event.Kind, &event.FromStatus, &event.ToStatus,
+			&event.ActorType, &event.ActorID, &payload, &event.CreatedAt); err != nil {
+			return nil, fmt.Errorf("taskforge: scan event: %w", err)
+		}
+		event.Payload = payload
+		out = append(out, event)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("taskforge: list events: %w", err)
+	}
+	return out, nil
 }
 
 // Transition applies one action atomically: status/version update, optional
