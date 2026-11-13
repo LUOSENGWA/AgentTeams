@@ -120,6 +120,9 @@ func (s *SQLStore) importTeam(ctx context.Context, raw json.RawMessage, now time
 				uid, raw, now); err != nil {
 				return fmt.Errorf("insert projection %q: %w", slug, err)
 			}
+			if _, err := tx.ExecContext(ctx, "DELETE FROM team_deletions WHERE team_uid = ?", uid); err != nil {
+				return fmt.Errorf("clear tombstone %q: %w", slug, err)
+			}
 			outcome = teamCreated
 			return nil
 		}
@@ -133,20 +136,29 @@ func (s *SQLStore) importTeam(ctx context.Context, raw json.RawMessage, now time
 			"SELECT team_json FROM team_projections WHERE team_uid = ?", uid).Scan(&existing); err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("read projection %q: %w", slug, err)
 		}
+		// A response-derived upsert has no metadata.uid; keep the imported
+		// one instead of clobbering it with an empty string.
+		newCRDUID := crdUID
+		if doc.Metadata.UID != "" {
+			newCRDUID = doc.Metadata.UID
+		}
 		sameDoc := jsonEqual(existing, raw)
-		if display == doc.Spec.TeamName && status == phase && crdUID == doc.Metadata.UID && sameDoc {
+		if display == doc.Spec.TeamName && status == phase && crdUID == newCRDUID && sameDoc {
 			outcome = teamUnchanged
 			return nil
 		}
 		if _, err := tx.ExecContext(ctx,
 			"UPDATE teams SET display_name = ?, crd_name = ?, crd_uid = ?, status = ?, updated_at = ? WHERE team_uid = ?",
-			doc.Spec.TeamName, slug, doc.Metadata.UID, phase, now, uid); err != nil {
+			doc.Spec.TeamName, slug, newCRDUID, phase, now, uid); err != nil {
 			return fmt.Errorf("update team %q: %w", slug, err)
 		}
 		if _, err := tx.ExecContext(ctx,
 			"INSERT INTO team_projections (team_uid, team_json, updated_at) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE team_json = VALUES(team_json), updated_at = VALUES(updated_at)",
 			uid, raw, now); err != nil {
 			return fmt.Errorf("upsert projection %q: %w", slug, err)
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM team_deletions WHERE team_uid = ?", uid); err != nil {
+			return fmt.Errorf("clear tombstone %q: %w", slug, err)
 		}
 		outcome = teamUpdated
 		return nil

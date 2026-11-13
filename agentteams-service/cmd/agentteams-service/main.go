@@ -169,6 +169,16 @@ func run(args []string) int {
 	// R2-2 read-only teams (native; writes stay on the controller in R1/R2-2).
 	api.Mount("GET /api/v1/teams", authed(handler.ListTeamsHTTP()))
 	api.Mount("GET /api/v1/teams/{name}", authed(handler.GetTeamHTTP()))
+	// R2-5a: writes stay on the controller (D110 A1); the service mirrors the
+	// controller response into res.teams/projection and records deletes.
+	teamProxy := &resources.TeamProxy{
+		Store:         store,
+		ControllerURL: cfg.ControllerURL,
+		Log:           lg.With("component", "team-proxy"),
+	}
+	api.Mount("POST /api/v1/teams", authed(teamProxy.CreateHTTP()))
+	api.Mount("PUT /api/v1/teams/{name}", authed(teamProxy.UpdateHTTP()))
+	api.Mount("DELETE /api/v1/teams/{name}", authed(teamProxy.DeleteHTTP()))
 	// D110 = A1: PUT/DELETE keep the controller as write authority and are
 	// forwarded byte-for-byte; the service mirrors the outcome into
 	// res.workers (write-through / status-code rule).
