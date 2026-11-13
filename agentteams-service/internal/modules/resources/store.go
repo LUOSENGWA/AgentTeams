@@ -150,7 +150,7 @@ func (s *SQLStore) Create(ctx context.Context, w *Worker, a *AuditMeta) (*Worker
 		return nil, fmt.Errorf("resources: create worker %q: %w", w.Name, err)
 	}
 	w.SpecHash = hash
-	canonical, err := CanonicalSpecJSON(spec)
+	wire, err := WireSpec(spec)
 	if err != nil {
 		return nil, fmt.Errorf("resources: create worker %q: %w", w.Name, err)
 	}
@@ -190,7 +190,7 @@ func (s *SQLStore) Create(ctx context.Context, w *Worker, a *AuditMeta) (*Worker
 			Payload: map[string]any{
 				"name":       w.Name,
 				"generation": w.Generation,
-				"spec":       json.RawMessage(canonical),
+				"spec":       wire,
 			},
 		}, now); err != nil {
 			return err
@@ -280,6 +280,10 @@ func (s *SQLStore) UpdateSpec(ctx context.Context, name string, spec Spec, expec
 		return nil, fmt.Errorf("resources: update worker %q: %w", name, err)
 	}
 	newHash := hashCanonicalSpec(canonical)
+	wire, err := WireSpec(spec)
+	if err != nil {
+		return nil, fmt.Errorf("resources: update worker %q: %w", name, err)
+	}
 	meta := auditMeta(a)
 
 	var updated *Worker
@@ -336,7 +340,7 @@ func (s *SQLStore) UpdateSpec(ctx context.Context, name string, spec Spec, expec
 				Payload: map[string]any{
 					"name":       name,
 					"generation": generation + 1,
-					"spec":       json.RawMessage(canonical),
+					"spec":       wire,
 				},
 			}, now); err != nil {
 				return err
