@@ -256,11 +256,16 @@ func phaseOr(phase string) string {
 
 const selectTeamColumns = "t.team_uid, t.team_slug, COALESCE(t.display_name, ''), t.status, p.team_json"
 
+// teamSelectFrom joins the optional projection and filters tombstoned teams.
+// The tombstone is a separate table because ALTER on workers/teams is not
+// idempotent on MySQL (R2-5a).
+const teamSelectFrom = " FROM teams t LEFT JOIN team_projections p ON p.team_uid = t.team_uid" +
+	" LEFT JOIN team_deletions d ON d.team_uid = t.team_uid WHERE d.team_uid IS NULL"
+
 // ListTeams returns every res.teams row joined with its optional projection,
 // ordered by slug for stable list bodies.
 func (s *SQLStore) ListTeams(ctx context.Context) ([]*TeamRecord, error) {
-	rows, err := s.DB.QueryContext(ctx, "SELECT "+selectTeamColumns+
-		" FROM teams t LEFT JOIN team_projections p ON p.team_uid = t.team_uid ORDER BY t.team_slug ASC")
+	rows, err := s.DB.QueryContext(ctx, "SELECT "+selectTeamColumns+teamSelectFrom+" ORDER BY t.team_slug ASC")
 	if err != nil {
 		return nil, fmt.Errorf("resources: list teams: %w", err)
 	}
@@ -282,7 +287,7 @@ func (s *SQLStore) ListTeams(ctx context.Context) ([]*TeamRecord, error) {
 // GetTeam reads one team by its public slug.
 func (s *SQLStore) GetTeam(ctx context.Context, slug string) (*TeamRecord, error) {
 	rec, err := scanTeamRecord(s.DB.QueryRowContext(ctx,
-		"SELECT "+selectTeamColumns+" FROM teams t LEFT JOIN team_projections p ON p.team_uid = t.team_uid WHERE t.team_slug = ?", slug))
+		"SELECT "+selectTeamColumns+teamSelectFrom+" AND t.team_slug = ?", slug))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("resources: team %q: %w", slug, ErrNotFound)
 	}

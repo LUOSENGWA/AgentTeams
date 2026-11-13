@@ -4,6 +4,7 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -20,7 +21,7 @@ func TestTeamStoreReadPath(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().UTC()
 
-	for _, q := range []string{"DELETE FROM team_projections", "DELETE FROM teams"} {
+	for _, q := range []string{"DELETE FROM team_deletions", "DELETE FROM team_projections", "DELETE FROM teams"} {
 		if _, err := h.res.ExecContext(ctx, q); err != nil {
 			t.Fatalf("cleanup %q: %v", q, err)
 		}
@@ -68,5 +69,28 @@ func TestTeamStoreReadPath(t *testing.T) {
 	}
 	if _, err := h.store.GetTeam(ctx, "missing"); !errors.Is(err, resources.ErrNotFound) {
 		t.Fatalf("missing team err = %v, want ErrNotFound", err)
+	}
+
+	// A tombstone hides the team from both list and get.
+	if _, err := h.res.ExecContext(ctx,
+		"INSERT INTO team_deletions (team_uid, deleted_at, reason) VALUES (?, ?, 'test')",
+		"01TEAM0000000000000000001", now); err != nil {
+		t.Fatalf("insert tombstone: %v", err)
+	}
+	list, err = h.store.ListTeams(ctx)
+	if err != nil || len(list) != 1 || list[0].Slug != "beta" {
+		t.Fatalf("list after delete = %+v err=%v", list, err)
+	}
+	if _, err := h.store.GetTeam(ctx, "alpha"); !errors.Is(err, resources.ErrNotFound) {
+		t.Fatalf("deleted team err = %v, want ErrNotFound", err)
+	}
+
+	// An importer upsert clears the tombstone (delete -> recreate).
+	if _, err := h.store.ImportTeams(ctx, []json.RawMessage{[]byte(doc)}); err != nil {
+		t.Fatalf("re-import after delete: %v", err)
+	}
+	got, err = h.store.GetTeam(ctx, "alpha")
+	if err != nil || got.Slug != "alpha" {
+		t.Fatalf("re-import did not clear tombstone: %+v err=%v", got, err)
 	}
 }

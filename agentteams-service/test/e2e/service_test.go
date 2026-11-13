@@ -94,6 +94,37 @@ func TestServiceBinaryEndToEnd(t *testing.T) {
 			_, _ = w.Write([]byte("{}"))
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/execution"):
 			_ = json.NewEncoder(w).Encode(map[string]any{"name": "e2e-w1", "generation": 1, "phase": "Running"})
+		case strings.HasPrefix(r.URL.Path, "/api/v1/teams"):
+			// R2-5a: the service proxies team writes and mirrors the
+			// controller response into res.teams.
+			name := "e2e-team"
+			if r.Method == http.MethodPost {
+				var req struct {
+					Name string `json:"name"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				if req.Name != "" {
+					name = req.Name
+				}
+			} else if r.Method == http.MethodPut {
+				name = strings.TrimPrefix(r.URL.Path, "/api/v1/teams/")
+			}
+			switch r.Method {
+			case http.MethodPost, http.MethodPut:
+				w.Header().Set("Content-Type", "application/json")
+				if r.Method == http.MethodPost {
+					w.WriteHeader(http.StatusCreated)
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"name": name, "teamName": "E2E Team", "phase": "Active",
+					"workerMembers": nil, "leaderName": "",
+					"leaderReady": false, "readyWorkers": 0, "totalWorkers": 0,
+				})
+			case http.MethodDelete:
+				w.WriteHeader(http.StatusNoContent)
+			default:
+				http.NotFound(w, r)
+			}
 		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v1/workers/"):
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(putResponseBody))
@@ -195,6 +226,37 @@ func TestServiceBinaryEndToEnd(t *testing.T) {
 	code, body = get(t, base+"/api/v1/teams/missing", "public-token")
 	if code != http.StatusNotFound || !strings.Contains(body, "not_found") {
 		t.Fatalf("teams get missing = %d %s", code, body)
+	}
+
+	// R2-5a write-through: POST/PUT/DELETE proxy to the controller, then
+	// mirror the response into res.teams so the reads agree.
+	req, _ = http.NewRequest(http.MethodPost, base+"/api/v1/teams", strings.NewReader(`{"name":"e2e-team","teamName":"E2E Team"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer public-token")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("team create = %v %v", resp, err)
+	}
+	resp.Body.Close()
+	code, body = get(t, base+"/api/v1/teams/e2e-team", "public-token")
+	if code != http.StatusOK || !strings.Contains(body, `"teamName":"E2E Team"`) {
+		t.Fatalf("team get after create = %d %s", code, body)
+	}
+	code, body = get(t, base+"/api/v1/teams", "public-token")
+	if code != http.StatusOK || !strings.Contains(body, `"total":1`) {
+		t.Fatalf("team list after create = %d %s", code, body)
+	}
+
+	req, _ = http.NewRequest(http.MethodDelete, base+"/api/v1/teams/e2e-team", nil)
+	req.Header.Set("Authorization", "Bearer public-token")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("team delete = %v %v", resp, err)
+	}
+	resp.Body.Close()
+	code, _ = get(t, base+"/api/v1/teams/e2e-team", "public-token")
+	if code != http.StatusNotFound {
+		t.Fatalf("team get after delete = %d, want 404", code)
 	}
 
 	// --- outbox dispatcher delivered provision -----------------------
