@@ -29,6 +29,9 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/tasks/{id}", a.withAuth(a.getTask))
 	mux.HandleFunc("GET /api/v1/tasks/{id}/timeline", a.withAuth(a.listEvents))
 	mux.HandleFunc("POST /api/v1/tasks/{id}", a.withAuth(a.transitionTask))
+	mux.HandleFunc("POST /api/v1/projects", a.withAuth(a.createProject))
+	mux.HandleFunc("GET /api/v1/projects", a.withAuth(a.listProjects))
+	mux.HandleFunc("GET /api/v1/projects/{uid}", a.withAuth(a.getProject))
 	return mux
 }
 
@@ -155,10 +158,66 @@ func (a *API) transitionTask(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, task)
 }
 
+type createProjectRequest struct {
+	ProjectUID  string `json:"project_uid"`
+	ProjectKey  string `json:"project_key"`
+	OwnerScope  string `json:"owner_scope"`
+	OwnerTeamID string `json:"owner_team_id"`
+	Name        string `json:"name"`
+	OwnerType   string `json:"owner_type"`
+	OwnerID     string `json:"owner_id"`
+	ActorType   string `json:"actor_type"`
+	ActorID     string `json:"actor_id"`
+	RequestID   string `json:"request_id"`
+}
+
+func (a *API) createProject(w http.ResponseWriter, r *http.Request) {
+	var req createProjectRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON: "+err.Error())
+		return
+	}
+	project, err := a.Store.CreateProject(r.Context(), CreateProjectInput{
+		UID: req.ProjectUID, Key: req.ProjectKey, OwnerScope: req.OwnerScope,
+		OwnerTeamID: req.OwnerTeamID, Name: req.Name, OwnerType: req.OwnerType,
+		OwnerID: req.OwnerID, ActorType: req.ActorType, ActorID: req.ActorID,
+		RequestID: req.RequestID,
+	})
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, project)
+}
+
+func (a *API) getProject(w http.ResponseWriter, r *http.Request) {
+	project, err := a.Store.GetProject(r.Context(), r.PathValue("uid"))
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, project)
+}
+
+func (a *API) listProjects(w http.ResponseWriter, r *http.Request) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	projects, err := a.Store.ListProjects(r.Context(), r.URL.Query().Get("owner_team_id"), r.URL.Query().Get("status"), limit)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if projects == nil {
+		projects = []*Project{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"projects": projects, "total": len(projects)})
+}
+
 func writeStoreError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found", "not found")
+	case errors.Is(err, ErrConflict):
+		writeError(w, http.StatusConflict, "conflict", err.Error())
 	case errors.Is(err, ErrActorNotAllowed):
 		writeError(w, http.StatusForbidden, "forbidden", err.Error())
 	case errors.Is(err, ErrInvalidTransition), errors.Is(err, ErrVersionConflict),
