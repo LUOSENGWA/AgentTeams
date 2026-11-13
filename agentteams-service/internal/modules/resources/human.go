@@ -147,9 +147,12 @@ func (r *HumanRecord) Response(detail bool) HumanResponse {
 }
 
 // ListHumans returns every human projection ordered by username.
+// humanSelectFrom hides tombstoned humans (R2-5a delete path).
+const humanSelectFrom = " FROM humans h LEFT JOIN human_deletions d ON d.human_uid = h.human_uid WHERE d.human_uid IS NULL"
+
 func (s *SQLStore) ListHumans(ctx context.Context) ([]*HumanRecord, error) {
 	rows, err := s.DB.QueryContext(ctx,
-		"SELECT human_uid, username, human_json FROM humans ORDER BY username ASC")
+		"SELECT h.human_uid, h.username, h.human_json"+humanSelectFrom+" ORDER BY h.username ASC")
 	if err != nil {
 		return nil, fmt.Errorf("resources: list humans: %w", err)
 	}
