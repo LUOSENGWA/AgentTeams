@@ -46,6 +46,7 @@ func (h *Handler) listHumans(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, caller, "human.list", http.StatusBadRequest, httputil.CodeInvalidRequest, err.Error())
 		return
 	}
+	h.refreshHumans(r)
 	records, err := h.Humans.ListHumans(r.Context())
 	if err != nil {
 		h.fail(w, r, caller, "human.list", http.StatusInternalServerError, httputil.CodeInternal, "list humans: internal error")
@@ -82,6 +83,7 @@ func (h *Handler) getHuman(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, caller, "human.get", http.StatusBadRequest, httputil.CodeInvalidName, "human name is required")
 		return
 	}
+	h.refreshHuman(r, name)
 	rec, err := h.Humans.GetHumanByUsername(r.Context(), name)
 	if err != nil {
 		h.fail(w, r, caller, "human.get", http.StatusNotFound, httputil.CodeNotFound, "get human: not found")

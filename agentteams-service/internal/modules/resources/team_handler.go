@@ -90,6 +90,7 @@ func (h *Handler) listTeams(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, caller, "team.list", http.StatusBadRequest, httputil.CodeInvalidRequest, err.Error())
 		return
 	}
+	h.refreshTeams(r)
 	records, err := h.Teams.ListTeams(r.Context())
 	if err != nil {
 		h.fail(w, r, caller, "team.list", http.StatusInternalServerError, httputil.CodeInternal, "list teams: internal error")
@@ -129,6 +130,7 @@ func (h *Handler) getTeam(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, caller, "team.get", http.StatusBadRequest, httputil.CodeInvalidName, "team name is required")
 		return
 	}
+	h.refreshTeam(r, name)
 	rec, err := h.Teams.GetTeam(r.Context(), name)
 	if err != nil {
 		h.fail(w, r, caller, "team.get", http.StatusNotFound, httputil.CodeNotFound, "get team: not found")
