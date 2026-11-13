@@ -60,11 +60,21 @@ func TestMigrationsEmbedded(t *testing.T) {
 			}
 		}
 	}
-	if len(res) != 1 || res[0] != "0001-workers.sql" {
-		t.Errorf("res files = %v, want [0001-workers.sql]", res)
+	wantRes := []string{
+		"0001-workers.sql", "0002-teams.sql", "0003-project-teams.sql",
+		"0004-project-members.sql", "0005-project-acl-view.sql",
+		"0006-project-acl-audit.sql", "0007-project-rooms.sql", "0008-team-rooms.sql",
 	}
-	if len(ops) != 11 {
-		t.Errorf("ops files = %v, want 11", ops)
+	if len(res) != len(wantRes) {
+		t.Fatalf("res files = %v, want %v", res, wantRes)
+	}
+	for i := range wantRes {
+		if res[i] != wantRes[i] {
+			t.Errorf("res[%d] = %q, want %q", i, res[i], wantRes[i])
+		}
+	}
+	if len(ops) != 4 {
+		t.Errorf("ops files = %v, want 4", ops)
 	}
 
 	if _, err := migrations.SQL(migrations.ResSQL, "res", "0001-workers.sql"); err != nil {
@@ -78,7 +88,7 @@ func TestMigrationsEmbedded(t *testing.T) {
 	}
 
 	// The deprecated 0001_bootstrap.sql (goose era) stays on disk for
-	// reference but is embedded nowhere: the runner never issues CREATE DATABASE.
+	// reference but is embedded nowhere: O4 never issues CREATE DATABASE.
 	if _, err := migrations.ResSQL.Open("0001_bootstrap.sql"); err == nil {
 		t.Error("0001_bootstrap.sql must not be embedded in res")
 	}
@@ -89,65 +99,25 @@ func TestMigrationsEmbedded(t *testing.T) {
 
 // freshNamespace scripts a not-yet-migrated schema: bookkeeping table,
 // empty version read, then one transaction per frozen file.
-func freshNamespace(mock sqlmock.Sqlmock, tables ...string) {
+// freshNamespace sets one create+record+commit cycle per migration file.
+// A "VIEW:<name>" entry expects CREATE OR REPLACE VIEW instead of CREATE TABLE.
+func freshNamespace(mock sqlmock.Sqlmock, objects ...string) {
 	mock.ExpectExec(`(?i)CREATE TABLE IF NOT EXISTS schema_migrations`).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(regexp.QuoteMeta(appliedSQL)).
 		WillReturnRows(sqlmock.NewRows([]string{"version"}))
-	for _, table := range tables {
+	for _, obj := range objects {
+		stmt := `(?i)CREATE TABLE IF NOT EXISTS ` + regexp.QuoteMeta(obj)
+		if strings.HasPrefix(obj, "VIEW:") {
+			stmt = `(?i)CREATE OR REPLACE VIEW ` + regexp.QuoteMeta(strings.TrimPrefix(obj, "VIEW:"))
+		}
 		mock.ExpectBegin()
-		mock.ExpectExec(`(?i)CREATE TABLE IF NOT EXISTS ` + regexp.QuoteMeta(table)).
+		mock.ExpectExec(stmt).
 			WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectExec(regexp.QuoteMeta(recordSQL)).
 			WillReturnResult(sqlmock.NewResult(1, 1))
 		mock.ExpectCommit()
 	}
-}
-
-func freshOpsNamespace(mock sqlmock.Sqlmock) {
-	freshNamespace(mock, "outbox", "audit_events", "idempotency_keys", "upgrade_leases")
-	mock.ExpectBegin()
-	mock.ExpectExec(`(?i)CREATE TABLE IF NOT EXISTS module_versions`).
-		WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectExec(regexp.QuoteMeta(recordSQL)).
-		WillReturnResult(sqlmock.NewResult(1, 1))
-	mock.ExpectCommit()
-	mock.ExpectBegin()
-	mock.ExpectExec("(?i)ALTER TABLE idempotency_keys").
-		WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectExec(regexp.QuoteMeta(recordSQL)).
-		WillReturnResult(sqlmock.NewResult(5, 1))
-	mock.ExpectCommit()
-	mock.ExpectBegin()
-	mock.ExpectExec(`(?i)CREATE TABLE IF NOT EXISTS runtime_leases`).
-		WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectExec(regexp.QuoteMeta(recordSQL)).
-		WillReturnResult(sqlmock.NewResult(1, 1))
-	mock.ExpectCommit()
-	mock.ExpectBegin()
-	mock.ExpectExec(`(?i)CREATE TABLE IF NOT EXISTS notification_routes`).
-		WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectExec(regexp.QuoteMeta(recordSQL)).
-		WillReturnResult(sqlmock.NewResult(1, 1))
-	mock.ExpectCommit()
-	mock.ExpectBegin()
-	mock.ExpectExec(`(?i)CREATE TABLE IF NOT EXISTS notification_deliveries`).
-		WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectExec(regexp.QuoteMeta(recordSQL)).
-		WillReturnResult(sqlmock.NewResult(1, 1))
-	mock.ExpectCommit()
-	mock.ExpectBegin()
-	mock.ExpectExec(`(?i)ALTER TABLE idempotency_keys`).
-		WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectExec(regexp.QuoteMeta(recordSQL)).
-		WillReturnResult(sqlmock.NewResult(1, 1))
-	mock.ExpectCommit()
-	mock.ExpectBegin()
-	mock.ExpectExec(`(?i)CREATE TABLE IF NOT EXISTS module_outbox`).
-		WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectExec(regexp.QuoteMeta(recordSQL)).
-		WillReturnResult(sqlmock.NewResult(1, 1))
-	mock.ExpectCommit()
 }
 
 func newTestRunner(resDB, opsDB *sql.DB) *Runner {
@@ -168,17 +138,17 @@ func TestMigrateFresh(t *testing.T) {
 	defer opsDB.Close()
 
 	// ops: ensure lease table, acquire via INSERT (free → version 1),
-	// apply the five frozen files, release the lease.
+	// apply the four frozen files, release the lease.
 	opsMock.ExpectExec(`(?i)` + regexp.QuoteMeta(leaseTableSQL)).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	opsMock.ExpectExec(regexp.QuoteMeta(insertLeaseSQL)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
-	freshOpsNamespace(opsMock)
+	freshNamespace(opsMock, "outbox", "audit_events", "idempotency_keys", "upgrade_leases")
 	opsMock.ExpectExec(regexp.QuoteMeta(releaseLeaseSQL)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
-	// res: apply the single frozen file.
-	freshNamespace(resMock, "workers")
+	// res: apply the frozen files in lexical order.
+	freshNamespace(resMock, "workers", "teams", "project_teams", "project_members", "VIEW:project_acl", "project_acl_audit", "project_rooms", "team_rooms")
 
 	if err := newTestRunner(resDB, opsDB).Migrate(context.Background()); err != nil {
 		t.Fatalf("Migrate: %v", err)
@@ -212,14 +182,16 @@ func TestMigrateIdempotent(t *testing.T) {
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	opsMock.ExpectQuery(regexp.QuoteMeta(appliedSQL)).
 		WillReturnRows(sqlmock.NewRows([]string{"version"}).
-			AddRow("0001").AddRow("0002").AddRow("0003").AddRow("0004").AddRow("0005").AddRow("0024").AddRow("0025").AddRow("0026").AddRow("0027").AddRow("0028").AddRow("0029"))
+			AddRow("0001").AddRow("0002").AddRow("0003").AddRow("0004"))
 	opsMock.ExpectExec(regexp.QuoteMeta(releaseLeaseSQL)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	resMock.ExpectExec(`(?i)CREATE TABLE IF NOT EXISTS schema_migrations`).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	resMock.ExpectQuery(regexp.QuoteMeta(appliedSQL)).
-		WillReturnRows(sqlmock.NewRows([]string{"version"}).AddRow("0001"))
+		WillReturnRows(sqlmock.NewRows([]string{"version"}).
+			AddRow("0001").AddRow("0002").AddRow("0003").AddRow("0004").
+			AddRow("0005").AddRow("0006").AddRow("0007").AddRow("0008"))
 
 	if err := newTestRunner(resDB, opsDB).Migrate(context.Background()); err != nil {
 		t.Fatalf("Migrate: %v", err)
@@ -294,11 +266,11 @@ func TestMigrateStealExpiredLease(t *testing.T) {
 			AddRow(fixedNow.Add(-time.Second), int64(3)))
 	opsMock.ExpectExec(regexp.QuoteMeta(stealLeaseSQL)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
-	freshOpsNamespace(opsMock)
+	freshNamespace(opsMock, "outbox", "audit_events", "idempotency_keys", "upgrade_leases")
 	opsMock.ExpectExec(regexp.QuoteMeta(releaseLeaseSQL)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
-	freshNamespace(resMock, "workers")
+	freshNamespace(resMock, "workers", "teams", "project_teams", "project_members", "VIEW:project_acl", "project_acl_audit", "project_rooms", "team_rooms")
 
 	if err := newTestRunner(resDB, opsDB).Migrate(context.Background()); err != nil {
 		t.Fatalf("Migrate: %v", err)
@@ -344,70 +316,5 @@ func TestMigrateLostLeaseRace(t *testing.T) {
 	}
 	if err := resMock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("res must be untouched: %v", err)
-	}
-}
-
-// TestMigrateCrashWindowDupField simulates the crash window in the package
-// doc: 0024's ALTER auto-committed, then the process died before the
-// version row was recorded. The re-applied ALTER fails with
-// ER_DUP_FIELDNAME; the runner must record the version and boot.
-func TestMigrateCrashWindowDupField(t *testing.T) {
-	resDB, resMock, err := sqlmock.New()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resDB.Close()
-	opsDB, opsMock, err := sqlmock.New()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer opsDB.Close()
-
-	// ops: lease table, free-lease acquire, bookkeeping DDL.
-	opsMock.ExpectExec(`(?i)` + regexp.QuoteMeta(leaseTableSQL)).
-		WillReturnResult(sqlmock.NewResult(0, 0))
-	opsMock.ExpectExec(regexp.QuoteMeta(insertLeaseSQL)).
-		WillReturnResult(sqlmock.NewResult(0, 1))
-	opsMock.ExpectExec(`(?i)CREATE TABLE IF NOT EXISTS schema_migrations`).
-		WillReturnResult(sqlmock.NewResult(0, 0))
-	// 0001-0005 are already recorded; only 0024 is missing.
-	opsMock.ExpectQuery(regexp.QuoteMeta(appliedSQL)).
-		WillReturnRows(sqlmock.NewRows([]string{"version"}).
-			AddRow("0001").AddRow("0002").AddRow("0003").AddRow("0004").AddRow("0005").AddRow("0025").AddRow("0026").AddRow("0027"))
-	// 0024 re-applies and hits the duplicate-column error.
-	opsMock.ExpectBegin()
-	opsMock.ExpectExec(`(?i)ALTER TABLE idempotency_keys`).
-		WillReturnError(&mysql.MySQLError{Number: mysqlErrDupField, Message: "Duplicate column name"})
-	opsMock.ExpectExec(regexp.QuoteMeta(recordSQL)).
-		WillReturnResult(sqlmock.NewResult(5, 1))
-	opsMock.ExpectCommit()
-	// 0028 is also unrecorded: it applies cleanly.
-	opsMock.ExpectBegin()
-	opsMock.ExpectExec(`(?i)ALTER TABLE idempotency_keys`).
-		WillReturnResult(sqlmock.NewResult(0, 0))
-	opsMock.ExpectExec(regexp.QuoteMeta(recordSQL)).
-		WillReturnResult(sqlmock.NewResult(1, 1))
-	opsMock.ExpectCommit()
-	// 0029 is unrecorded too: the generic module outbox table.
-	opsMock.ExpectBegin()
-	opsMock.ExpectExec(`(?i)CREATE TABLE IF NOT EXISTS module_outbox`).
-		WillReturnResult(sqlmock.NewResult(0, 0))
-	opsMock.ExpectExec(regexp.QuoteMeta(recordSQL)).
-		WillReturnResult(sqlmock.NewResult(1, 1))
-	opsMock.ExpectCommit()
-	opsMock.ExpectExec(regexp.QuoteMeta(releaseLeaseSQL)).
-		WillReturnResult(sqlmock.NewResult(0, 1))
-
-	// res: untouched, applies its single frozen file.
-	freshNamespace(resMock, "workers")
-
-	if err := newTestRunner(resDB, opsDB).Migrate(context.Background()); err != nil {
-		t.Fatalf("Migrate: %v", err)
-	}
-	if err := resMock.ExpectationsWereMet(); err != nil {
-		t.Errorf("res expectations: %v", err)
-	}
-	if err := opsMock.ExpectationsWereMet(); err != nil {
-		t.Errorf("ops expectations: %v", err)
 	}
 }
