@@ -91,6 +91,7 @@ func run(args []string) int {
 	handler := &resources.Handler{
 		Store:          store,
 		Teams:          store,
+		Memberships:    store,
 		Idem:           idemStore,
 		Log:            lg.With("component", "resources"),
 		DefaultRuntime: cfg.DefaultWorkerRuntime,
