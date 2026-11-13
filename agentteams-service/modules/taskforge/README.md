@@ -46,3 +46,11 @@ AGENTTEAMS_TEST_RES_DSN='root:...@tcp(127.0.0.1:13306)/res?parseTime=true' \
 The test asserts 15 tables (14 + ledger), the generated
 `projects.owner_team_key` column, idempotent re-apply, and checksum drift
 rejection on both engines.
+
+## Outbox dispatcher
+
+`cmd/taskforge-dispatcher -work-dsn ... -endpoint https://bridge/events`
+polls `work.outbox` with SKIP LOCKED and POSTs each event as JSON; 2xx marks
+published, errors retry with exponential backoff and become dead after
+MaxAttempts. The dispatcher is transport-agnostic (Publisher interface); the
+HTTP publisher is the first adapter.
