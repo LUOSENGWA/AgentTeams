@@ -68,6 +68,7 @@ make test            # unit
 make race            # -race
 make test-integration   # needs AGENTTEAMS_TEST_{RES,OPS}_DSN
 make test-e2e           # same DSNs; runs the binary against a fake controller
+make image IMAGE=agentteams-service:dev   # multi-stage, non-root, static binary
 ```
 
 Integration tests run against MySQL 8 **and** standalone seekdb
