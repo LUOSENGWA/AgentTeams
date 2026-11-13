@@ -125,8 +125,29 @@ func TestLoopHTTP(t *testing.T) {
 	if code != http.StatusCreated || occ["status"] != "pending" {
 		t.Fatalf("trigger = %d %v", code, occ)
 	}
+	occID, _ := occ["id"].(string)
 	code, list = do(http.MethodGet, "/api/v1/loops/"+id+"/occurrences", "")
 	if code != http.StatusOK || list["total"] != float64(1) {
 		t.Fatalf("occurrences = %d %v", code, list)
+	}
+	code, claimed := do(http.MethodPost, "/api/v1/loops/"+id+"/occurrences/"+occID+":claim",
+		`{"holder_type":"worker","holder_id":"w1","lease_ttl_seconds":60}`)
+	if code != http.StatusOK || claimed["status"] != "claimed" {
+		t.Fatalf("claim = %d %v", code, claimed)
+	}
+	code, iteration := do(http.MethodPost, "/api/v1/loops/"+id+"/iterations",
+		`{"occurrence_id":"`+occID+`","executor_type":"worker","executor_id":"w1","critic_type":"leader","critic_id":"l1"}`)
+	if code != http.StatusCreated || iteration["n"] != float64(1) {
+		t.Fatalf("iteration = %d %v", code, iteration)
+	}
+	iterID, _ := iteration["id"].(string)
+	code, list = do(http.MethodGet, "/api/v1/loops/"+id+"/iterations", "")
+	if code != http.StatusOK || list["total"] != float64(1) {
+		t.Fatalf("iterations = %d %v", code, list)
+	}
+	code, finished := do(http.MethodPost, "/api/v1/loops/"+id+"/iterations/"+iterID+":finish",
+		`{"review_verdict":"achieved","next_action":"end","summary":"done"}`)
+	if code != http.StatusOK || finished["status"] != "completed" {
+		t.Fatalf("finish = %d %v", code, finished)
 	}
 }
