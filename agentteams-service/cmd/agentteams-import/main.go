@@ -1,9 +1,11 @@
-// Command agentteams-import imports controller Team CR JSON into the service
-// res schema (teams + team_projections). It is the offline arm of R2-4: the
-// service DB is the authority (D39), the controller annotation is optional.
+// Command agentteams-import imports controller CR JSON into the service res
+// schema. It is the offline arm of R2-4: the service DB is the authority
+// (D39) and the controller annotations are optional projections.
 //
-// Input: a kubectl List ("items": [...]), an array of Team objects, or one
-// Team object. Output: one summary line plus per-item errors on stderr.
+// Inputs: -workers and/or -teams, each a kubectl List ("items": [...]), an
+// array, or one object. Workers are imported first so Team memberships can
+// refer to rows that already exist. Output: one summary line per kind plus
+// per-item errors on stderr.
 package main
 
 import (
@@ -21,20 +23,37 @@ import (
 )
 
 func main() {
-	file := flag.String("file", "", "Team JSON file (List, array or single object)")
+	legacyFile := flag.String("file", "", "legacy alias for -teams")
+	teamsFile := flag.String("teams", "", "Team JSON file (List, array or single object)")
+	workersFile := flag.String("workers", "", "Worker JSON file (List, array or single object)")
+	forceWorkers := flag.Bool("force-workers", false, "update existing worker rows (default: skip them)")
 	resDSN := flag.String("res-dsn", os.Getenv("AGENTTEAMS_SERVICE_RES_DSN"), "res schema DSN (default env AGENTTEAMS_SERVICE_RES_DSN)")
 	opsDSN := flag.String("ops-dsn", os.Getenv("AGENTTEAMS_SERVICE_OPS_DSN"), "ops schema DSN; when set the importer runs migrations first")
 	dryRun := flag.Bool("dry-run", false, "parse and count only; no database writes")
 	flag.Parse()
-	if *file == "" {
-		log.Fatal("agentteams-import: -file is required")
+
+	teamsPath := *teamsFile
+	if teamsPath == "" {
+		teamsPath = *legacyFile
 	}
-	items, err := loadTeams(*file)
-	if err != nil {
-		log.Fatalf("agentteams-import: %v", err)
+	if teamsPath == "" && *workersFile == "" {
+		log.Fatal("agentteams-import: at least one of -workers / -teams is required")
+	}
+
+	var workerItems, teamItems []json.RawMessage
+	var err error
+	if *workersFile != "" {
+		if workerItems, err = loadItems(*workersFile); err != nil {
+			log.Fatalf("agentteams-import: workers: %v", err)
+		}
+	}
+	if teamsPath != "" {
+		if teamItems, err = loadItems(teamsPath); err != nil {
+			log.Fatalf("agentteams-import: teams: %v", err)
+		}
 	}
 	if *dryRun {
-		fmt.Printf("parsed teams: %d (dry-run)\n", len(items))
+		fmt.Printf("parsed workers=%d teams=%d (dry-run)\n", len(workerItems), len(teamItems))
 		return
 	}
 	if *resDSN == "" {
@@ -52,24 +71,42 @@ func main() {
 		log.Fatalf("agentteams-import: open res: %v", err)
 	}
 	defer pool.Close()
+	store := resources.NewSQLStore(pool)
+	failed := false
 
-	result, err := resources.NewSQLStore(pool).ImportTeams(ctx, items)
-	if err != nil {
-		log.Fatalf("agentteams-import: %v", err)
+	if len(workerItems) > 0 {
+		result, err := store.ImportWorkers(ctx, workerItems, *forceWorkers)
+		if err != nil {
+			log.Fatalf("agentteams-import: workers: %v", err)
+		}
+		fmt.Printf("imported workers: created=%d updated=%d skipped=%d errors=%d\n",
+			result.Created, result.Updated, result.Skipped, len(result.Errors))
+		for _, e := range result.Errors {
+			fmt.Fprintln(os.Stderr, "worker error:", e)
+		}
+		failed = failed || len(result.Errors) > 0
 	}
-	fmt.Printf("imported teams: created=%d updated=%d unchanged=%d errors=%d\n",
-		result.Created, result.Updated, result.Unchanged, len(result.Errors))
-	for _, e := range result.Errors {
-		fmt.Fprintln(os.Stderr, "error:", e)
+
+	if len(teamItems) > 0 {
+		result, err := store.ImportTeams(ctx, teamItems)
+		if err != nil {
+			log.Fatalf("agentteams-import: teams: %v", err)
+		}
+		fmt.Printf("imported teams: created=%d updated=%d unchanged=%d errors=%d\n",
+			result.Created, result.Updated, result.Unchanged, len(result.Errors))
+		for _, e := range result.Errors {
+			fmt.Fprintln(os.Stderr, "team error:", e)
+		}
+		failed = failed || len(result.Errors) > 0
 	}
-	if len(result.Errors) > 0 {
+	if failed {
 		os.Exit(1)
 	}
 }
 
-// loadTeams accepts the three shapes kubectl users produce: a List object, a
+// loadItems accepts the three shapes kubectl users produce: a List object, a
 // bare array, or one object.
-func loadTeams(path string) ([]json.RawMessage, error) {
+func loadItems(path string) ([]json.RawMessage, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", path, err)
