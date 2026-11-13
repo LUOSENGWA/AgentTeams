@@ -6,11 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
-	"strings"
-	"time"
 
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/httputil"
 )
@@ -81,53 +78,7 @@ func (p *TeamProxy) handleDelete(w http.ResponseWriter, r *http.Request) {
 // forward streams the inbound request to the controller and buffers the
 // bounded response. On transport failure it writes the frozen 502 envelope.
 func (p *TeamProxy) forward(w http.ResponseWriter, r *http.Request) (*upstreamResponse, bool) {
-	if p.ControllerURL == "" {
-		writeUpstreamUnavailable(w, "controller unavailable")
-		return nil, false
-	}
-	if r.Body != nil {
-		r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
-	}
-	target := strings.TrimRight(p.ControllerURL, "/") + r.URL.RequestURI()
-	req, err := http.NewRequestWithContext(r.Context(), r.Method, target, r.Body)
-	if err != nil {
-		p.logger().Error("team proxy: build controller request", "err", err, "request_id", requestID(r))
-		writeUpstreamUnavailable(w, "controller unavailable")
-		return nil, false
-	}
-	if r.ContentLength >= 0 {
-		req.ContentLength = r.ContentLength
-	}
-	for _, h := range proxyRequestHeaders {
-		if v := r.Header.Get(h); v != "" {
-			req.Header.Set(h, v)
-		}
-	}
-	if id := requestID(r); id != "" {
-		req.Header.Set(proxyRequestIDHeader, id)
-	}
-	client := p.Client
-	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		p.logger().Warn("team proxy: controller request failed", "err", err, "request_id", requestID(r))
-		writeUpstreamUnavailable(w, "controller unavailable")
-		return nil, false
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, proxyMaxResponseBytes+1))
-	if err != nil {
-		p.logger().Warn("team proxy: read controller response", "err", err, "request_id", requestID(r))
-		writeUpstreamUnavailable(w, "controller unavailable")
-		return nil, false
-	}
-	if len(body) > proxyMaxResponseBytes {
-		writeUpstreamUnavailable(w, "controller response too large")
-		return nil, false
-	}
-	return &upstreamResponse{status: resp.StatusCode, header: resp.Header.Clone(), body: body}, true
+	return forwardProxy(w, r, p.ControllerURL, p.Client, p.logger())
 }
 
 func (p *TeamProxy) logger() *slog.Logger {

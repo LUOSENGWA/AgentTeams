@@ -173,6 +173,14 @@ func run(args []string) int {
 	api.Mount("GET /api/v1/teams/{name}", authed(handler.GetTeamHTTP()))
 	api.Mount("GET /api/v1/humans", authed(handler.ListHumansHTTP()))
 	api.Mount("GET /api/v1/humans/{name}", authed(handler.GetHumanHTTP()))
+	humanProxy := &resources.HumanProxy{
+		Store:         store,
+		ControllerURL: cfg.ControllerURL,
+		Log:           lg.With("component", "human-proxy"),
+	}
+	api.Mount("POST /api/v1/humans", authed(humanProxy.CreateHTTP()))
+	api.Mount("PUT /api/v1/humans/{name}", authed(humanProxy.UpdateHTTP()))
+	api.Mount("DELETE /api/v1/humans/{name}", authed(humanProxy.DeleteHTTP()))
 	// R2-5a: writes stay on the controller (D110 A1); the service mirrors the
 	// controller response into res.teams/projection and records deletes.
 	teamProxy := &resources.TeamProxy{

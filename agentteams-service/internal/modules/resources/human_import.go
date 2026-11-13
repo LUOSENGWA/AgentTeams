@@ -96,6 +96,9 @@ func (s *SQLStore) importHuman(ctx context.Context, raw json.RawMessage, now tim
 			if annotated != "" && annotated != uid {
 				return fmt.Errorf("annotation %s=%q conflicts with stored human_uid %q", HumanIDAnnotation, annotated, uid)
 			}
+			if _, err := tx.ExecContext(ctx, "DELETE FROM human_deletions WHERE human_uid = ?", uid); err != nil {
+				return fmt.Errorf("clear human tombstone %q: %w", username, err)
+			}
 			if jsonEqual(existing, raw) {
 				outcome = humanUnchanged
 				return nil
@@ -121,6 +124,9 @@ func (s *SQLStore) importHuman(ctx context.Context, raw json.RawMessage, now tim
 				uid, username, raw, now); err != nil {
 				return fmt.Errorf("insert human %q: %w", username, err)
 			}
+			if _, err := tx.ExecContext(ctx, "DELETE FROM human_deletions WHERE human_uid = ?", uid); err != nil {
+				return fmt.Errorf("clear human tombstone %q: %w", username, err)
+			}
 			outcome = humanCreated
 			return nil
 		default:
@@ -137,7 +143,7 @@ func (s *SQLStore) importHuman(ctx context.Context, raw json.RawMessage, now tim
 func (s *SQLStore) GetHumanByUsername(ctx context.Context, username string) (*HumanRecord, error) {
 	rec := &HumanRecord{}
 	err := s.DB.QueryRowContext(ctx,
-		"SELECT human_uid, username, human_json FROM humans WHERE username = ?", username).
+		"SELECT h.human_uid, h.username, h.human_json"+humanSelectFrom+" AND h.username = ?", username).
 		Scan(&rec.HumanUID, &rec.Username, &rec.Document)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("resources: human %q: %w", username, ErrNotFound)

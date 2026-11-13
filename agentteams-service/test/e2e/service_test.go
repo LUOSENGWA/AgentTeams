@@ -94,6 +94,34 @@ func TestServiceBinaryEndToEnd(t *testing.T) {
 			_, _ = w.Write([]byte("{}"))
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/execution"):
 			_ = json.NewEncoder(w).Encode(map[string]any{"name": "e2e-w1", "generation": 1, "phase": "Running"})
+		case strings.HasPrefix(r.URL.Path, "/api/v1/humans"):
+			name := "e2e-human"
+			if r.Method == http.MethodPost {
+				var req struct {
+					Name string `json:"name"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				if req.Name != "" {
+					name = req.Name
+				}
+			} else if r.Method == http.MethodPut {
+				name = strings.TrimPrefix(r.URL.Path, "/api/v1/humans/")
+			}
+			switch r.Method {
+			case http.MethodPost, http.MethodPut:
+				w.Header().Set("Content-Type", "application/json")
+				if r.Method == http.MethodPost {
+					w.WriteHeader(http.StatusCreated)
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"name": name, "displayName": "E2E Human", "phase": "Active",
+					"permissionLevel": 2, "initialPassword": "one-shot",
+				})
+			case http.MethodDelete:
+				w.WriteHeader(http.StatusNoContent)
+			default:
+				http.NotFound(w, r)
+			}
 		case strings.HasPrefix(r.URL.Path, "/api/v1/teams"):
 			// R2-5a: the service proxies team writes and mirrors the
 			// controller response into res.teams.
@@ -142,7 +170,7 @@ func TestServiceBinaryEndToEnd(t *testing.T) {
 		t.Fatalf("open res: %v", err)
 	}
 	defer db.Close()
-	for _, stmt := range []string{"DELETE FROM humans", "DELETE FROM worker_memberships", "DELETE FROM team_deletions", "DELETE FROM team_projections", "DELETE FROM teams", "DELETE FROM workers", "DELETE FROM ops.outbox", "DELETE FROM ops.audit_events", "DELETE FROM ops.idempotency_keys"} {
+	for _, stmt := range []string{"DELETE FROM human_deletions", "DELETE FROM humans", "DELETE FROM worker_memberships", "DELETE FROM team_deletions", "DELETE FROM team_projections", "DELETE FROM teams", "DELETE FROM workers", "DELETE FROM ops.outbox", "DELETE FROM ops.audit_events", "DELETE FROM ops.idempotency_keys"} {
 		if _, err := db.Exec(stmt); err != nil {
 			t.Fatalf("clean %q: %v", stmt, err)
 		}
@@ -267,6 +295,36 @@ func TestServiceBinaryEndToEnd(t *testing.T) {
 	code, body = get(t, base+"/api/v1/humans/missing", "public-token")
 	if code != http.StatusNotFound || !strings.Contains(body, "not_found") {
 		t.Fatalf("humans get missing = %d %s", code, body)
+	}
+
+	// R2-5a humans write-through: create, detail keeps initialPassword, list
+	// omits it, delete hides the row.
+	req, _ = http.NewRequest(http.MethodPost, base+"/api/v1/humans", strings.NewReader(`{"name":"e2e-human","displayName":"E2E Human","permissionLevel":2}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer public-token")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("human create = %v %v", resp, err)
+	}
+	resp.Body.Close()
+	code, body = get(t, base+"/api/v1/humans/e2e-human", "public-token")
+	if code != http.StatusOK || !strings.Contains(body, `"initialPassword":"one-shot"`) {
+		t.Fatalf("human get after create = %d %s", code, body)
+	}
+	code, body = get(t, base+"/api/v1/humans", "public-token")
+	if code != http.StatusOK || !strings.Contains(body, "e2e-human") || strings.Contains(body, "initialPassword") {
+		t.Fatalf("human list after create = %d %s", code, body)
+	}
+	req, _ = http.NewRequest(http.MethodDelete, base+"/api/v1/humans/e2e-human", nil)
+	req.Header.Set("Authorization", "Bearer public-token")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("human delete = %v %v", resp, err)
+	}
+	resp.Body.Close()
+	code, _ = get(t, base+"/api/v1/humans/e2e-human", "public-token")
+	if code != http.StatusNotFound {
+		t.Fatalf("human get after delete = %d, want 404", code)
 	}
 
 	// --- outbox dispatcher delivered provision -----------------------
