@@ -82,8 +82,15 @@ tests skip, so `go test ./...` stays green on a bare machine.
   response (write-through) and soft-deletes on 204/404.
 - Status writeback: `POST /internal/v1/workers/status`
   (shared bearer + `X-AT-Timestamp` ±5 min + `X-AT-Request-Id`).
-- `team`/`role`: R1 returns `team=team_slug` (no writer yet) and
-  `role=""` — the DB has no role column (58 §11 I7).
+- `team`/`role`/`exposedPorts`: R1 returns `team=team_slug` (no writer yet),
+  `role=""` and omits `exposedPorts` — the DB has no role or observed-port
+  column (58 §11 I7/I14).
+- get-by-name refreshes observed state and soft-deletes on controller 404
+  (58 §1.3); spec freshness beyond that still depends on the controller
+  writeback because the two spec-hash algorithms differ.
+- The transparent PUT write-through emits a generation-only sync event, not
+  a full-spec update, so fields the service cannot read back are never
+  reverted (58 §11 I16).
 - R1-2e adds the controller `/internal/v1` receiver + status pusher (a
   separate PR, branch `feat/agentteams-controller-internal-r1`). With both
   branches the cross-process e2e (controller test tag `service_e2e`) and
