@@ -22,3 +22,9 @@ the controller server so the gateway can stay feature-flagged.
 The configuration switch is described in the controller Config:
 AGENTTEAMS_TASKFORGE_URL, AGENTTEAMS_TASKFORGE_CLAIMS_SECRET,
 AGENTTEAMS_TASKFORGE_TIMEOUT.
+
+The controller registers the gateway only when both the URL and the claims
+secret are set. Routes are gated by the controller role matrix
+(task/checkpoint/loop/runner-module); the TaskForge service remains the
+authority for task-level self boundaries. With the URL unset every T4 path is
+404.
