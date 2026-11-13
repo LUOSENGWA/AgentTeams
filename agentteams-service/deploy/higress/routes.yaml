@@ -28,15 +28,15 @@ spec:
       match: { method: GET, path: /api/v1/workers }
       backend: { kind: service }
     - name: workers-get
-      match: { method: GET, path: /api/v1/workers/{name} }
+      match: { method: GET, path: "/api/v1/workers/{name}" }
       backend: { kind: service }
     # D110 = A1: the service forwards to the controller unchanged, so the
     # write authority stays in the CR during R1. R2 turns these native.
     - name: workers-update
-      match: { method: PUT, path: /api/v1/workers/{name} }
+      match: { method: PUT, path: "/api/v1/workers/{name}" }
       backend: { kind: service, mode: transparent-proxy, target: agentteams-controller }
     - name: workers-delete
-      match: { method: DELETE, path: /api/v1/workers/{name} }
+      match: { method: DELETE, path: "/api/v1/workers/{name}" }
       backend: { kind: service, mode: transparent-proxy, target: agentteams-controller }
   neverPublic:
     - prefix: /internal/v1/
