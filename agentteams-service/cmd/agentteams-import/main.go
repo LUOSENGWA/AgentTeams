@@ -26,6 +26,7 @@ func main() {
 	legacyFile := flag.String("file", "", "legacy alias for -teams")
 	teamsFile := flag.String("teams", "", "Team JSON file (List, array or single object)")
 	workersFile := flag.String("workers", "", "Worker JSON file (List, array or single object)")
+	humansFile := flag.String("humans", "", "Human JSON file (List, array or single object)")
 	forceWorkers := flag.Bool("force-workers", false, "update existing worker rows (default: skip them)")
 	resDSN := flag.String("res-dsn", os.Getenv("AGENTTEAMS_SERVICE_RES_DSN"), "res schema DSN (default env AGENTTEAMS_SERVICE_RES_DSN)")
 	opsDSN := flag.String("ops-dsn", os.Getenv("AGENTTEAMS_SERVICE_OPS_DSN"), "ops schema DSN; when set the importer runs migrations first")
@@ -36,12 +37,17 @@ func main() {
 	if teamsPath == "" {
 		teamsPath = *legacyFile
 	}
-	if teamsPath == "" && *workersFile == "" {
-		log.Fatal("agentteams-import: at least one of -workers / -teams is required")
+	if teamsPath == "" && *workersFile == "" && *humansFile == "" {
+		log.Fatal("agentteams-import: at least one of -humans / -workers / -teams is required")
 	}
 
-	var workerItems, teamItems []json.RawMessage
+	var humanItems, workerItems, teamItems []json.RawMessage
 	var err error
+	if *humansFile != "" {
+		if humanItems, err = loadItems(*humansFile); err != nil {
+			log.Fatalf("agentteams-import: humans: %v", err)
+		}
+	}
 	if *workersFile != "" {
 		if workerItems, err = loadItems(*workersFile); err != nil {
 			log.Fatalf("agentteams-import: workers: %v", err)
@@ -53,7 +59,7 @@ func main() {
 		}
 	}
 	if *dryRun {
-		fmt.Printf("parsed workers=%d teams=%d (dry-run)\n", len(workerItems), len(teamItems))
+		fmt.Printf("parsed humans=%d workers=%d teams=%d (dry-run)\n", len(humanItems), len(workerItems), len(teamItems))
 		return
 	}
 	if *resDSN == "" {
@@ -73,6 +79,19 @@ func main() {
 	defer pool.Close()
 	store := resources.NewSQLStore(pool)
 	failed := false
+
+	if len(humanItems) > 0 {
+		result, err := store.ImportHumans(ctx, humanItems)
+		if err != nil {
+			log.Fatalf("agentteams-import: humans: %v", err)
+		}
+		fmt.Printf("imported humans: created=%d updated=%d unchanged=%d errors=%d\n",
+			result.Created, result.Updated, result.Unchanged, len(result.Errors))
+		for _, e := range result.Errors {
+			fmt.Fprintln(os.Stderr, "human error:", e)
+		}
+		failed = failed || len(result.Errors) > 0
+	}
 
 	if len(workerItems) > 0 {
 		result, err := store.ImportWorkers(ctx, workerItems, *forceWorkers)
