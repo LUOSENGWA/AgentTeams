@@ -63,6 +63,46 @@ global event feed later, the frontend should consume cursor pagination
 (after/before + limit), deduplicate by event id, and keep the last known cursor
 in memory rather than localStorage.
 
+## Screen map
+
+| Route | Data | Primary actions |
+|---|---|---|
+| /tasks | task list, project/team filters | open, filter, refresh |
+| /tasks/:id | task, timeline, checkpoints, artifacts, approvals | claim/submit/accept/reject/cancel/restore |
+| /approvals | pending approvals for one subject or assignee | approve/reject |
+| /approvals/:id | approval detail + audit history | decide with comment |
+| /loops | loop list | open |
+| /loops/:id | loop detail, occurrences, iterations | read-only first |
+| /settings/runner | runner-module/taskforge/status | refresh |
+
+## Data flow
+
+- One page owns one primary query plus its dependent queries.
+- Refetch the detail after every successful mutation; do not patch local
+  state from a request body alone.
+- Task timeline and audit events are append-only: keep the last id and use
+  after=<id> on refresh, deduplicate by id.
+- Approval decisions invalidate both the approval list and the task detail.
+- A 409 means the local version is stale: keep the user's draft, refetch, and
+  ask them to reapply rather than silently overwriting.
+
+## Permission UX
+
+- The server is the authority; the client only hides actions it knows are
+  impossible from the returned role/status.
+- Unknown role/action pairs default to visible-but-disabled with a tooltip,
+  then let the 403 explain.
+- Never render a success state after 502/503; keep the draft and offer retry.
+
+## Failure and empty states
+
+- 401: redirect to login, preserve the current route.
+- 403: inline forbidden panel with the attempted action.
+- 404: resource removed; offer back to list.
+- 409: stale version/idempotency conflict; explain and refetch.
+- 503: service unavailable with Retry-After seconds; writes disabled.
+- Empty list: distinguish "no data" from "filtered to zero".
+
 ## Security boundaries
 
 - Do not call /internal/v1 from the browser.
