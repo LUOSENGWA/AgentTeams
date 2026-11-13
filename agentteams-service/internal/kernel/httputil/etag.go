@@ -28,10 +28,7 @@ func StrongETag(body []byte) string {
 // BareETag normalizes one entity-tag to its bare opaque form (strip W/
 // and quotes), mirroring the controller.
 func BareETag(raw string) string {
-	tag := strings.TrimSpace(raw)
-	if strings.HasPrefix(tag, "W/") {
-		tag = strings.TrimPrefix(tag, "W/")
-	}
+	tag := strings.TrimPrefix(strings.TrimSpace(raw), "W/")
 	return strings.Trim(tag, `"`)
 }
 
