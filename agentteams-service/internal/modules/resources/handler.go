@@ -60,6 +60,9 @@ type Handler struct {
 	// Memberships enriches WorkerResponse team/role from imported Team
 	// membership (R2-4b); nil keeps the R1 empty-role behavior.
 	Memberships WorkerMembershipStore
+	// Humans enables the R2-4d read-only human routes; nil keeps the R1
+	// route surface.
+	Humans HumanStore
 }
 
 // Register mounts the three native routes on mux using Go 1.22
@@ -71,6 +74,10 @@ func (h *Handler) Register(m *http.ServeMux) {
 	if h.Teams != nil {
 		m.HandleFunc("GET /api/v1/teams", h.listTeams)
 		m.HandleFunc("GET /api/v1/teams/{name}", h.getTeam)
+	}
+	if h.Humans != nil {
+		m.HandleFunc("GET /api/v1/humans", h.listHumans)
+		m.HandleFunc("GET /api/v1/humans/{name}", h.getHuman)
 	}
 }
 
