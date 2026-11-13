@@ -63,6 +63,12 @@ func (c *Client) DoWithHeaders(ctx context.Context, cl Claims, method, path stri
 	req.Header.Set("X-Trace-Id", cl.TraceID)
 	req.Header.Set("X-Atf-Token-Jti", cl.TokenJTI)
 	req.Header.Set("X-Atf-Issued-At", strconv.FormatInt(cl.IssuedAt, 10))
+	principalKind := "agent"
+	if cl.ActorType == ActorHuman {
+		principalKind = "human"
+	}
+	req.Header.Set("X-AT-Actor-Type", principalKind)
+	req.Header.Set("X-AT-Actor-UID", cl.ActorID)
 	req.Header.Set("X-Atf-Signature", Sign(c.Secret, cl))
 	if headers != nil {
 		if v := headers.Get("Idempotency-Key"); v != "" {

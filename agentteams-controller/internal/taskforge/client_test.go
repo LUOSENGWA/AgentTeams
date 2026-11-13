@@ -45,6 +45,9 @@ func TestClientHealthSignsHeaders(t *testing.T) {
 			TokenJTI: r.Header.Get("X-Atf-Token-Jti"),
 		}
 		c.IssuedAt, _ = strconv.ParseInt(r.Header.Get("X-Atf-Issued-At"), 10, 64)
+		if r.Header.Get("X-AT-Actor-Type") != "human" || r.Header.Get("X-AT-Actor-UID") != "h-1" {
+			t.Errorf("actor headers = %q/%q", r.Header.Get("X-AT-Actor-Type"), r.Header.Get("X-AT-Actor-UID"))
+		}
 		if err := Verify(secret, c, r.Header.Get("X-Atf-Signature"), time.Now()); err != nil {
 			t.Errorf("verify: %v", err)
 			http.Error(w, "bad signature", http.StatusUnauthorized)
