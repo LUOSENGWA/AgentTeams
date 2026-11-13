@@ -31,6 +31,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/identity"
 	klog "github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/log"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/module"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/outbox"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/uds"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/resources"
 )
@@ -95,6 +96,19 @@ func run(args []string) int {
 		Auditor:        &denyAuditor{db: pools.Res, log: lg.With("component", "audit")},
 	}
 
+	proxy := &resources.Proxy{
+		Store:         store,
+		ControllerURL: cfg.ControllerURL,
+		Log:           lg.With("component", "proxy"),
+	}
+	status := &resources.StatusHandler{Store: store, Log: lg.With("component", "status")}
+	dispatcher := &outbox.Dispatcher{
+		DB:       pools.Ops,
+		Client:   reviewClient,
+		Interval: cfg.OutboxInterval,
+		Log:      lg.With("component", "outbox"),
+	}
+
 	reg := module.NewRegistry()
 	if err := reg.Register(&noopModule{id: "kernel-noop"}); err != nil {
 		lg.Error("register noop module", "err", err)
@@ -125,6 +139,15 @@ func run(args []string) int {
 	api.Mount("POST /api/v1/workers", authed(handler.CreateHTTP()))
 	api.Mount("GET /api/v1/workers", authed(handler.ListHTTP()))
 	api.Mount("GET /api/v1/workers/{name}", authed(handler.GetHTTP()))
+	// D110 = A1: PUT/DELETE keep the controller as write authority and are
+	// forwarded byte-for-byte; the service mirrors the outcome into
+	// res.workers (write-through / status-code rule).
+	api.Mount("PUT /api/v1/workers/{name}", authed(proxy.UpdateHTTP()))
+	api.Mount("DELETE /api/v1/workers/{name}", authed(proxy.DeleteHTTP()))
+	// Controller → service observation writeback (58 §5): shared bearer +
+	// RFC3339 timestamp inside the ±5min replay window + request id.
+	api.Mount("POST /internal/v1/workers/status",
+		httpapi.InternalAuth(cfg.InternalToken, config.ReplayWindow, nil, status.ReceiveHTTP()))
 
 	tcpSrv := &http.Server{
 		Addr:              cfg.ListenAddr,
@@ -140,6 +163,17 @@ func run(args []string) int {
 		}
 		go udsSrv.Serve()
 	}
+
+	// The outbox dispatcher is the only writer of provision/deprovision
+	// deliveries. Run it on a child context so shutdown can stop it even on
+	// the listen-error path.
+	dispCtx, cancelDispatcher := context.WithCancel(ctx)
+	defer cancelDispatcher()
+	dispDone := make(chan struct{})
+	go func() {
+		defer close(dispDone)
+		dispatcher.Run(dispCtx)
+	}()
 
 	listenErr := make(chan error, 1)
 	go func() {
@@ -169,6 +203,12 @@ func run(args []string) int {
 		}
 		if err := reg.StopAll(sctx); err != nil {
 			lg.Warn("module stop", "err", err)
+		}
+		cancelDispatcher()
+		select {
+		case <-dispDone:
+		case <-time.After(2 * time.Second):
+			lg.Warn("outbox dispatcher did not stop in time")
 		}
 	}
 

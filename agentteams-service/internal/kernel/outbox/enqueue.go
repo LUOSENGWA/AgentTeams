@@ -1,6 +1,6 @@
 // Package outbox writes ops.outbox rows inside the caller's business
-// transaction (58 §4.2; 54 §4.4). Only enqueue lives here: delivery,
-// backoff and dead-lettering belong to the R1-2c dispatcher.
+// transaction (58 §4.2; 54 §4.4) and, in dispatcher.go, delivers them to the
+// controller with retry/backoff/dead-lettering (R1-2c).
 package outbox
 
 import (
@@ -23,10 +23,16 @@ type Event struct {
 	EventType   string // provision | update | deprovision
 	Payload     any
 	Destination string // empty → "controller"
+	// Incarnation distinguishes two lives of the same worker name. A
+	// soft-deleted row frees its name, so delete→create legitimately
+	// re-emits (name, 1, provision); without this component the unique
+	// idem_key would reject the second life. Callers pass the row's
+	// created_at; empty keeps the pre-incarnation key shape.
+	Incarnation string
 }
 
 // IdemKey returns the ops.outbox.idem_key for (worker, generation, event
-// type).
+// type) plus the worker incarnation (58 §4.2 amended 2026-11-13).
 //
 // Deviation from 58 §4.2: the contract describes the key as
 // name+generation+event_type. A 253-character worker name plus generation
@@ -34,13 +40,20 @@ type Event struct {
 // idem_key VARCHAR(191). We therefore hash the name to 32 hex characters:
 //
 //	"w:" + sha256hex(name)[:32] + ":" + generation + ":" + event_type
+//	    (+ ":" + sha256hex(incarnation)[:16] when incarnation != "")
 //
-// which is at most 2+32+1+20+1+32 = 88 characters. The tuple keeps the
-// (name, generation, event type) idempotency semantics; 128 bits of name
-// digest make a collision practically impossible.
-func IdemKey(workerName string, generation int64, eventType string) string {
+// which is at most 2+32+1+20+1+32+1+16 = 105 characters. The tuple keeps
+// the (name, generation, event type) idempotency semantics for one
+// incarnation; the incarnation component is what lets delete→create emit a
+// fresh (name, 1, provision) without colliding with the deleted life.
+func IdemKey(workerName string, generation int64, eventType, incarnation string) string {
 	sum := sha256.Sum256([]byte(workerName))
-	return "w:" + hex.EncodeToString(sum[:])[:32] + ":" + strconv.FormatInt(generation, 10) + ":" + eventType
+	key := "w:" + hex.EncodeToString(sum[:])[:32] + ":" + strconv.FormatInt(generation, 10) + ":" + eventType
+	if incarnation != "" {
+		inc := sha256.Sum256([]byte(incarnation))
+		key += ":" + hex.EncodeToString(inc[:])[:16]
+	}
+	return key
 }
 
 // insertSQL inserts the outbox row with the column set the dispatcher
@@ -70,7 +83,7 @@ func Enqueue(ctx context.Context, tx *sql.Tx, ev Event, now time.Time) error {
 	ts := now.UTC()
 	if _, err := tx.ExecContext(ctx, insertSQL,
 		eventID,
-		IdemKey(ev.WorkerName, ev.Generation, ev.EventType),
+		IdemKey(ev.WorkerName, ev.Generation, ev.EventType, ev.Incarnation),
 		ev.WorkerName,
 		ev.Generation,
 		ev.EventType,

@@ -23,16 +23,14 @@ import (
 var dispatcherNow = time.Date(2026, 11, 13, 10, 30, 0, 0, time.UTC)
 
 type provisionCall struct {
-	name        string
-	generation  int64
-	spec        json.RawMessage
-	incarnation string
+	name       string
+	generation int64
+	spec       json.RawMessage
 }
 
 type deprovisionCall struct {
-	name        string
-	generation  int64
-	incarnation string
+	name       string
+	generation int64
 }
 
 // fakeEventClient records deliveries and returns the configured errors.
@@ -43,8 +41,8 @@ type fakeEventClient struct {
 	deprovisions   []deprovisionCall
 }
 
-func (f *fakeEventClient) Provision(_ context.Context, name string, generation int64, spec json.RawMessage, incarnation string) error {
-	f.provisions = append(f.provisions, provisionCall{name: name, generation: generation, spec: spec, incarnation: incarnation})
+func (f *fakeEventClient) Provision(_ context.Context, name string, generation int64, spec json.RawMessage) error {
+	f.provisions = append(f.provisions, provisionCall{name: name, generation: generation, spec: spec})
 	if len(f.provisionErrs) == 0 {
 		return nil
 	}
@@ -53,8 +51,8 @@ func (f *fakeEventClient) Provision(_ context.Context, name string, generation i
 	return err
 }
 
-func (f *fakeEventClient) Deprovision(_ context.Context, name string, generation int64, incarnation string) error {
-	f.deprovisions = append(f.deprovisions, deprovisionCall{name: name, generation: generation, incarnation: incarnation})
+func (f *fakeEventClient) Deprovision(_ context.Context, name string, generation int64) error {
+	f.deprovisions = append(f.deprovisions, deprovisionCall{name: name, generation: generation})
 	return f.deprovisionErr
 }
 
@@ -90,7 +88,7 @@ func pendingRows(rows ...[]any) *sqlmock.Rows {
 }
 
 func expectSelect(mock sqlmock.Sqlmock, rows *sqlmock.Rows) {
-	mock.ExpectQuery(regexp.QuoteMeta(selectPendingSQL())).
+	mock.ExpectQuery(regexp.QuoteMeta(selectPendingSQL)).
 		WithArgs(dispatcherNow, int64(defaultOutboxBatch)).
 		WillReturnRows(rows)
 }
@@ -103,7 +101,7 @@ func TestTickPublishesProvision(t *testing.T) {
 	expectSelect(mock, pendingRows([]any{
 		int64(11), "w1", int64(3), "provision", []byte(`{"name":"w1","generation":3,"spec":{"model":"m"}}`), int64(0),
 	}))
-	mock.ExpectExec(regexp.QuoteMeta(markPublishedSQL())).
+	mock.ExpectExec(regexp.QuoteMeta(markPublishedSQL)).
 		WithArgs(dispatcherNow, dispatcherNow, int64(11)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
@@ -133,7 +131,7 @@ func TestTickFailureSchedulesBackoff(t *testing.T) {
 		int64(12), "w1", int64(4), "update", []byte(`{"name":"w1","generation":4,"spec":{}}`), int64(0),
 	}))
 	// First failure: 5s * 2^(1-1) = 5s.
-	mock.ExpectExec(regexp.QuoteMeta(markFailedSQL())).
+	mock.ExpectExec(regexp.QuoteMeta(markFailedSQL)).
 		WithArgs(dispatcherNow.Add(5*time.Second), "boom", dispatcherNow, int64(12)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
@@ -156,7 +154,7 @@ func TestTickBackoffDoubles(t *testing.T) {
 		int64(13), "w1", int64(2), "provision", []byte(`{"name":"w1","generation":2,"spec":{}}`), int64(2),
 	}))
 	// Third failure: 5s * 2^(3-1) = 20s.
-	mock.ExpectExec(regexp.QuoteMeta(markFailedSQL())).
+	mock.ExpectExec(regexp.QuoteMeta(markFailedSQL)).
 		WithArgs(dispatcherNow.Add(20*time.Second), "boom", dispatcherNow, int64(13)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
@@ -175,7 +173,7 @@ func TestTickExhaustedAttemptsGoDead(t *testing.T) {
 		int64(14), "w1", int64(5), "provision", []byte(`{"name":"w1","generation":5,"spec":{}}`), int64(4),
 	}))
 	// The fifth failed attempt is the dead-letter threshold (config.MaxOutboxAttempts).
-	mock.ExpectExec(regexp.QuoteMeta(markDeadSQL())).
+	mock.ExpectExec(regexp.QuoteMeta(markDeadSQL)).
 		WithArgs("boom", dispatcherNow, int64(14)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
@@ -199,7 +197,7 @@ func TestTickDeprovisionNotFoundIsPublished(t *testing.T) {
 	expectSelect(mock, pendingRows([]any{
 		int64(15), "w1", int64(7), "deprovision", []byte(`{"name":"w1","generation":7}`), int64(1),
 	}))
-	mock.ExpectExec(regexp.QuoteMeta(markPublishedSQL())).
+	mock.ExpectExec(regexp.QuoteMeta(markPublishedSQL)).
 		WithArgs(dispatcherNow, dispatcherNow, int64(15)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
@@ -224,7 +222,7 @@ func TestTickBadPayloadGoesDead(t *testing.T) {
 	expectSelect(mock, pendingRows([]any{
 		int64(16), "w1", int64(1), "provision", []byte(`not-json`), int64(0),
 	}))
-	mock.ExpectExec(regexp.QuoteMeta(markDeadSQL())).
+	mock.ExpectExec(regexp.QuoteMeta(markDeadSQL)).
 		WithArgs(sqlmock.AnyArg(), dispatcherNow, int64(16)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
@@ -249,7 +247,7 @@ func TestTickUnknownEventTypeGoesDead(t *testing.T) {
 	expectSelect(mock, pendingRows([]any{
 		int64(17), "w1", int64(1), "drain", []byte(`{"name":"w1","generation":1}`), int64(0),
 	}))
-	mock.ExpectExec(regexp.QuoteMeta(markDeadSQL())).
+	mock.ExpectExec(regexp.QuoteMeta(markDeadSQL)).
 		WithArgs(sqlmock.AnyArg(), dispatcherNow, int64(17)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
@@ -272,7 +270,7 @@ func TestTickTruncatesLastError(t *testing.T) {
 		int64(18), "w1", int64(1), "provision", []byte(`{"name":"w1","generation":1,"spec":{}}`), int64(4),
 	}))
 	want := strings.Repeat("x", maxLastError)
-	mock.ExpectExec(regexp.QuoteMeta(markDeadSQL())).
+	mock.ExpectExec(regexp.QuoteMeta(markDeadSQL)).
 		WithArgs(want, dispatcherNow, int64(18)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
@@ -293,10 +291,10 @@ func TestTickContinuesAfterSingleFailure(t *testing.T) {
 		[]any{int64(19), "w1", int64(1), "provision", []byte(`{"name":"w1","generation":1,"spec":{}}`), int64(0)},
 		[]any{int64(20), "w2", int64(1), "provision", []byte(`{"name":"w2","generation":1,"spec":{}}`), int64(0)},
 	))
-	mock.ExpectExec(regexp.QuoteMeta(markFailedSQL())).
+	mock.ExpectExec(regexp.QuoteMeta(markFailedSQL)).
 		WithArgs(dispatcherNow.Add(5*time.Second), "boom", dispatcherNow, int64(19)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectExec(regexp.QuoteMeta(markPublishedSQL())).
+	mock.ExpectExec(regexp.QuoteMeta(markPublishedSQL)).
 		WithArgs(dispatcherNow, dispatcherNow, int64(20)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
@@ -321,7 +319,7 @@ func TestTickStatusUpdateFailureReturnsError(t *testing.T) {
 	expectSelect(mock, pendingRows([]any{
 		int64(21), "w1", int64(1), "provision", []byte(`{"name":"w1","generation":1,"spec":{}}`), int64(0),
 	}))
-	mock.ExpectExec(regexp.QuoteMeta(markPublishedSQL())).
+	mock.ExpectExec(regexp.QuoteMeta(markPublishedSQL)).
 		WillReturnError(errors.New("update failed"))
 
 	published, err := d.Tick(context.Background())

@@ -279,6 +279,38 @@ func TestIdempotencyStore(t *testing.T) {
 	}
 }
 
+// TestRecreateAfterSoftDelete pins 58 §1.1's delete→create behaviour on a
+// real engine: a soft-deleted row still owns the name primary key, so the
+// create reclaims it and installs a fresh generation-1 incarnation.
+func TestRecreateAfterSoftDelete(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	if _, err := h.store.Create(ctx, worker("w7"), meta("worker.create")); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if err := h.store.SoftDelete(ctx, "w7", 1, meta("worker.delete")); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	recreated, err := h.store.Create(ctx, worker("w7"), meta("worker.create"))
+	if err != nil {
+		t.Fatalf("recreate after soft delete: %v", err)
+	}
+	if recreated.Generation != 1 || recreated.Version != 1 {
+		t.Fatalf("recreated gen/ver = %d/%d, want 1/1", recreated.Generation, recreated.Version)
+	}
+	got, err := h.store.Get(ctx, "w7")
+	if err != nil {
+		t.Fatalf("get after recreate: %v", err)
+	}
+	if got.DeletedAt != nil || got.Model != "qwen3-coder" {
+		t.Fatalf("recreated row = %+v", got)
+	}
+	// provision, deprovision, provision.
+	if n := h.count(t, "ops.outbox"); n != 3 {
+		t.Fatalf("outbox rows = %d, want 3", n)
+	}
+}
+
 func TestSchemaTypes(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
