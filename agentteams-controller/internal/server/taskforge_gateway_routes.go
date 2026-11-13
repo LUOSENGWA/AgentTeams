@@ -46,7 +46,7 @@ func withTaskForgeClaims(next http.Handler) http.Handler {
 	})
 }
 
-func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *taskforge.Gateway) {
+func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *taskforge.Gateway, taskListCutover bool) {
 	if gw == nil {
 		return
 	}
@@ -57,6 +57,9 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 		mux.Handle(pattern, mw.RequireAuthz(action, kind, nameFn)(h))
 	}
 	reg("GET /api/v1/taskforge/tasks", authpkg.ActionList, "task", nil)
+	if taskListCutover {
+		reg("GET /api/v1/tasks", authpkg.ActionList, "task", nil)
+	}
 	reg("GET /api/v1/tasks/{id}", authpkg.ActionGet, "task", id)
 	reg("POST /api/v1/tasks/{id}/claim", authpkg.ActionUpdate, "task", id)
 	reg("POST /api/v1/tasks/{id}/submit", authpkg.ActionUpdate, "task", id)

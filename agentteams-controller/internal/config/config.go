@@ -54,11 +54,6 @@ type Config struct {
 	AuthAudience               string // SA token audience for TokenReview
 	AuthTokenExpirationSeconds int64
 
-	// TaskForge T4 gateway (disabled when URL is empty).
-	TaskForgeURL          string
-	TaskForgeClaimsSecret string
-	TaskForgeTimeout      time.Duration
-
 	// Internal API (R1-2e): shared bearer for service→controller calls.
 	// Empty disables the /internal/v1 surface entirely.
 	InternalToken string
@@ -66,12 +61,15 @@ type Config struct {
 	// writeback. Empty disables the status pusher.
 	ServiceURL string
 
-	// TaskForge proxy (P0 controller-internal foundation): the
-	// /internal/v1/taskforge/* pass-through forwards to TaskForgeURL with
-	// Bearer TaskForgeToken. TaskForgeEnabled is derived at load time: true
-	// iff TaskForgeURL is non-empty. No public route exists yet.
-	TaskForgeToken   string
-	TaskForgeEnabled bool
+	// TaskForge gateway/tooling.
+	TaskForgeURL          string
+	TaskForgeClaimsSecret string
+	TaskForgeTimeout      time.Duration
+	TaskForgeToken        string
+	TaskForgeEnabled      bool
+	// TaskForgeTaskListCutover replaces the legacy GET /api/v1/tasks
+	// projection with the TaskForge list. Off by default.
+	TaskForgeTaskListCutover bool
 
 	// Provider selection (driven by Helm values)
 	GatewayProvider string // "higress"     | "ai-gateway"
@@ -350,15 +348,15 @@ func LoadConfig() *Config {
 		),
 		AuthTokenExpirationSeconds: int64(envOrDefaultInt("AGENTTEAMS_AUTH_TOKEN_EXPIRATION_SECONDS", int(backend.DefaultAuthTokenExpirationSeconds))),
 
-		TaskForgeURL:          taskForgeURL,
-		TaskForgeClaimsSecret: taskForgeSecret,
-		TaskForgeTimeout:      taskForgeTimeout,
 		InternalToken: os.Getenv("AGENTTEAMS_INTERNAL_TOKEN"),
 		ServiceURL:    os.Getenv("AGENTTEAMS_SERVICE_URL"),
 
-		TaskForgeURL:     taskForgeURL,
-		TaskForgeToken:   os.Getenv("AGENTTEAMS_TASKFORGE_INTERNAL_TOKEN"),
-		TaskForgeEnabled: taskForgeURL != "",
+		TaskForgeURL:             taskForgeURL,
+		TaskForgeClaimsSecret:    taskForgeSecret,
+		TaskForgeTimeout:         taskForgeTimeout,
+		TaskForgeToken:           os.Getenv("AGENTTEAMS_TASKFORGE_INTERNAL_TOKEN"),
+		TaskForgeEnabled:         taskForgeURL != "",
+		TaskForgeTaskListCutover: envBoolDefault("AGENTTEAMS_TASKFORGE_TASK_LIST_CUTOVER", false),
 
 		GatewayProvider: envOrDefault("AGENTTEAMS_GATEWAY_PROVIDER", "higress"),
 		StorageProvider: envOrDefault("AGENTTEAMS_STORAGE_PROVIDER", "minio"),
