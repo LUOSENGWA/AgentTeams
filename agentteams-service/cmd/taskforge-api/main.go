@@ -42,7 +42,7 @@ func main() {
 	if err := taskforge.Apply(ctx, db, lg); err != nil {
 		log.Fatalf("taskforge-api: migrate: %v", err)
 	}
-	api := &taskforge.API{Store: taskforge.NewStore(db), Token: *token, Log: lg}
+	api := &taskforge.API{Store: taskforge.NewStore(db), Token: *token}
 	server := &http.Server{
 		Addr: *listen, Handler: api.Handler(),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,

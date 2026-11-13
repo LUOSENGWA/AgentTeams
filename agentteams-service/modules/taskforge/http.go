@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -18,7 +17,6 @@ import (
 type API struct {
 	Store *Store
 	Token string
-	Log   *slog.Logger
 }
 
 func (a *API) Handler() http.Handler {
@@ -32,13 +30,6 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/tasks/{id}/timeline", a.withAuth(a.listEvents))
 	mux.HandleFunc("POST /api/v1/tasks/{id}", a.withAuth(a.transitionTask))
 	return mux
-}
-
-func (a *API) logger() *slog.Logger {
-	if a.Log != nil {
-		return a.Log
-	}
-	return slog.Default()
 }
 
 func (a *API) withAuth(next http.HandlerFunc) http.HandlerFunc {
@@ -69,11 +60,7 @@ func (a *API) createTask(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON: "+err.Error())
 		return
 	}
-	task, err := a.Store.CreateTask(r.Context(), CreateTaskInput{
-		ID: req.ID, ProjectUID: req.ProjectUID, ExecutingTeamID: req.ExecutingTeamID,
-		Title: req.Title, Description: req.Description, Priority: req.Priority,
-		ActorType: req.ActorType, ActorID: req.ActorID, RequestID: req.RequestID,
-	})
+	task, err := a.Store.CreateTask(r.Context(), CreateTaskInput(req))
 	if err != nil {
 		writeStoreError(w, err)
 		return
