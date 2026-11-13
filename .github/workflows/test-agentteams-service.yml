@@ -99,3 +99,16 @@ jobs:
           AGENTTEAMS_TEST_RES_DSN: 'root:at_svc_root@tcp(127.0.0.1:3306)/res?parseTime=true&loc=UTC'
           AGENTTEAMS_TEST_OPS_DSN: 'root:at_svc_root@tcp(127.0.0.1:3306)/ops?parseTime=true&loc=UTC'
         run: go test -tags e2e -count=1 ./test/e2e/...
+
+  image:
+    name: container image builds
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: build
+        uses: docker/build-push-action@v6
+        with:
+          context: agentteams-service
+          push: false
+          tags: agentteams-service:ci
