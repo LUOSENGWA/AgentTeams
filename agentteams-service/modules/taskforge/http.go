@@ -383,12 +383,7 @@ func (a *API) createLoop(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON: "+err.Error())
 		return
 	}
-	loop, err := a.Store.CreateLoop(r.Context(), CreateLoopInput{
-		ID: req.ID, TeamUID: req.TeamUID, ProjectUID: req.ProjectUID, Name: req.Name,
-		Goal: req.Goal, Trigger: req.Trigger, MaxIterations: req.MaxIterations,
-		MinInterval: req.MinInterval, MaxInterval: req.MaxInterval,
-		ActorType: req.ActorType, ActorID: req.ActorID, RequestID: req.RequestID,
-	})
+	loop, err := a.Store.CreateLoop(r.Context(), CreateLoopInput(req))
 	if err != nil {
 		writeStoreError(w, err)
 		return
