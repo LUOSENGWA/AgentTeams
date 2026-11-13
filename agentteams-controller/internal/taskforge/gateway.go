@@ -1,0 +1,199 @@
+package taskforge
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
+)
+
+type claimsKey struct{}
+
+func WithClaims(ctx context.Context, c Claims) context.Context {
+	return context.WithValue(ctx, claimsKey{}, c)
+}
+
+func ClaimsFromContext(ctx context.Context) (Claims, bool) {
+	c, ok := ctx.Value(claimsKey{}).(Claims)
+	return c, ok
+}
+
+type Gateway struct {
+	Client *Client
+	Health *HealthCache
+	Now    func() time.Time
+}
+
+func NewGateway(client *Client) *Gateway {
+	if client == nil {
+		return nil
+	}
+	return &Gateway{Client: client, Health: &HealthCache{Client: client, TTL: 5 * time.Second}}
+}
+
+var resourceID = regexp.MustCompile("^[A-Za-z0-9._-]{1,128}$")
+
+var queryWhitelist = map[string]bool{"limit": true, "before": true, "after": true, "status": true, "include": true}
+
+func (g *Gateway) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/v1/tasks/{id}/claim", g.forward("POST", "/internal/v1/tasks/%s/claim"))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/submit", g.forward("POST", "/internal/v1/tasks/%s/submit"))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/accept", g.forward("POST", "/internal/v1/tasks/%s/accept"))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/reject", g.forward("POST", "/internal/v1/tasks/%s/reject"))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/cancel", g.forward("POST", "/internal/v1/tasks/%s/cancel"))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/restore", g.forward("POST", "/internal/v1/tasks/%s/restore"))
+	mux.HandleFunc("GET /api/v1/tasks/{id}/timeline", g.forward("GET", "/internal/v1/tasks/%s/timeline"))
+	mux.HandleFunc("GET /api/v1/tasks/{id}/checkpoints", g.forward("GET", "/internal/v1/tasks/%s/checkpoints"))
+	mux.HandleFunc("GET /api/v1/tasks/{id}/artifacts", g.forward("GET", "/internal/v1/tasks/%s/artifacts"))
+	mux.HandleFunc("GET /api/v1/loops", g.forward("GET", "/internal/v1/loops"))
+	mux.HandleFunc("GET /api/v1/loops/{name}", g.forward("GET", "/internal/v1/loops/%s"))
+	mux.HandleFunc("GET /api/v1/events", g.forward("GET", "/internal/v1/events"))
+	mux.HandleFunc("GET /api/v1/approvals", g.forward("GET", "/internal/v1/approvals"))
+	mux.HandleFunc("GET /api/v1/approvals/{id}", g.forward("GET", "/internal/v1/approvals/%s"))
+	mux.HandleFunc("POST /api/v1/approvals/{id}", g.decideApproval)
+	mux.HandleFunc("GET /api/v1/runner-modules/taskforge/status", g.status)
+	mux.HandleFunc("POST /api/v1/runner-modules/taskforge/update", g.forward("POST", "/internal/v1/self/update"))
+	return mux
+}
+
+func (g *Gateway) decideApproval(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !strings.HasSuffix(id, ":decide") {
+		writeGatewayError(w, http.StatusNotFound, "not_found", "use /api/v1/approvals/{id}:decide")
+		return
+	}
+	id = strings.TrimSuffix(id, ":decide")
+	if !resourceID.MatchString(id) {
+		writeGatewayError(w, http.StatusBadRequest, "invalid_resource_id", "invalid approval id")
+		return
+	}
+	g.proxy(w, r, "POST", "/internal/v1/approvals/"+id+":decide")
+}
+
+func (g *Gateway) forward(method, pattern string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var args []any
+		if id := r.PathValue("id"); id != "" {
+			if !resourceID.MatchString(id) {
+				writeGatewayError(w, http.StatusBadRequest, "invalid_resource_id", "invalid resource id")
+				return
+			}
+			args = append(args, id)
+		}
+		if name := r.PathValue("name"); name != "" {
+			if !resourceID.MatchString(name) {
+				writeGatewayError(w, http.StatusBadRequest, "invalid_resource_id", "invalid resource name")
+				return
+			}
+			args = append(args, name)
+		}
+		g.proxy(w, r, method, fmt.Sprintf(pattern, args...))
+	}
+}
+
+func (g *Gateway) proxy(w http.ResponseWriter, r *http.Request, method, internalPath string) {
+	claims, ok := ClaimsFromContext(r.Context())
+	if !ok {
+		writeGatewayError(w, http.StatusUnauthorized, "unauthenticated", "missing caller claims")
+		return
+	}
+	if g.Healthy(r.Context(), claims) != nil {
+		w.Header().Set("Retry-After", "5")
+		writeGatewayError(w, http.StatusServiceUnavailable, "taskforge_unavailable", "task system unavailable")
+		return
+	}
+	query := url.Values{}
+	for k, values := range r.URL.Query() {
+		if queryWhitelist[k] {
+			query[k] = values
+		}
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20+1))
+	if err != nil || len(body) > 1<<20 {
+		writeGatewayError(w, http.StatusRequestEntityTooLarge, "request_too_large", "request body exceeds 1 MiB")
+		return
+	}
+	headers := http.Header{}
+	for _, k := range []string{"Idempotency-Key", "If-Match"} {
+		if v := r.Header.Get(k); v != "" {
+			headers.Set(k, v)
+		}
+	}
+	resp, err := g.Client.DoWithHeaders(r.Context(), claims, method, internalPath, query, body, headers)
+	if err != nil {
+		w.Header().Set("Retry-After", "5")
+		writeGatewayError(w, http.StatusServiceUnavailable, "taskforge_unavailable", "task system unavailable")
+		return
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20+1))
+	if err != nil || len(raw) > 8<<20 {
+		writeGatewayError(w, http.StatusBadGateway, "taskforge_response_too_large", "task system response too large")
+		return
+	}
+	for k, values := range resp.Header {
+		if isHopHeader(k) {
+			continue
+		}
+		for _, v := range values {
+			w.Header().Add(k, v)
+		}
+	}
+	if resp.StatusCode >= 400 && !json.Valid(raw) {
+		writeGatewayError(w, http.StatusBadGateway, "taskforge_bad_gateway", "task system returned an invalid error")
+		return
+	}
+	w.WriteHeader(resp.StatusCode)
+	_, _ = w.Write(raw)
+}
+
+func (g *Gateway) Healthy(ctx context.Context, claims Claims) error {
+	if g.Health == nil {
+		return fmt.Errorf("taskforge: health cache is not configured")
+	}
+	healthClaims := Claims{ActorType: ActorSystem, ActorID: "controller", IssuedAt: g.now().Unix()}
+	status, err := g.Health.Check(ctx, healthClaims)
+	if err != nil {
+		return err
+	}
+	if status.Status != "ok" {
+		return fmt.Errorf("taskforge: unhealthy")
+	}
+	return nil
+}
+
+func (g *Gateway) status(w http.ResponseWriter, r *http.Request) {
+	healthy := g.Healthy(r.Context(), Claims{}) == nil
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"enabled": true, "healthy": healthy, "version": "unknown", "protocol": "v1",
+		"checked_at": g.now().UTC().Format(time.RFC3339),
+	})
+}
+
+func (g *Gateway) now() time.Time {
+	if g.Now != nil {
+		return g.Now()
+	}
+	return time.Now()
+}
+
+func isHopHeader(k string) bool {
+	switch http.CanonicalHeaderKey(k) {
+	case "Connection", "Keep-Alive", "Transfer-Encoding", "Upgrade":
+		return true
+	}
+	return strings.HasPrefix(http.CanonicalHeaderKey(k), "Proxy-")
+}
+
+func writeGatewayError(w http.ResponseWriter, status int, code, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": code, "message": message}})
+}
