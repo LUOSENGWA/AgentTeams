@@ -42,6 +42,13 @@ func TestLoops(t *testing.T) {
 	}); !errors.Is(err, ErrInvalidRequest) {
 		t.Fatalf("bad trigger err = %v", err)
 	}
+	if _, err := store.CreateLoop(ctx, CreateLoopInput{
+		TeamUID: "01TEAM00000000000000000001", ProjectUID: "01MISSINGLOOPPROJECT000001",
+		Name: "no-project", Trigger: json.RawMessage(`{}`), MaxIterations: 1,
+		ActorType: "human", ActorID: "h1",
+	}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing project err = %v", err)
+	}
 
 	paused, err := store.SetLoopStatus(ctx, loop.ID, "pause", "human", "h1", "req-pause")
 	if err != nil || paused.Status != "paused" || paused.Version != 2 {
