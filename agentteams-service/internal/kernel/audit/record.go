@@ -80,14 +80,6 @@ func Record(ctx context.Context, tx *sql.Tx, e Event, now time.Time) error {
 	return nil
 }
 
-// nullable maps an empty string to SQL NULL.
-func nullable(s string) any {
-	if s == "" {
-		return nil
-	}
-	return s
-}
-
 // nullableCut is nullable over a rune-truncated value.
 func nullableCut(s string, max int) any {
 	if s == "" {

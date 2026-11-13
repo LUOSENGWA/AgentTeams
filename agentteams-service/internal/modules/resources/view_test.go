@@ -201,10 +201,6 @@ func TestResponseProjectionRules(t *testing.T) {
 	}
 }
 
-func callerAdmin() *identity.Identity {
-	return &identity.Identity{Role: identity.RoleAdmin, Username: "admin"}
-}
-
 func TestResponseBytesTrailingNewline(t *testing.T) {
 	w := &Worker{Name: "w1", Runtime: "qwenpaw"}
 	got, err := w.ResponseBytes(&identity.Identity{Role: identity.RoleManager})
