@@ -10,8 +10,8 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/identity"
 )
 
-// TestStructFieldCounts pins the frozen counts (types.go): 43
-// top-level WorkerResponse fields (the documented "45" wrongly counted the nested
+// TestStructFieldCounts pins the frozen counts (58 §1.4 / types.go): 43
+// top-level WorkerResponse fields (58's "45" wrongly counted the nested
 // port/domain), a 27-field spec view, a 12-field status view and their
 // 35-field union.
 func TestStructFieldCounts(t *testing.T) {
@@ -178,10 +178,8 @@ func TestResponseProjectionRules(t *testing.T) {
 	if human.ModelProvider != "apig-qwen" {
 		t.Fatalf("modelProvider = %q", human.ModelProvider)
 	}
-	// R1 has no observed-ports column: exposedPorts is always omitted, as the
-	// controller does before reconcile populates status.exposedPorts.
-	if human.ExposedPorts != nil {
-		t.Fatalf("exposedPorts = %+v, want nil", human.ExposedPorts)
+	if len(human.ExposedPorts) != 1 || human.ExposedPorts[0] != (ExposedPortInfo{Port: 8080}) {
+		t.Fatalf("exposedPorts = %+v, want [{8080 }]", human.ExposedPorts)
 	}
 	if human.LastActiveAt != "2026-01-02T03:04:05.123456Z" {
 		t.Fatalf("lastActiveAt = %q", human.LastActiveAt)
@@ -201,6 +199,10 @@ func TestResponseProjectionRules(t *testing.T) {
 	}
 }
 
+func callerAdmin() *identity.Identity {
+	return &identity.Identity{Role: identity.RoleAdmin, Username: "admin"}
+}
+
 func TestResponseBytesTrailingNewline(t *testing.T) {
 	w := &Worker{Name: "w1", Runtime: "qwenpaw"}
 	got, err := w.ResponseBytes(&identity.Identity{Role: identity.RoleManager})
@@ -216,5 +218,21 @@ func TestResponseBytesTrailingNewline(t *testing.T) {
 	}
 	if round.Name != "w1" || round.Phase != "Pending" {
 		t.Fatalf("round-trip = %+v", round)
+	}
+}
+
+func TestParseExposedPorts(t *testing.T) {
+	if got := parseExposedPorts(nil); got != nil {
+		t.Fatalf("nil expose = %+v", got)
+	}
+	if got := parseExposedPorts(json.RawMessage(`[]`)); got != nil {
+		t.Fatalf("empty expose = %+v", got)
+	}
+	if got := parseExposedPorts(json.RawMessage(`not-json`)); got != nil {
+		t.Fatalf("invalid expose = %+v", got)
+	}
+	got := parseExposedPorts(json.RawMessage(`[{"port":9090,"domain":"w.example.com"}]`))
+	if len(got) != 1 || got[0].Port != 9090 || got[0].Domain != "w.example.com" {
+		t.Fatalf("status-shape expose = %+v", got)
 	}
 }

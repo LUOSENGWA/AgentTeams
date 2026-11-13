@@ -1,12 +1,20 @@
 GO ?= go
 
-.PHONY: build test vet fmt-check run
+.PHONY: build test race test-integration vet fmt-check run
 
 build:
 	$(GO) build ./...
 
 test:
 	$(GO) test ./...
+
+race:
+	$(GO) test -race -count=1 ./...
+
+# Requires AGENTTEAMS_TEST_RES_DSN / AGENTTEAMS_TEST_OPS_DSN (MySQL 8 or
+# standalone seekdb). The tests skip when the DSNs are unset.
+test-integration:
+	$(GO) test -tags integration -count=1 ./test/integration/...
 
 vet:
 	$(GO) vet ./...

@@ -1,4 +1,4 @@
-// Token review: the service's per-request identity resolver.
+// Token review: the service's per-request identity resolver (58 §5).
 //
 // The public bearer token is unchanged from the live deployment (same issuer,
 // same credential chain). The service cannot validate it itself in R1, so it
@@ -17,7 +17,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/config"
 )
 
-// DefaultCacheTTL is the frozen 60s review cache TTL, taken from the
+// DefaultCacheTTL is the frozen 60s review cache TTL (58 §5), taken from the
 // single source of frozen values (kernel/config).
 const DefaultCacheTTL = config.ReviewCacheTTL
 
@@ -56,12 +56,6 @@ type Cache struct {
 
 	mu      sync.Mutex
 	entries map[string]entry
-	// Sweep bounds memory for tokens that are never seen again: every
-	// sweepEvery inserted/reviewed tokens, expired entries are dropped.
-	// The TTL is 60s, so a busy service would otherwise accumulate one
-	// dead entry per distinct bearer token forever.
-	sweepEvery uint64
-	resolves   uint64
 }
 
 // entry is one cached identity plus its expiry instant.
@@ -117,17 +111,6 @@ func (c *Cache) Resolve(ctx context.Context, token string) (*Identity, error) {
 		c.entries = make(map[string]entry)
 	}
 	c.entries[key] = entry{identity: cloneIdentity(resolved), expires: now.Add(c.ttl())}
-	if c.sweepEvery == 0 {
-		c.sweepEvery = 256
-	}
-	c.resolves++
-	if c.resolves%c.sweepEvery == 0 {
-		for k, e := range c.entries {
-			if !now.Before(e.expires) {
-				delete(c.entries, k)
-			}
-		}
-	}
 	c.mu.Unlock()
 
 	return cloneIdentity(resolved), nil

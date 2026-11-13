@@ -115,10 +115,6 @@ func (f *fakeStore) UpdateSpec(context.Context, string, Spec, int64, *AuditMeta)
 	return nil, errors.New("fake: UpdateSpec not implemented")
 }
 
-func (f *fakeStore) SyncSpec(context.Context, string, Spec, int64, *AuditMeta) (*Worker, error) {
-	return nil, errors.New("fake: SyncSpec not implemented")
-}
-
 func (f *fakeStore) UpdateStatus(context.Context, string, Observed, int64) (bool, error) {
 	return false, errors.New("fake: UpdateStatus not implemented")
 }
@@ -140,16 +136,14 @@ func newFakeIdem() *fakeIdem {
 	return &fakeIdem{recs: map[string]*IdemRecord{}}
 }
 
-func fakeIdemKey(principal, key string) string { return principal + "\x00" + key }
-
-func (f *fakeIdem) Get(_ context.Context, principal, key string) (*IdemRecord, error) {
+func (f *fakeIdem) Get(_ context.Context, key string) (*IdemRecord, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.getCalls++
 	if f.getErr != nil {
 		return nil, f.getErr
 	}
-	rec, ok := f.recs[fakeIdemKey(principal, key)]
+	rec, ok := f.recs[key]
 	if !ok {
 		return nil, ErrIdemMiss
 	}
@@ -157,14 +151,14 @@ func (f *fakeIdem) Get(_ context.Context, principal, key string) (*IdemRecord, e
 	return &cp, nil
 }
 
-func (f *fakeIdem) Put(_ context.Context, principal, key string, p IdemPut) error {
+func (f *fakeIdem) Put(_ context.Context, key, workerName string, status int, body []byte, _ time.Duration) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.putCalls++
 	if f.putErr != nil {
 		return f.putErr
 	}
-	f.recs[fakeIdemKey(principal, key)] = &IdemRecord{WorkerName: p.WorkerName, RequestHash: p.RequestHash, Status: p.Status, Body: append([]byte(nil), p.Body...), Replayable: p.Replayable, ResourceRef: p.ResourceRef, ResponseHash: p.ResponseHash}
+	f.recs[key] = &IdemRecord{WorkerName: workerName, Status: status, Body: append([]byte(nil), body...)}
 	return nil
 }
 
@@ -336,7 +330,7 @@ func TestHandlerUnauthenticated(t *testing.T) {
 
 func TestHandlerAuthorizationMatrix(t *testing.T) {
 	// 5 roles × create/list/get, asserted cell by cell against the frozen
-	// matrix (production path).
+	// 58 §3 matrix (production path).
 	tests := []struct {
 		name       string
 		caller     *identity.Identity
@@ -417,7 +411,7 @@ func TestHandlerCreate(t *testing.T) {
 		if resp.Phase != "Pending" || resp.State != "Running" || !resp.ContainerManaged {
 			t.Fatalf("defaults = phase:%q state:%q managed:%v", resp.Phase, resp.State, resp.ContainerManaged)
 		}
-		if store.createCalls != 1 || store.lastAudit == nil || store.lastAudit.Action != "worker.create" {
+		if store.createCalls != 1 || store.lastAudit == nil || store.lastAudit.Action != "create" {
 			t.Fatalf("store create calls=%d audit=%+v", store.createCalls, store.lastAudit)
 		}
 		if store.lastAudit.ActorID != "admin" || store.lastAudit.ActorType != "admin" {
@@ -496,7 +490,7 @@ func TestHandlerCreate(t *testing.T) {
 			t.Fatalf("create calls = %d", store.createCalls)
 		}
 		calls := aud.snapshot()
-		if len(calls) != 1 || calls[0].Code != httputil.CodeInvalidName || calls[0].Action != "worker.create" {
+		if len(calls) != 1 || calls[0].Code != httputil.CodeInvalidName || calls[0].Action != "create" {
 			t.Fatalf("audit denies = %+v", calls)
 		}
 	})
@@ -577,29 +571,27 @@ func TestHandlerIdempotency(t *testing.T) {
 		t.Fatalf("after first: create=%d put=%d", store.createCalls, idem.putCalls)
 	}
 
-	// Same key + same body: replay the first outcome without touching the
-	// store.
-	second := hServe(h, http.MethodPost, "/api/v1/workers", `{"name":"w-idem"}`, adminID(), headers)
-	if second.Code != http.StatusCreated || second.Body.String() != first.Body.String() {
-		t.Fatalf("replay = %d %q, first %q", second.Code, second.Body.String(), first.Body.String())
+	// Same key, different body: the stored first outcome wins and the store
+	// is untouched.
+	second := hServe(h, http.MethodPost, "/api/v1/workers", `{"name":"w-other"}`, adminID(), headers)
+	if second.Code != http.StatusCreated {
+		t.Fatalf("replay status = %d, body %q", second.Code, second.Body.String())
+	}
+	if second.Body.String() != first.Body.String() {
+		t.Fatalf("replay body drifted:\n first: %s\nsecond: %s", first.Body.String(), second.Body.String())
 	}
 	if store.createCalls != 1 || idem.putCalls != 1 {
 		t.Fatalf("after replay: create=%d put=%d", store.createCalls, idem.putCalls)
 	}
-	// Same key + different body: conflict, never a replay.
-	third := hServe(h, http.MethodPost, "/api/v1/workers", `{"name":"w-other"}`, adminID(), headers)
-	if third.Code != http.StatusConflict {
-		t.Fatalf("mismatched body = %d, want 409: %s", third.Code, third.Body.String())
-	}
-	if store.createCalls != 1 || idem.putCalls != 1 {
-		t.Fatalf("after mismatch: create=%d put=%d", store.createCalls, idem.putCalls)
+	if _, ok := store.rows["w-other"]; ok {
+		t.Fatal("replay must not create the second name")
 	}
 }
 
 func TestHandlerIdempotencyReplaysStoredOutcome(t *testing.T) {
 	h, store, idem, _ := defaultTestHandler()
 	body := []byte(`{"code":"already_exists","message":"stored"}\n`)
-	idem.recs[fakeIdemKey(adminID().MatrixUserID, "cached")] = &IdemRecord{WorkerName: "w1", Status: http.StatusConflict, Body: body}
+	idem.recs["cached"] = &IdemRecord{WorkerName: "w1", Status: http.StatusConflict, Body: body}
 
 	rec := hServe(h, http.MethodPost, "/api/v1/workers", `{"name":"w-x"}`, adminID(),
 		map[string]string{"Idempotency-Key": "cached"})
@@ -683,7 +675,7 @@ func TestHandlerListFields(t *testing.T) {
 		banKeys  []string
 	}{
 		{name: "all", query: "", wantKeys: []string{"name", "phase", "containerManaged", "model", "env"}, banKeys: nil},
-		{name: "spec", query: "?fields=spec", wantKeys: []string{"name", "containerManaged", "model", "team"}, banKeys: []string{"phase", "modelProvider", "env", "soul", "exposedPorts"}},
+		{name: "spec", query: "?fields=spec", wantKeys: []string{"name", "containerManaged", "model", "team", "exposedPorts"}, banKeys: []string{"phase", "modelProvider", "env", "soul"}},
 		{name: "status", query: "?fields=status", wantKeys: []string{"name", "phase", "containerState"}, banKeys: []string{"containerManaged", "model", "env"}},
 		{name: "spec,status", query: "?fields=spec,status", wantKeys: []string{"name", "phase", "containerManaged", "model", "containerState"}, banKeys: []string{"env", "soul"}},
 		{name: "all token", query: "?fields=all", wantKeys: []string{"name", "phase", "containerManaged"}, banKeys: nil},
@@ -885,7 +877,7 @@ func TestHandlerGet(t *testing.T) {
 	calls := aud.snapshot()
 	found := false
 	for _, c := range calls {
-		if c.Action == "worker.get" && c.Code == httputil.CodeNotFound {
+		if c.Action == "get" && c.Code == httputil.CodeNotFound {
 			found = true
 		}
 	}
@@ -972,93 +964,5 @@ func TestHandlerMethodRouting(t *testing.T) {
 	rec := hServe(h, http.MethodPut, "/api/v1/workers/w1", `{}`, adminID(), nil)
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("PUT status = %d, want 405", rec.Code)
-	}
-}
-
-// --- tests: get-by-name cache-aside refresh ---
-
-type refreshStore struct {
-	*fakeStore
-	updated int
-	deleted int
-}
-
-func (r *refreshStore) UpdateStatus(context.Context, string, Observed, int64) (bool, error) {
-	r.updated++
-	return true, nil
-}
-
-func (r *refreshStore) SoftDelete(context.Context, string, int64, *AuditMeta) error {
-	r.deleted++
-	return nil
-}
-
-func newRefreshHandler(t *testing.T, resolve ExecutionResolver) (*Handler, *refreshStore) {
-	t.Helper()
-	st := &refreshStore{fakeStore: newFakeStore(hSeedWorker("w1", "team-a"))}
-	return &Handler{
-		Store:            st,
-		Log:              slog.New(slog.NewTextHandler(io.Discard, nil)),
-		ResolveExecution: resolve,
-	}, st
-}
-
-func TestHandlerGetRefreshesFromController(t *testing.T) {
-	t.Run("newer observed state is applied", func(t *testing.T) {
-		h, st := newRefreshHandler(t, func(context.Context, string) (Observed, int64, bool, error) {
-			return Observed{Phase: "Running", ContainerState: "running", AgentStatus: "idle"}, 2, true, nil
-		})
-		rec := hServe(h, http.MethodGet, "/api/v1/workers/w1", "", adminID(), nil)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("get = %d %s", rec.Code, rec.Body.String())
-		}
-		if !strings.Contains(rec.Body.String(), `"phase":"Running"`) {
-			t.Fatalf("refreshed phase not visible: %s", rec.Body.String())
-		}
-		if st.updated != 1 {
-			t.Fatalf("UpdateStatus calls = %d, want 1", st.updated)
-		}
-	})
-
-	t.Run("controller 404 soft-deletes and returns 404", func(t *testing.T) {
-		h, st := newRefreshHandler(t, func(context.Context, string) (Observed, int64, bool, error) {
-			return Observed{}, 0, false, nil
-		})
-		rec := hServe(h, http.MethodGet, "/api/v1/workers/w1", "", adminID(), nil)
-		if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "not_found") {
-			t.Fatalf("get = %d %s", rec.Code, rec.Body.String())
-		}
-		if st.deleted != 1 {
-			t.Fatalf("SoftDelete calls = %d, want 1", st.deleted)
-		}
-	})
-
-	t.Run("controller unavailable falls back to the row", func(t *testing.T) {
-		h, st := newRefreshHandler(t, func(context.Context, string) (Observed, int64, bool, error) {
-			return Observed{}, 0, false, errors.New("controller down")
-		})
-		rec := hServe(h, http.MethodGet, "/api/v1/workers/w1", "", adminID(), nil)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("get = %d %s", rec.Code, rec.Body.String())
-		}
-		if st.updated != 0 || st.deleted != 0 {
-			t.Fatalf("unexpected store mutation: updated=%d deleted=%d", st.updated, st.deleted)
-		}
-	})
-}
-
-func TestHandlerIdempotencyScopedToPrincipal(t *testing.T) {
-	h, store, idem, _ := defaultTestHandler()
-	headers := map[string]string{"Idempotency-Key": "shared-key"}
-	first := hServe(h, http.MethodPost, "/api/v1/workers", `{"name":"w-admin"}`, adminID(), headers)
-	if first.Code != http.StatusCreated {
-		t.Fatalf("admin create = %d %s", first.Code, first.Body.String())
-	}
-	second := hServe(h, http.MethodPost, "/api/v1/workers", `{"name":"w-manager"}`, managerID(), headers)
-	if second.Code != http.StatusCreated {
-		t.Fatalf("manager same key must not replay admin: %d %s", second.Code, second.Body.String())
-	}
-	if store.createCalls != 2 || idem.putCalls != 2 {
-		t.Fatalf("create=%d put=%d, want 2/2", store.createCalls, idem.putCalls)
 	}
 }

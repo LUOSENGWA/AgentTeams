@@ -1,7 +1,10 @@
-// Command agentteams-service is the service entrypoint (任务书 §2.8):
-// config → log → db → migrate → module registry (R1-2a: one noop module
-// proving the chain) → httpapi + uds health faces → wait for signal →
-// graceful shutdown (HTTP first, then modules in reverse, then DB).
+// Command agentteams-service is the service entrypoint.
+//
+// Boot order (任务书 §2.8): config → log → db → migrate → module registry
+// (kernel noop proves the lifecycle chain) → business wiring (resources
+// store/handlers + identity review cache) → httpapi + uds health faces →
+// wait for signal → graceful shutdown (HTTP faces first, then modules in
+// reverse, then the DB pools deferred).
 //
 // Exit codes: 2 for configuration errors, 1 for runtime errors, 0 for a
 // clean shutdown (and for G1 disabled mode, which boots nothing).
@@ -9,20 +12,27 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/adapter"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/audit"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/config"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/db"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/httpapi"
+	idemstore "github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/idem"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/identity"
 	klog "github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/log"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/module"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/uds"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/resources"
 )
 
 func main() {
@@ -67,6 +77,24 @@ func run(args []string) int {
 		return 1
 	}
 
+	// --- business wiring (R1 resources slice) -------------------------
+	//
+	// The store's transactions run on the res pool and address the ops
+	// tables with schema-qualified names, so the ResDSN account must hold
+	// INSERT/SELECT on ops (deployment prerequisite, 58 §4).
+	store := resources.NewSQLStore(pools.Res)
+	reviewClient := adapter.New(cfg.ControllerURL, cfg.InternalToken)
+	reviews := identity.NewCache(reviewClient)
+
+	handler := &resources.Handler{
+		Store:          store,
+		Idem:           idemstore.NewSQLStore(pools.Res),
+		Log:            lg.With("component", "resources"),
+		DefaultRuntime: cfg.DefaultWorkerRuntime,
+		DefaultModel:   cfg.DefaultModel,
+		Auditor:        &denyAuditor{db: pools.Res, log: lg.With("component", "audit")},
+	}
+
 	reg := module.NewRegistry()
 	if err := reg.Register(&noopModule{id: "kernel-noop"}); err != nil {
 		lg.Error("register noop module", "err", err)
@@ -89,6 +117,14 @@ func run(args []string) int {
 		return module.Health{Status: module.StatusOK}
 	})
 	api.AddReadyCheck("modules", reg.HealthAll)
+
+	// Public face: every native route resolves the caller through the
+	// controller token-review cache (58 §5), so handlers only see an
+	// authenticated identity.
+	authed := identity.Middleware(reviews)
+	api.Mount("POST /api/v1/workers", authed(handler.CreateHTTP()))
+	api.Mount("GET /api/v1/workers", authed(handler.ListHTTP()))
+	api.Mount("GET /api/v1/workers/{name}", authed(handler.GetHTTP()))
 
 	tcpSrv := &http.Server{
 		Addr:              cfg.ListenAddr,
@@ -115,7 +151,8 @@ func run(args []string) int {
 	lg.Info("service started",
 		"service_id", cfg.ServiceID,
 		"listen", cfg.ListenAddr,
-		"uds", cfg.UDS)
+		"uds", cfg.UDS,
+		"controller", cfg.ControllerURL)
 
 	// Graceful shutdown: HTTP faces first, then modules in reverse,
 	// then the DB pools (deferred). Bounded by ShutdownTimeout.
@@ -146,6 +183,53 @@ func run(args []string) int {
 	shutdown()
 	lg.Info("service stopped")
 	return code
+}
+
+// denyAuditor persists handler rejections (4xx/5xx decisions) to
+// ops.audit_events (58 §2: every decision is auditable). It is best-effort:
+// an audit failure is logged but never changes the client-visible response.
+type denyAuditor struct {
+	db  *sql.DB
+	log *slog.Logger
+}
+
+func (d *denyAuditor) Deny(ctx context.Context, meta *resources.AuditMeta, code, reason string) error {
+	if meta == nil {
+		meta = &resources.AuditMeta{}
+	}
+	tx, err := d.db.BeginTx(ctx, nil)
+	if err != nil {
+		d.log.Warn("audit deny: begin", "err", err)
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := audit.Record(ctx, tx, audit.Event{
+		RequestID:       meta.RequestID,
+		ActorType:       meta.ActorType,
+		ActorID:         meta.ActorID,
+		OnBehalfOfType:  meta.OnBehalfOfType,
+		OnBehalfOfID:    meta.OnBehalfOfID,
+		TeamUID:         meta.TeamUID,
+		ProjectUID:      meta.ProjectUID,
+		TaskID:          meta.TaskID,
+		Action:          meta.Action,
+		Decision:        "deny",
+		DenyReason:      truncate(reason+" ("+code+")", 255),
+		TokenJTI:        meta.TokenJTI,
+		Client:          meta.Client,
+		ResourceVersion: meta.ResourceVersion,
+	}, time.Now().UTC()); err != nil {
+		d.log.Warn("audit deny: record", "err", err)
+		return err
+	}
+	return tx.Commit()
+}
+
+func truncate(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	return s[:max]
 }
 
 // noopModule proves the module lifecycle chain end-to-end (任务书 §2.8:

@@ -7,7 +7,7 @@ import "net/http"
 // handler funcs without making the unexported methods part of the package
 // API; Register (used by tests) stays the unwrapped form.
 //
-// PUT / DELETE are served by Proxy (transparent controller proxy),
+// PUT / DELETE are served by Proxy (transparent controller proxy, D110),
 // not by the native handler set.
 
 // CreateHTTP serves POST /api/v1/workers.
@@ -18,15 +18,3 @@ func (h *Handler) ListHTTP() http.HandlerFunc { return h.listWorkers }
 
 // GetHTTP serves GET /api/v1/workers/{name}.
 func (h *Handler) GetHTTP() http.HandlerFunc { return h.getWorker }
-
-// UpdateHTTP serves PUT /api/v1/workers/{name} through the transparent
-// proxy.
-func (p *Proxy) UpdateHTTP() http.HandlerFunc { return p.handleUpdate }
-
-// DeleteHTTP serves DELETE /api/v1/workers/{name} through the transparent
-// proxy.
-func (p *Proxy) DeleteHTTP() http.HandlerFunc { return p.handleDelete }
-
-// ReceiveHTTP serves POST /internal/v1/workers/status (controller → service
-// observation writeback); the kernel wraps it with httpapi.InternalAuth.
-func (h *StatusHandler) ReceiveHTTP() http.HandlerFunc { return h.receive }
