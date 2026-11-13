@@ -12,7 +12,6 @@ import (
 	"time"
 
 	sqlmock "github.com/DATA-DOG/go-sqlmock"
-	"github.com/go-sql-driver/mysql"
 
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/outbox"
 )
@@ -282,7 +281,7 @@ func TestSQLStoreCreate(t *testing.T) {
 	w, want := prepareCreate(t)
 
 	mock.ExpectBegin()
-	mock.ExpectExec(regexp.QuoteMeta(workerInsertSQL)).
+	mock.ExpectExec(regexp.QuoteMeta(resurrectWorkerSQL)).
 		WithArgs(workerInsertValues(want)...).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO ops.outbox")).
@@ -335,7 +334,7 @@ func TestSQLStoreCreateRollbackOnOutboxFailure(t *testing.T) {
 	w, want := prepareCreate(t)
 
 	mock.ExpectBegin()
-	mock.ExpectExec(regexp.QuoteMeta(workerInsertSQL)).
+	mock.ExpectExec(regexp.QuoteMeta(resurrectWorkerSQL)).
 		WithArgs(workerInsertValues(want)...).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO ops.outbox")).
@@ -357,13 +356,10 @@ func TestSQLStoreCreateDuplicate(t *testing.T) {
 	w, want := prepareCreate(t)
 
 	mock.ExpectBegin()
-	mock.ExpectExec(regexp.QuoteMeta(workerInsertSQL)).
+	// A live row owns the name: the ON DUPLICATE clause is a no-op
+	// (RowsAffected 0) and the create fails with ErrAlreadyExists.
+	mock.ExpectExec(regexp.QuoteMeta(resurrectWorkerSQL)).
 		WithArgs(workerInsertValues(want)...).
-		WillReturnError(&mysql.MySQLError{Number: 1062, Message: "Duplicate entry 'worker-a' for key 'workers.PRIMARY'"})
-	// A live row owns the name: the soft-delete reclaim deletes nothing and
-	// the create fails with ErrAlreadyExists.
-	mock.ExpectExec(regexp.QuoteMeta(deleteSoftDeletedSQL)).
-		WithArgs("worker-a").
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectRollback()
 
@@ -384,15 +380,11 @@ func TestSQLStoreCreateResurrectsSoftDeleted(t *testing.T) {
 	w, want := prepareCreate(t)
 
 	mock.ExpectBegin()
-	mock.ExpectExec(regexp.QuoteMeta(workerInsertSQL)).
+	// The name is owned by a soft-deleted row: ON DUPLICATE rewrites it
+	// (RowsAffected 2), which is the resurrection.
+	mock.ExpectExec(regexp.QuoteMeta(resurrectWorkerSQL)).
 		WithArgs(workerInsertValues(want)...).
-		WillReturnError(&mysql.MySQLError{Number: 1062, Message: "Duplicate entry 'worker-a' for key 'workers.PRIMARY'"})
-	mock.ExpectExec(regexp.QuoteMeta(deleteSoftDeletedSQL)).
-		WithArgs("worker-a").
-		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectExec(regexp.QuoteMeta(workerInsertSQL)).
-		WithArgs(workerInsertValues(want)...).
-		WillReturnResult(sqlmock.NewResult(0, 1))
+		WillReturnResult(sqlmock.NewResult(0, 2))
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO ops.outbox")).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO ops.audit_events")).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
