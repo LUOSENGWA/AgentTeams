@@ -1,0 +1,404 @@
+package taskforge
+
+// Minimal R3-2 task store: create + the ordinary transition table from
+// 22-TaskForge-状态机与事件流设计 §2. Role/team authorization belongs to the
+// HTTP layer; the store enforces the transition graph, actor class, lease and
+// optimistic version, and writes task_events in the same transaction.
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+)
+
+var (
+	ErrNotFound          = errors.New("taskforge: not found")
+	ErrProjectInactive   = errors.New("taskforge: project is not active")
+	ErrInvalidTransition = errors.New("taskforge: invalid transition")
+	ErrActorNotAllowed   = errors.New("taskforge: actor not allowed for action")
+	ErrVersionConflict   = errors.New("taskforge: version conflict")
+	ErrLeaseRequired     = errors.New("taskforge: lease required")
+	ErrLeaseExpired      = errors.New("taskforge: lease expired")
+	ErrLeaseMismatch     = errors.New("taskforge: lease mismatch")
+	ErrNotAssignee       = errors.New("taskforge: actor is not the assignee")
+	ErrResultRequired    = errors.New("taskforge: result_ref required")
+	ErrReasonRequired    = errors.New("taskforge: reason required")
+	ErrAssigneeRequired  = errors.New("taskforge: assignee required")
+)
+
+// Store is the TaskForge work-DB access layer.
+type Store struct {
+	DB  *sql.DB
+	Now func() time.Time
+}
+
+func NewStore(db *sql.DB) *Store {
+	return &Store{DB: db, Now: func() time.Time { return time.Now().UTC() }}
+}
+
+func (s *Store) now() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now().UTC()
+}
+
+type CreateTaskInput struct {
+	ID              string
+	ProjectUID      string
+	ExecutingTeamID string
+	Title           string
+	Description     string
+	Priority        int
+	ActorType       string
+	ActorID         string
+}
+
+type TransitionInput struct {
+	TaskID        string
+	Action        string
+	ActorType     string
+	ActorID       string
+	ExpectVersion int64
+	AssigneeType  string
+	AssigneeID    string
+	ResultRef     string
+	Reason        string
+	LeaseID       string
+	LeaseTTL      time.Duration
+}
+
+type transitionRule struct {
+	from   []string
+	to     string
+	kind   string
+	actors []string
+}
+
+var transitionRules = map[string]transitionRule{
+	"prepare": {from: []string{"planned"}, to: "prepared", kind: "prepared", actors: []string{"leader", "worker"}},
+	"assign":  {from: []string{"planned", "prepared"}, to: "assigned", kind: "assigned", actors: []string{"human", "leader"}},
+	"claim":   {from: []string{"planned", "assigned"}, to: "in_progress", kind: "claimed", actors: []string{"leader", "worker"}},
+	"submit":  {from: []string{"planned", "assigned", "in_progress"}, to: "submitted", kind: "submitted", actors: []string{"worker"}},
+	"accept":  {from: []string{"submitted"}, to: "completed", kind: "accepted", actors: []string{"human", "leader"}},
+	"reject":  {from: []string{"submitted"}, to: "revision", kind: "rejected", actors: []string{"human", "leader"}},
+	"block":   {from: []string{"submitted"}, to: "blocked", kind: "blocked", actors: []string{"human", "leader", "worker"}},
+	"cancel":  {from: []string{"planned", "prepared", "assigned", "in_progress", "submitted"}, to: "cancelled", kind: "cancelled", actors: []string{"human", "leader", "worker"}},
+}
+
+func contains(list []string, value string) bool {
+	for _, item := range list {
+		if item == value {
+			return true
+		}
+	}
+	return false
+}
+
+func newID(prefix string) (string, error) {
+	buf := make([]byte, 12)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return prefix + hex.EncodeToString(buf), nil
+}
+
+// CreateTask inserts a planned task and its created event.
+func (s *Store) CreateTask(ctx context.Context, in CreateTaskInput) (*Task, error) {
+	if in.ProjectUID == "" || in.Title == "" {
+		return nil, errors.New("taskforge: project_uid and title are required")
+	}
+	now := s.now()
+	taskID := in.ID
+	if taskID == "" {
+		generated, err := newID("task-")
+		if err != nil {
+			return nil, err
+		}
+		taskID = generated
+	}
+	priority := in.Priority
+	if priority == 0 {
+		priority = 3
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("taskforge: begin: %w", err)
+	}
+	defer tx.Rollback()
+
+	var projectStatus string
+	err = tx.QueryRowContext(ctx, "SELECT status FROM projects WHERE project_uid = ? FOR UPDATE", in.ProjectUID).Scan(&projectStatus)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("taskforge: lock project: %w", err)
+	}
+	if projectStatus != "active" {
+		return nil, ErrProjectInactive
+	}
+	if _, err := tx.ExecContext(ctx,
+		"INSERT INTO tasks (id, project_uid, executing_team_id, title, description, status, priority, creator_type, creator_id, version, created_at, updated_at) "+
+			"VALUES (?, ?, NULLIF(?, ''), ?, ?, 'planned', ?, NULLIF(?, ''), NULLIF(?, ''), 1, ?, ?)",
+		taskID, in.ProjectUID, in.ExecutingTeamID, in.Title, in.Description, priority, in.ActorType, in.ActorID, now, now); err != nil {
+		return nil, fmt.Errorf("taskforge: insert task: %w", err)
+	}
+	if err := appendEvent(ctx, tx, taskID, in.ProjectUID, in.ExecutingTeamID, 1, "created", "", "planned", in.ActorType, in.ActorID, nil, now); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("taskforge: commit: %w", err)
+	}
+	return s.GetTask(ctx, taskID)
+}
+
+// Task is the subset the store returns.
+type Task struct {
+	ID              string
+	ProjectUID      string
+	ExecutingTeamID string
+	Title           string
+	Description     string
+	Status          string
+	Priority        int
+	AssigneeType    string
+	AssigneeID      string
+	ResultRef       string
+	DecisionStatus  string
+	BlockedReason   string
+	LeaseID         string
+	LeaseHolderType string
+	LeaseHolderID   string
+	LeaseUntil      *time.Time
+	Attempt         int64
+	Version         int64
+}
+
+const taskSelect = `SELECT id, project_uid, COALESCE(executing_team_id,''), title, COALESCE(description,''), status, priority,
+       COALESCE(assignee_type,''), COALESCE(assignee_id,''), COALESCE(result_ref,''), COALESCE(decision_status,''), COALESCE(blocked_reason,''),
+       COALESCE(lease_id,''), COALESCE(lease_holder_type,''), COALESCE(lease_holder_id,''), lease_until, attempt, version
+FROM tasks WHERE id = ?`
+
+func scanTask(row *sql.Row) (*Task, error) {
+	t := &Task{}
+	var leaseUntil sql.NullTime
+	err := row.Scan(&t.ID, &t.ProjectUID, &t.ExecutingTeamID, &t.Title, &t.Description, &t.Status, &t.Priority,
+		&t.AssigneeType, &t.AssigneeID, &t.ResultRef, &t.DecisionStatus, &t.BlockedReason,
+		&t.LeaseID, &t.LeaseHolderType, &t.LeaseHolderID, &leaseUntil, &t.Attempt, &t.Version)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if leaseUntil.Valid {
+		value := leaseUntil.Time
+		t.LeaseUntil = &value
+	}
+	return t, nil
+}
+
+func (s *Store) GetTask(ctx context.Context, taskID string) (*Task, error) {
+	t, err := scanTask(s.DB.QueryRowContext(ctx, taskSelect, taskID))
+	if err != nil {
+		return nil, fmt.Errorf("taskforge: get task %q: %w", taskID, err)
+	}
+	return t, nil
+}
+
+// Transition applies one action atomically: status/version update, optional
+// lease/result/assignee fields, and one task_events row (new per-task seq).
+func (s *Store) Transition(ctx context.Context, in TransitionInput) (*Task, error) {
+	rule, ok := transitionRules[in.Action]
+	if !ok {
+		return nil, ErrInvalidTransition
+	}
+	if !contains(rule.actors, in.ActorType) {
+		return nil, ErrActorNotAllowed
+	}
+	now := s.now()
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("taskforge: begin: %w", err)
+	}
+	defer tx.Rollback()
+
+	var (
+		status, projectUID, teamID, assigneeType, assigneeID string
+		leaseID, leaseHolderType, leaseHolderID              string
+		version                                              int64
+		leaseUntil                                           sql.NullTime
+	)
+	err = tx.QueryRowContext(ctx,
+		`SELECT status, version, project_uid, COALESCE(executing_team_id,''), COALESCE(assignee_type,''), COALESCE(assignee_id,''),
+		        COALESCE(lease_id,''), COALESCE(lease_holder_type,''), COALESCE(lease_holder_id,''), lease_until
+		 FROM tasks WHERE id = ? FOR UPDATE`, in.TaskID).
+		Scan(&status, &version, &projectUID, &teamID, &assigneeType, &assigneeID, &leaseID, &leaseHolderType, &leaseHolderID, &leaseUntil)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("taskforge: lock task: %w", err)
+	}
+	if !contains(rule.from, status) {
+		return nil, fmt.Errorf("%w: %s -> %s (%s)", ErrInvalidTransition, status, rule.to, in.Action)
+	}
+	if in.ExpectVersion > 0 && in.ExpectVersion != version {
+		return nil, ErrVersionConflict
+	}
+
+	updates := []string{"status = ?", "version = version + 1", "updated_at = ?"}
+	args := []any{rule.to, now}
+	switch in.Action {
+	case "assign":
+		if in.AssigneeID == "" {
+			return nil, ErrAssigneeRequired
+		}
+		updates = append(updates, "assignee_type = NULLIF(?, '')", "assignee_id = NULLIF(?, '')")
+		args = append(args, in.AssigneeType, in.AssigneeID)
+		assigneeType, assigneeID = in.AssigneeType, in.AssigneeID
+	case "claim":
+		if status == "assigned" && assigneeID != "" && in.ActorID != assigneeID {
+			return nil, ErrNotAssignee
+		}
+		holder := in.ActorID
+		if holder == "" {
+			holder = in.AssigneeID
+		}
+		newLease, err := newID("lease-")
+		if err != nil {
+			return nil, err
+		}
+		ttl := in.LeaseTTL
+		if ttl <= 0 {
+			ttl = 5 * time.Minute
+		}
+		until := now.Add(ttl)
+		updates = append(updates,
+			"lease_id = ?", "lease_holder_type = NULLIF(?, '')", "lease_holder_id = NULLIF(?, '')",
+			"lease_until = ?", "attempt = attempt + 1")
+		args = append(args, newLease, in.ActorType, holder, until)
+		leaseID, leaseHolderType, leaseHolderID = newLease, in.ActorType, holder
+		leaseUntil = sql.NullTime{Time: until, Valid: true}
+	case "submit":
+		if in.ResultRef == "" {
+			return nil, ErrResultRequired
+		}
+		if leaseID == "" {
+			return nil, ErrLeaseRequired
+		}
+		if in.LeaseID != "" && in.LeaseID != leaseID {
+			return nil, ErrLeaseMismatch
+		}
+		if in.ActorID != "" && leaseHolderID != "" && in.ActorID != leaseHolderID {
+			return nil, ErrLeaseMismatch
+		}
+		if leaseUntil.Valid && now.After(leaseUntil.Time) {
+			return nil, ErrLeaseExpired
+		}
+		updates = append(updates, "result_ref = ?", "lease_id = NULL", "lease_holder_type = NULL",
+			"lease_holder_id = NULL", "lease_until = NULL")
+		args = append(args, in.ResultRef)
+		leaseID, leaseHolderType, leaseHolderID = "", "", ""
+		leaseUntil = sql.NullTime{}
+	case "reject", "block":
+		if in.Reason == "" {
+			return nil, ErrReasonRequired
+		}
+		updates = append(updates, "blocked_reason = ?", "decision_status = ?")
+		args = append(args, in.Reason, in.Action+"ed")
+		updates = append(updates, "lease_id = NULL", "lease_holder_type = NULL", "lease_holder_id = NULL", "lease_until = NULL")
+		leaseID, leaseHolderType, leaseHolderID = "", "", ""
+		leaseUntil = sql.NullTime{}
+	case "accept", "cancel":
+		updates = append(updates, "lease_id = NULL", "lease_holder_type = NULL", "lease_holder_id = NULL", "lease_until = NULL")
+		leaseID, leaseHolderType, leaseHolderID = "", "", ""
+		leaseUntil = sql.NullTime{}
+		if in.Action == "accept" {
+			updates = append(updates, "decision_status = 'accepted'")
+		} else if in.Reason != "" {
+			updates = append(updates, "blocked_reason = ?")
+			args = append(args, in.Reason)
+		}
+	}
+	args = append(args, in.TaskID, version)
+	res, err := tx.ExecContext(ctx, "UPDATE tasks SET "+joinUpdates(updates)+" WHERE id = ? AND version = ?", args...)
+	if err != nil {
+		return nil, fmt.Errorf("taskforge: update task: %w", err)
+	}
+	if affected, _ := res.RowsAffected(); affected != 1 {
+		return nil, ErrVersionConflict
+	}
+
+	seq, err := nextSeq(ctx, tx, in.TaskID)
+	if err != nil {
+		return nil, err
+	}
+	payload := map[string]any{"action": in.Action}
+	if in.Reason != "" {
+		payload["reason"] = in.Reason
+	}
+	if in.ResultRef != "" {
+		payload["result_ref"] = in.ResultRef
+	}
+	if in.LeaseID != "" || leaseID != "" {
+		payload["lease_id"] = leaseID
+	}
+	if in.AssigneeID != "" {
+		payload["assignee_id"] = in.AssigneeID
+	}
+	if err := appendEvent(ctx, tx, in.TaskID, projectUID, teamID, seq, rule.kind, status, rule.to, in.ActorType, in.ActorID, payload, now); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("taskforge: commit: %w", err)
+	}
+	return s.GetTask(ctx, in.TaskID)
+}
+
+func joinUpdates(updates []string) string {
+	out := ""
+	for i, update := range updates {
+		if i > 0 {
+			out += ", "
+		}
+		out += update
+	}
+	return out
+}
+
+func nextSeq(ctx context.Context, tx *sql.Tx, taskID string) (int64, error) {
+	var seq int64
+	if err := tx.QueryRowContext(ctx,
+		"SELECT COALESCE(MAX(seq), 0) + 1 FROM task_events WHERE task_id = ?", taskID).Scan(&seq); err != nil {
+		return 0, fmt.Errorf("taskforge: next event seq: %w", err)
+	}
+	return seq, nil
+}
+
+func appendEvent(ctx context.Context, tx *sql.Tx, taskID, projectUID, teamID string, seq int64, kind, from, to, actorType, actorID string, payload map[string]any, now time.Time) error {
+	eventID, err := newID("evt-")
+	if err != nil {
+		return err
+	}
+	var payloadJSON []byte
+	if payload != nil {
+		payloadJSON, err = json.Marshal(payload)
+		if err != nil {
+			return fmt.Errorf("taskforge: encode event: %w", err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx,
+		"INSERT INTO task_events (event_id, seq, task_id, team_uid, project_uid, kind, from_status, to_status, actor_type, actor_id, payload_json, source, created_at) "+
+			"VALUES (?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), ?, 'live', ?)",
+		eventID, seq, taskID, teamID, projectUID, kind, from, to, actorType, actorID, payloadJSON, now); err != nil {
+		return fmt.Errorf("taskforge: append event: %w", err)
+	}
+	return nil
+}
