@@ -115,6 +115,10 @@ func (f *fakeStore) UpdateSpec(context.Context, string, Spec, int64, *AuditMeta)
 	return nil, errors.New("fake: UpdateSpec not implemented")
 }
 
+func (f *fakeStore) SyncSpec(context.Context, string, Spec, int64, *AuditMeta) (*Worker, error) {
+	return nil, errors.New("fake: SyncSpec not implemented")
+}
+
 func (f *fakeStore) UpdateStatus(context.Context, string, Observed, int64) (bool, error) {
 	return false, errors.New("fake: UpdateStatus not implemented")
 }
@@ -411,7 +415,7 @@ func TestHandlerCreate(t *testing.T) {
 		if resp.Phase != "Pending" || resp.State != "Running" || !resp.ContainerManaged {
 			t.Fatalf("defaults = phase:%q state:%q managed:%v", resp.Phase, resp.State, resp.ContainerManaged)
 		}
-		if store.createCalls != 1 || store.lastAudit == nil || store.lastAudit.Action != "create" {
+		if store.createCalls != 1 || store.lastAudit == nil || store.lastAudit.Action != "worker.create" {
 			t.Fatalf("store create calls=%d audit=%+v", store.createCalls, store.lastAudit)
 		}
 		if store.lastAudit.ActorID != "admin" || store.lastAudit.ActorType != "admin" {
@@ -490,7 +494,7 @@ func TestHandlerCreate(t *testing.T) {
 			t.Fatalf("create calls = %d", store.createCalls)
 		}
 		calls := aud.snapshot()
-		if len(calls) != 1 || calls[0].Code != httputil.CodeInvalidName || calls[0].Action != "create" {
+		if len(calls) != 1 || calls[0].Code != httputil.CodeInvalidName || calls[0].Action != "worker.create" {
 			t.Fatalf("audit denies = %+v", calls)
 		}
 	})
@@ -675,7 +679,7 @@ func TestHandlerListFields(t *testing.T) {
 		banKeys  []string
 	}{
 		{name: "all", query: "", wantKeys: []string{"name", "phase", "containerManaged", "model", "env"}, banKeys: nil},
-		{name: "spec", query: "?fields=spec", wantKeys: []string{"name", "containerManaged", "model", "team", "exposedPorts"}, banKeys: []string{"phase", "modelProvider", "env", "soul"}},
+		{name: "spec", query: "?fields=spec", wantKeys: []string{"name", "containerManaged", "model", "team"}, banKeys: []string{"phase", "modelProvider", "env", "soul", "exposedPorts"}},
 		{name: "status", query: "?fields=status", wantKeys: []string{"name", "phase", "containerState"}, banKeys: []string{"containerManaged", "model", "env"}},
 		{name: "spec,status", query: "?fields=spec,status", wantKeys: []string{"name", "phase", "containerManaged", "model", "containerState"}, banKeys: []string{"env", "soul"}},
 		{name: "all token", query: "?fields=all", wantKeys: []string{"name", "phase", "containerManaged"}, banKeys: nil},
@@ -877,7 +881,7 @@ func TestHandlerGet(t *testing.T) {
 	calls := aud.snapshot()
 	found := false
 	for _, c := range calls {
-		if c.Action == "get" && c.Code == httputil.CodeNotFound {
+		if c.Action == "worker.get" && c.Code == httputil.CodeNotFound {
 			found = true
 		}
 	}
@@ -965,4 +969,76 @@ func TestHandlerMethodRouting(t *testing.T) {
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("PUT status = %d, want 405", rec.Code)
 	}
+}
+
+// --- tests: get-by-name cache-aside refresh (58 §1.3) ---
+
+type refreshStore struct {
+	*fakeStore
+	updated int
+	deleted int
+}
+
+func (r *refreshStore) UpdateStatus(context.Context, string, Observed, int64) (bool, error) {
+	r.updated++
+	return true, nil
+}
+
+func (r *refreshStore) SoftDelete(context.Context, string, int64, *AuditMeta) error {
+	r.deleted++
+	return nil
+}
+
+func newRefreshHandler(t *testing.T, resolve ExecutionResolver) (*Handler, *refreshStore) {
+	t.Helper()
+	st := &refreshStore{fakeStore: newFakeStore(hSeedWorker("w1", "team-a"))}
+	return &Handler{
+		Store:            st,
+		Log:              slog.New(slog.NewTextHandler(io.Discard, nil)),
+		ResolveExecution: resolve,
+	}, st
+}
+
+func TestHandlerGetRefreshesFromController(t *testing.T) {
+	t.Run("newer observed state is applied", func(t *testing.T) {
+		h, st := newRefreshHandler(t, func(context.Context, string) (Observed, int64, bool, error) {
+			return Observed{Phase: "Running", ContainerState: "running", AgentStatus: "idle"}, 2, true, nil
+		})
+		rec := hServe(h, http.MethodGet, "/api/v1/workers/w1", "", adminID(), nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("get = %d %s", rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), `"phase":"Running"`) {
+			t.Fatalf("refreshed phase not visible: %s", rec.Body.String())
+		}
+		if st.updated != 1 {
+			t.Fatalf("UpdateStatus calls = %d, want 1", st.updated)
+		}
+	})
+
+	t.Run("controller 404 soft-deletes and returns 404", func(t *testing.T) {
+		h, st := newRefreshHandler(t, func(context.Context, string) (Observed, int64, bool, error) {
+			return Observed{}, 0, false, nil
+		})
+		rec := hServe(h, http.MethodGet, "/api/v1/workers/w1", "", adminID(), nil)
+		if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "not_found") {
+			t.Fatalf("get = %d %s", rec.Code, rec.Body.String())
+		}
+		if st.deleted != 1 {
+			t.Fatalf("SoftDelete calls = %d, want 1", st.deleted)
+		}
+	})
+
+	t.Run("controller unavailable falls back to the row", func(t *testing.T) {
+		h, st := newRefreshHandler(t, func(context.Context, string) (Observed, int64, bool, error) {
+			return Observed{}, 0, false, errors.New("controller down")
+		})
+		rec := hServe(h, http.MethodGet, "/api/v1/workers/w1", "", adminID(), nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("get = %d %s", rec.Code, rec.Body.String())
+		}
+		if st.updated != 0 || st.deleted != 0 {
+			t.Fatalf("unexpected store mutation: updated=%d deleted=%d", st.updated, st.deleted)
+		}
+	})
 }

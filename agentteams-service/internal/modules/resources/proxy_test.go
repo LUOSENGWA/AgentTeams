@@ -77,7 +77,13 @@ func (s *proxyStore) List(context.Context, ListFilter) ([]*Worker, error) {
 	return nil, errProxyFakeUnused
 }
 
-func (s *proxyStore) UpdateSpec(_ context.Context, name string, spec Spec, expectedVersion int64, a *AuditMeta) (*Worker, error) {
+// The proxy uses SyncSpec (generation-only event); UpdateSpec is kept so the
+// fake still satisfies Store for any other call site.
+func (s *proxyStore) UpdateSpec(ctx context.Context, name string, spec Spec, expectedVersion int64, a *AuditMeta) (*Worker, error) {
+	return s.SyncSpec(ctx, name, spec, expectedVersion, a)
+}
+
+func (s *proxyStore) SyncSpec(_ context.Context, name string, spec Spec, expectedVersion int64, a *AuditMeta) (*Worker, error) {
 	s.updateSpecCalls = append(s.updateSpecCalls, updateSpecCall{name: name, spec: spec, expectedVersion: expectedVersion, audit: a})
 	if len(s.updateSpecErrs) > 0 {
 		err := s.updateSpecErrs[0]
@@ -210,7 +216,7 @@ func proxyServe(p *Proxy, method, target, body string, caller *identity.Identity
 
 // proxyPutResponse is the 2xx PUT body: a full WorkerResponse (43 fields,
 // controller types.go:92-146) carrying every spec field the proxy syncs.
-const proxyPutResponse = `{"envEditable":true,"env":{"FOO":"bar"},"name":"w1","workerName":"Worker One","phase":"Pending","containerManaged":true,"state":"Running","model":"qwen3-max","modelProvider":"apig-prod","subagentModel":"qwen3-mini","llmStreamFirstContentTimeout":"300s","llmStreamIdleTimeout":"300s","llmMaxRetries":"3","llmBackoffBase":"1s","llmBackoffCap":"30s","llmMaxConcurrent":"4","llmMaxQpm":"60","llmRateLimitPause":"5s","llmRateLimitJitter":"0.5s","llmAcquireTimeout":"10s","runtime":"qwenpaw","image":"img:v2","identity":"ident-2","soul":"new soul","agents":"new agents","skills":["s2"],"mcpServers":[{"name":"m2"}],"package":"pkg2","backendRuntime":"","channelPolicy":{"dm":"allow"},"containerState":"","matrixUserID":"","roomID":"","message":"","lastActiveAt":"","agentStatus":"","lastRunAt":"","lastFinishAt":"","exposedPorts":[{"port":8080,"domain":"w1.example.com"}],"team":"team-a","role":""}`
+const proxyPutResponse = `{"envEditable":true,"env":{"FOO":"new","BAR":"baz"},"name":"w1","workerName":"Worker One","phase":"Pending","containerManaged":true,"state":"Running","model":"qwen3-max","modelProvider":"apig-prod","subagentModel":"qwen3-mini","llmStreamFirstContentTimeout":"300s","llmStreamIdleTimeout":"300s","llmMaxRetries":"3","llmBackoffBase":"1s","llmBackoffCap":"30s","llmMaxConcurrent":"4","llmMaxQpm":"60","llmRateLimitPause":"5s","llmRateLimitJitter":"0.5s","llmAcquireTimeout":"10s","runtime":"qwenpaw","image":"img:v2","identity":"ident-2","soul":"new soul","agents":"new agents","skills":["s2"],"mcpServers":[{"name":"m2"}],"package":"pkg2","backendRuntime":"","channelPolicy":{"dm":"allow"},"containerState":"","matrixUserID":"","roomID":"","message":"","lastActiveAt":"","agentStatus":"","lastRunAt":"","lastFinishAt":"","exposedPorts":[{"port":8080,"domain":"w1.example.com"}],"team":"team-a","role":""}`
 
 // sealedProxyWorker seeds a worker with DB-owned spec fields the sync must
 // preserve: team_slug, expose, resources, env, remote skills. package /
@@ -347,8 +353,10 @@ func TestProxyPutForwardsAndSyncsSpec(t *testing.T) {
 	if spec.PackageRef != "pkg2" || !spec.ContainerManaged || spec.DesiredState != "Running" {
 		t.Fatalf("synced scalar fields not applied: %+v", spec)
 	}
-	if spec.Env["FOO"] != "bar" {
-		t.Fatalf("spec.Env = %v, want the stored env", spec.Env)
+	// An admin PUT echoes env; the write-through must adopt it (the old row
+	// value would be stale, not authoritative).
+	if spec.Env["FOO"] != "new" || spec.Env["BAR"] != "baz" {
+		t.Fatalf("spec.Env = %v, want the controller-echoed env", spec.Env)
 	}
 
 	// Audit: who, which worker, which action.

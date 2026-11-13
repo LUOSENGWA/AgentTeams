@@ -178,8 +178,10 @@ func TestResponseProjectionRules(t *testing.T) {
 	if human.ModelProvider != "apig-qwen" {
 		t.Fatalf("modelProvider = %q", human.ModelProvider)
 	}
-	if len(human.ExposedPorts) != 1 || human.ExposedPorts[0] != (ExposedPortInfo{Port: 8080}) {
-		t.Fatalf("exposedPorts = %+v, want [{8080 }]", human.ExposedPorts)
+	// R1 has no observed-ports column: exposedPorts is always omitted, as the
+	// controller does before reconcile populates status.exposedPorts (58 §11 I14).
+	if human.ExposedPorts != nil {
+		t.Fatalf("exposedPorts = %+v, want nil", human.ExposedPorts)
 	}
 	if human.LastActiveAt != "2026-01-02T03:04:05.123456Z" {
 		t.Fatalf("lastActiveAt = %q", human.LastActiveAt)
@@ -218,21 +220,5 @@ func TestResponseBytesTrailingNewline(t *testing.T) {
 	}
 	if round.Name != "w1" || round.Phase != "Pending" {
 		t.Fatalf("round-trip = %+v", round)
-	}
-}
-
-func TestParseExposedPorts(t *testing.T) {
-	if got := parseExposedPorts(nil); got != nil {
-		t.Fatalf("nil expose = %+v", got)
-	}
-	if got := parseExposedPorts(json.RawMessage(`[]`)); got != nil {
-		t.Fatalf("empty expose = %+v", got)
-	}
-	if got := parseExposedPorts(json.RawMessage(`not-json`)); got != nil {
-		t.Fatalf("invalid expose = %+v", got)
-	}
-	got := parseExposedPorts(json.RawMessage(`[{"port":9090,"domain":"w.example.com"}]`))
-	if len(got) != 1 || got[0].Port != 9090 || got[0].Domain != "w.example.com" {
-		t.Fatalf("status-shape expose = %+v", got)
 	}
 }

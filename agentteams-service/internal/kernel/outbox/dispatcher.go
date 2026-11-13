@@ -35,6 +35,7 @@ const (
 	// ops.outbox.event_type values (58 §4.2).
 	eventProvision   = "provision"
 	eventUpdate      = "update"
+	eventSync        = "sync"
 	eventDeprovision = "deprovision"
 
 	// statusPending, statusPublished, statusFailed and statusDead are the
@@ -52,8 +53,8 @@ const (
 // EventClient is the delivery surface the dispatcher needs. *adapter.Client
 // is the production implementation.
 type EventClient interface {
-	Provision(ctx context.Context, name string, generation int64, spec json.RawMessage) error
-	Deprovision(ctx context.Context, name string, generation int64) error
+	Provision(ctx context.Context, name string, generation int64, spec json.RawMessage, incarnation string) error
+	Deprovision(ctx context.Context, name string, generation int64, incarnation string) error
 }
 
 // Compile-time contract: the controller adapter satisfies EventClient.
@@ -194,7 +195,7 @@ func (d *Dispatcher) Tick(ctx context.Context) (int, error) {
 // that is the only failure the caller must surface.
 func (d *Dispatcher) dispatch(ctx context.Context, ev pendingEvent, now time.Time) (bool, error) {
 	switch ev.eventType {
-	case eventProvision, eventUpdate, eventDeprovision:
+	case eventProvision, eventUpdate, eventSync, eventDeprovision:
 	default:
 		// An unknown event type can never become deliverable: dead-letter it
 		// immediately instead of burning the retry budget.
@@ -235,9 +236,10 @@ func (d *Dispatcher) dispatch(ctx context.Context, ev pendingEvent, now time.Tim
 // taken from the row, not the payload, so a malformed body cannot retarget
 // the delivery.
 type payload struct {
-	Name       string          `json:"name"`
-	Generation int64           `json:"generation"`
-	Spec       json.RawMessage `json:"spec,omitempty"`
+	Name        string          `json:"name"`
+	Generation  int64           `json:"generation"`
+	Incarnation string          `json:"incarnation,omitempty"`
+	Spec        json.RawMessage `json:"spec,omitempty"`
 }
 
 func decodePayload(raw []byte) (payload, error) {
@@ -252,9 +254,13 @@ func decodePayload(raw []byte) (payload, error) {
 func (d *Dispatcher) deliver(ctx context.Context, ev pendingEvent, p payload) error {
 	switch ev.eventType {
 	case eventProvision, eventUpdate:
-		return d.Client.Provision(ctx, ev.workerName, ev.generation, p.Spec)
+		return d.Client.Provision(ctx, ev.workerName, ev.generation, p.Spec, p.Incarnation)
+	case eventSync:
+		// Generation/incarnation bookkeeping only: the controller already
+		// applied the proxied write, so no spec may be sent.
+		return d.Client.Provision(ctx, ev.workerName, ev.generation, nil, p.Incarnation)
 	case eventDeprovision:
-		return d.Client.Deprovision(ctx, ev.workerName, ev.generation)
+		return d.Client.Deprovision(ctx, ev.workerName, ev.generation, p.Incarnation)
 	default:
 		return fmt.Errorf("unknown event type %q", ev.eventType)
 	}

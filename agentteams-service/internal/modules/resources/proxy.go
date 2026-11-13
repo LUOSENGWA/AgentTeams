@@ -240,7 +240,7 @@ func (p *Proxy) syncSpec(r *http.Request, name string, body []byte) {
 			return
 		}
 		spec := specWithResponse(cur.Spec(), resp)
-		if _, err := p.Store.UpdateSpec(ctx, name, spec, cur.Version, audit); err != nil {
+		if _, err := p.Store.SyncSpec(ctx, name, spec, cur.Version, audit); err != nil {
 			if errors.Is(err, ErrConflict) {
 				p.logger().Warn("proxy: write-through sync conflict; recomputing",
 					"worker", name, "attempt", attempt+1, "request_id", requestID(r))
@@ -273,6 +273,12 @@ func specWithResponse(cur Spec, resp WorkerResponse) Spec {
 	cur.PackageRef = resp.Package
 	cur.ContainerManaged = resp.ContainerManaged
 	cur.DesiredState = resp.State
+	// env is echoed only to callers allowed to manage it; nil means "not
+	// visible to this caller", never "empty", so a non-admin PUT must not
+	// wipe the stored environment.
+	if resp.Env != nil {
+		cur.Env = resp.Env
+	}
 
 	cur.LLMStreamFirstContentTimeout = resp.LlmStreamFirstContentTimeout
 	cur.LLMStreamIdleTimeout = resp.LlmStreamIdleTimeout

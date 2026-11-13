@@ -60,7 +60,7 @@ func TestProvisionRequestShape(t *testing.T) {
 	c.RequestID = func() string { return "req-1" }
 
 	spec := json.RawMessage(`{"runtime":"openclaw","model":"qwen3"}`)
-	if err := c.Provision(context.Background(), "w1", 7, spec); err != nil {
+	if err := c.Provision(context.Background(), "w1", 7, spec, "inc-1"); err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
 
@@ -110,7 +110,7 @@ func TestDeprovisionRequestShape(t *testing.T) {
 	fc := newFakeController(t, http.StatusOK, "")
 	c := New(fc.srv.URL, "tok")
 
-	if err := c.Deprovision(context.Background(), "w2", 3); err != nil {
+	if err := c.Deprovision(context.Background(), "w2", 3, "inc-2"); err != nil {
 		t.Fatalf("Deprovision: %v", err)
 	}
 	got := <-fc.seen
@@ -289,8 +289,8 @@ func TestStatusMapping(t *testing.T) {
 		name string
 		call func(c *Client) error
 	}{
-		{"provision", func(c *Client) error { return c.Provision(context.Background(), "w1", 1, nil) }},
-		{"deprovision", func(c *Client) error { return c.Deprovision(context.Background(), "w1", 1) }},
+		{"provision", func(c *Client) error { return c.Provision(context.Background(), "w1", 1, nil, "") }},
+		{"deprovision", func(c *Client) error { return c.Deprovision(context.Background(), "w1", 1, "") }},
 		{"execution", func(c *Client) error { _, err := c.Execution(context.Background(), "w1"); return err }},
 		{"token-review", func(c *Client) error { _, err := c.TokenReview(context.Background(), "tok"); return err }},
 	}
@@ -346,7 +346,7 @@ func TestUpstreamErrorKeepsCauseAndBody(t *testing.T) {
 	fc := newFakeController(t, http.StatusInternalServerError, `{"error":"etcd is down"}`)
 	c := New(fc.srv.URL, "tok")
 
-	err := c.Provision(context.Background(), "w1", 1, nil)
+	err := c.Provision(context.Background(), "w1", 1, nil, "")
 	if !errors.Is(err, ErrUpstream) {
 		t.Fatalf("err = %v, want ErrUpstream", err)
 	}

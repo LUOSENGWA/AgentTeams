@@ -56,6 +56,12 @@ type Cache struct {
 
 	mu      sync.Mutex
 	entries map[string]entry
+	// Sweep bounds memory for tokens that are never seen again: every
+	// sweepEvery inserted/reviewed tokens, expired entries are dropped.
+	// The TTL is 60s, so a busy service would otherwise accumulate one
+	// dead entry per distinct bearer token forever.
+	sweepEvery uint64
+	resolves   uint64
 }
 
 // entry is one cached identity plus its expiry instant.
@@ -111,6 +117,17 @@ func (c *Cache) Resolve(ctx context.Context, token string) (*Identity, error) {
 		c.entries = make(map[string]entry)
 	}
 	c.entries[key] = entry{identity: cloneIdentity(resolved), expires: now.Add(c.ttl())}
+	if c.sweepEvery == 0 {
+		c.sweepEvery = 256
+	}
+	c.resolves++
+	if c.resolves%c.sweepEvery == 0 {
+		for k, e := range c.entries {
+			if !now.Before(e.expires) {
+				delete(c.entries, k)
+			}
+		}
+	}
 	c.mu.Unlock()
 
 	return cloneIdentity(resolved), nil

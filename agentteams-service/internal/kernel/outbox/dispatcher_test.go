@@ -23,14 +23,16 @@ import (
 var dispatcherNow = time.Date(2026, 11, 13, 10, 30, 0, 0, time.UTC)
 
 type provisionCall struct {
-	name       string
-	generation int64
-	spec       json.RawMessage
+	name        string
+	generation  int64
+	spec        json.RawMessage
+	incarnation string
 }
 
 type deprovisionCall struct {
-	name       string
-	generation int64
+	name        string
+	generation  int64
+	incarnation string
 }
 
 // fakeEventClient records deliveries and returns the configured errors.
@@ -41,8 +43,8 @@ type fakeEventClient struct {
 	deprovisions   []deprovisionCall
 }
 
-func (f *fakeEventClient) Provision(_ context.Context, name string, generation int64, spec json.RawMessage) error {
-	f.provisions = append(f.provisions, provisionCall{name: name, generation: generation, spec: spec})
+func (f *fakeEventClient) Provision(_ context.Context, name string, generation int64, spec json.RawMessage, incarnation string) error {
+	f.provisions = append(f.provisions, provisionCall{name: name, generation: generation, spec: spec, incarnation: incarnation})
 	if len(f.provisionErrs) == 0 {
 		return nil
 	}
@@ -51,8 +53,8 @@ func (f *fakeEventClient) Provision(_ context.Context, name string, generation i
 	return err
 }
 
-func (f *fakeEventClient) Deprovision(_ context.Context, name string, generation int64) error {
-	f.deprovisions = append(f.deprovisions, deprovisionCall{name: name, generation: generation})
+func (f *fakeEventClient) Deprovision(_ context.Context, name string, generation int64, incarnation string) error {
+	f.deprovisions = append(f.deprovisions, deprovisionCall{name: name, generation: generation, incarnation: incarnation})
 	return f.deprovisionErr
 }
 

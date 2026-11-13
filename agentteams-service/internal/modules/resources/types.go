@@ -218,6 +218,13 @@ type Store interface {
 	Get(ctx context.Context, name string) (*Worker, error)
 	List(ctx context.Context, f ListFilter) ([]*Worker, error)
 	UpdateSpec(ctx context.Context, name string, spec Spec, expectedVersion int64, a *AuditMeta) (*Worker, error)
+	// SyncSpec applies the same optimistic-lock/generation logic as
+	// UpdateSpec, but emits a generation-only "sync" outbox event instead of
+	// an "update" carrying the spec. The transparent proxy uses it after a
+	// controller PUT: the controller already applied the change, and
+	// re-sending the service's possibly-partial view of the spec would revert
+	// fields it cannot read back (58 §11 I16).
+	SyncSpec(ctx context.Context, name string, spec Spec, expectedVersion int64, a *AuditMeta) (*Worker, error)
 	// UpdateStatus applies observed fields only when the row generation is
 	// <= generation (out-of-order callbacks are discarded). It reports
 	// whether the row was updated.

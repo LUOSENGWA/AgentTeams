@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -397,4 +398,36 @@ func TestCacheConcurrent(t *testing.T) {
 	if calls := r.count(); calls < 1 || calls > goroutines {
 		t.Fatalf("reviewer calls = %d, want between 1 and %d", calls, goroutines)
 	}
+}
+
+// TestCacheSweepsExpiredEntries bounds memory: after sweepEvery reviews the
+// cache drops expired entries instead of accumulating one per token.
+func TestCacheSweepsExpiredEntries(t *testing.T) {
+	now := time.Date(2026, 11, 13, 0, 0, 0, 0, time.UTC)
+	c := &Cache{
+		Reviewer: fuzzReviewer{},
+		TTL:      time.Second,
+		Now:      func() time.Time { return now },
+	}
+	for i := 0; i < 255; i++ {
+		if _, err := c.Resolve(context.Background(), "token-"+strconv.Itoa(i)); err != nil {
+			t.Fatalf("resolve %d: %v", i, err)
+		}
+	}
+	if got := len(c.entries); got != 255 {
+		t.Fatalf("entries = %d, want 255", got)
+	}
+	now = now.Add(2 * time.Second) // everything above is now expired
+	if _, err := c.Resolve(context.Background(), "fresh-token"); err != nil {
+		t.Fatalf("resolve fresh: %v", err)
+	}
+	if got := len(c.entries); got != 1 {
+		t.Fatalf("entries after sweep = %d, want 1", got)
+	}
+}
+
+type fuzzReviewer struct{}
+
+func (fuzzReviewer) TokenReview(ctx context.Context, token string) (*Identity, error) {
+	return &Identity{Role: RoleAdmin, Username: token}, nil
 }

@@ -135,16 +135,18 @@ type Execution struct {
 // service owns (58 §4.1). The controller is idempotent on (name, generation),
 // so redelivery from ops.outbox is safe (58 §5).
 type provisionRequest struct {
-	Name       string          `json:"name"`
-	Generation int64           `json:"generation"`
-	Spec       json.RawMessage `json:"spec,omitempty"`
+	Name        string          `json:"name"`
+	Generation  int64           `json:"generation"`
+	Incarnation string          `json:"incarnation,omitempty"`
+	Spec        json.RawMessage `json:"spec,omitempty"`
 }
 
 // deprovisionRequest is the deprovision payload; idempotent exactly like
 // provision.
 type deprovisionRequest struct {
-	Name       string `json:"name"`
-	Generation int64  `json:"generation"`
+	Name        string `json:"name"`
+	Generation  int64  `json:"generation"`
+	Incarnation string `json:"incarnation,omitempty"`
 }
 
 // tokenReviewRequest is the body of POST /internal/v1/token-review.
@@ -155,16 +157,16 @@ type tokenReviewRequest struct {
 // Provision asks the controller to execute the desired spec for
 // (name, generation): container, Matrix identity and storage. The route is
 // idempotent on that pair, so the outbox dispatcher may redeliver it.
-func (c *Client) Provision(ctx context.Context, name string, generation int64, spec json.RawMessage) error {
-	req := provisionRequest{Name: name, Generation: generation, Spec: spec}
+func (c *Client) Provision(ctx context.Context, name string, generation int64, spec json.RawMessage, incarnation string) error {
+	req := provisionRequest{Name: name, Generation: generation, Incarnation: incarnation, Spec: spec}
 	op := fmt.Sprintf("provision %q", name)
 	return c.do(ctx, op, http.MethodPost, workerPath(name, "provision"), req, nil)
 }
 
 // Deprovision asks the controller to stop the container and revoke the
 // worker's credentials. Idempotent on (name, generation).
-func (c *Client) Deprovision(ctx context.Context, name string, generation int64) error {
-	req := deprovisionRequest{Name: name, Generation: generation}
+func (c *Client) Deprovision(ctx context.Context, name string, generation int64, incarnation string) error {
+	req := deprovisionRequest{Name: name, Generation: generation, Incarnation: incarnation}
 	op := fmt.Sprintf("deprovision %q", name)
 	return c.do(ctx, op, http.MethodPost, workerPath(name, "deprovision"), req, nil)
 }
