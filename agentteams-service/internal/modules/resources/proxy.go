@@ -159,6 +159,11 @@ func (p *Proxy) handleDelete(w http.ResponseWriter, r *http.Request) {
 // not happen, so there is nothing to mirror and no consistency problem.
 func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) (*upstreamResponse, bool) {
 	name := r.PathValue("name")
+	// Defense-in-depth for embedded handlers; the kernel middleware also
+	// caps the body.
+	if r.Body != nil {
+		r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
+	}
 	req, err := http.NewRequestWithContext(r.Context(), r.Method, p.target(name, r.URL.RawQuery), r.Body)
 	if err != nil {
 		p.logger().Error("proxy: build controller request failed",

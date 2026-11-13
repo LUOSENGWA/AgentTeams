@@ -166,6 +166,9 @@ func (s *SQLStore) Create(ctx context.Context, w *Worker, a *AuditMeta) (*Worker
 		}
 		if _, err := tx.ExecContext(ctx, workerInsertSQL, args...); err != nil {
 			if !isDuplicateKey(err) {
+				if isFieldTooLong(err) {
+					return fmt.Errorf("resources: insert worker %q: %w", w.Name, ErrFieldTooLong)
+				}
 				return fmt.Errorf("resources: insert worker %q: %w", w.Name, err)
 			}
 			// The name exists. If the existing row is soft-deleted, reclaim
@@ -181,6 +184,9 @@ func (s *SQLStore) Create(ctx context.Context, w *Worker, a *AuditMeta) (*Worker
 			if _, ierr := tx.ExecContext(ctx, workerInsertSQL, args...); ierr != nil {
 				if isDuplicateKey(ierr) {
 					return fmt.Errorf("resources: create worker %q: %w", w.Name, ErrAlreadyExists)
+				}
+				if isFieldTooLong(ierr) {
+					return fmt.Errorf("resources: insert worker %q: %w", w.Name, ErrFieldTooLong)
 				}
 				return fmt.Errorf("resources: insert worker %q: %w", w.Name, ierr)
 			}
@@ -548,6 +554,14 @@ func auditMeta(a *AuditMeta) AuditMeta {
 func isDuplicateKey(err error) bool {
 	var mysqlErr *mysql.MySQLError
 	return errors.As(err, &mysqlErr) && mysqlErr.Number == 1062
+}
+
+// isFieldTooLong reports MySQL error 1406 (data too long for column). The
+// handler maps it to 400 instead of leaking a 500 for a request that can
+// never succeed.
+func isFieldTooLong(err error) bool {
+	var mysqlErr *mysql.MySQLError
+	return errors.As(err, &mysqlErr) && mysqlErr.Number == 1406
 }
 
 // insertWorkerArgs builds the 47 INSERT arguments in workerColumns order.

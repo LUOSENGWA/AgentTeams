@@ -179,6 +179,12 @@ func run(args []string) int {
 		Addr:              cfg.ListenAddr,
 		Handler:           api.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		// Default is 1 MiB of headers; worker requests carry a bearer token
+		// and small custom headers, so 64 KiB is already generous.
+		MaxHeaderBytes: 64 << 10,
 	}
 	var udsSrv *uds.Server
 	if cfg.UDS != "" {
