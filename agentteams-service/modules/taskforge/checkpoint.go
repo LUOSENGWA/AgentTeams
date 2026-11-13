@@ -55,7 +55,7 @@ func taskState(ctx context.Context, tx *sql.Tx, taskID string) (*Task, error) {
 SELECT id, project_uid, COALESCE(executing_team_id,''), title, COALESCE(description,''), status, priority,
        COALESCE(assignee_type,''), COALESCE(assignee_id,''), COALESCE(result_ref,''), COALESCE(decision_status,''),
        COALESCE(blocked_reason,''), COALESCE(lease_id,''), COALESCE(lease_holder_type,''), COALESCE(lease_holder_id,''),
-       lease_until, attempt, version
+       lease_until, attempt, version, COALESCE(retry_of_task_id,'')
 FROM tasks WHERE id = ? FOR UPDATE`, taskID)
 	return scanTask(row)
 }
