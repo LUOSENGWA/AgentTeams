@@ -11,6 +11,8 @@ import (
 func taskForgeClaims(c *authpkg.CallerIdentity, r *http.Request) taskforge.Claims {
 	actorType := taskforge.ActorHuman
 	switch c.Role {
+	case authpkg.RoleAdmin:
+		actorType = taskforge.ActorSystem
 	case authpkg.RoleManager:
 		actorType = taskforge.ActorManager
 	case authpkg.RoleTeamLeader:
