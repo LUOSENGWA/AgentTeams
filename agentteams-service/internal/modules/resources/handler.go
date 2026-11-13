@@ -104,7 +104,13 @@ type CreateRequest struct {
 
 // --- create ---
 
+// maxRequestBodyBytes is the per-request body cap applied here as well as in
+// the kernel middleware, so an embedded handler (tests, future UDS) cannot
+// buffer an unbounded JSON document.
+const maxRequestBodyBytes = 1 << 20
+
 func (h *Handler) createWorker(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
 	caller := identity.FromContext(r.Context())
 	if caller == nil {
 		h.fail(w, r, nil, "worker.create", http.StatusUnauthorized, httputil.CodeUnauthenticated, "invalid or missing bearer token")
@@ -227,6 +233,9 @@ func (h *Handler) createWorker(w http.ResponseWriter, r *http.Request) {
 			// No Idempotency-Key (or an expired one) and the name exists:
 			// 58 §2 already_exists. Matches writeK8sError's message shape.
 			h.fail(w, r, caller, "worker.create", http.StatusConflict, httputil.CodeAlreadyExists, "create worker: already exists")
+		case errors.Is(err, ErrFieldTooLong):
+			// A field exceeded its column width; retrying cannot help.
+			h.fail(w, r, caller, "worker.create", http.StatusBadRequest, httputil.CodeInvalidRequest, "create worker: field value too long")
 		default:
 			h.logger().Error("create worker failed",
 				"worker", worker.Name, "err", err, "request_id", httputil.RequestID(r))

@@ -130,6 +130,42 @@ func TestAPIValidationAndAuth(t *testing.T) {
 	}
 }
 
+// TestAPIRequestBodyLimit bounds memory: a body over the 1 MiB kernel limit
+// must be rejected with the normal 400 envelope, not buffered or 500.
+func TestAPIRequestBodyLimit(t *testing.T) {
+	h := newHarness(t)
+	api := newAPI(t, h, &identity.Identity{Role: identity.RoleAdmin, Username: "admin"})
+	body := `{"name":"big-body","workerName":"` + strings.Repeat("x", 1<<20) + `"}`
+	rec := do(t, api, http.MethodPost, "/api/v1/workers", body, nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("oversized body = %d %s, want 400", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "invalid_request") {
+		t.Fatalf("envelope = %s, want invalid_request", rec.Body.String())
+	}
+	if n := h.count(t, "res.workers"); n != 0 {
+		t.Fatalf("workers = %d, want 0", n)
+	}
+}
+
+// TestAPIFieldTooLong: a value that exceeds its column width is a client
+// error (400), never a 500 from the store.
+func TestAPIFieldTooLong(t *testing.T) {
+	h := newHarness(t)
+	api := newAPI(t, h, &identity.Identity{Role: identity.RoleAdmin, Username: "admin"})
+	body := fmt.Sprintf(`{"name":"long-field","workerName":%q}`, strings.Repeat("x", 300))
+	rec := do(t, api, http.MethodPost, "/api/v1/workers", body, nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("long workerName = %d %s, want 400", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "field value too long") {
+		t.Fatalf("envelope = %s, want field-too-long message", rec.Body.String())
+	}
+	if n := h.count(t, "res.workers"); n != 0 {
+		t.Fatalf("workers = %d, want 0", n)
+	}
+}
+
 // TestAPILongClientHeaders pins the audit-column truncation: a long
 // X-Request-Id / User-Agent must not make the create transaction fail with a
 // 1406 (which would surface as a 500), and the stored row keeps the column

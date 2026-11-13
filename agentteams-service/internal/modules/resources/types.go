@@ -25,6 +25,10 @@ var (
 	ErrAlreadyExists = errors.New("resources: worker already exists")
 	// ErrIdemMiss: no live idempotency record for the key.
 	ErrIdemMiss = errors.New("resources: idempotency key not found")
+
+	// ErrFieldTooLong means a stored column rejected the value (MySQL 1406).
+	// It is a client error (400), not a 500: the request cannot ever succeed.
+	ErrFieldTooLong = errors.New("resources: field value too long")
 )
 
 // Worker is one res.workers row (58 §4.1). Nullable columns map to the

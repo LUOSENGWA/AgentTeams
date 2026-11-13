@@ -52,10 +52,28 @@ func (s *Server) AddReadyCheck(name string, fn func(ctx context.Context) module.
 	s.checks = append(s.checks, namedCheck{name: name, fn: fn})
 }
 
+// maxRequestBodyBytes bounds every request body before a handler decodes
+// it (a worker create carries soul/agents text; 1 MiB is far above the
+// observed payloads). Without it a single client could make the process
+// buffer an arbitrarily large JSON document.
+const maxRequestBodyBytes = 1 << 20
+
 // Handler returns the middleware-wrapped face (request ID → panic
-// recovery → access log → routes).
+// recovery → access log → body limit → routes).
 func (s *Server) Handler() http.Handler {
-	return s.requestID(s.recoverPanic(s.accessLog(s.mux)))
+	return s.requestID(s.recoverPanic(s.accessLog(s.limitBody(s.mux))))
+}
+
+// limitBody wraps the body in http.MaxBytesReader. Handlers surface the
+// read error as their normal 400 invalid_request; the connection is closed
+// by the server after the response (MaxBytesReader's contract).
+func (s *Server) limitBody(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Body != nil {
+			r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // --- routes ---
