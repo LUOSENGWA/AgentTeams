@@ -76,6 +76,9 @@ type ServerDeps struct {
 	// WorkflowSync, when set, mirrors project meta writes into the task
 	// module (W2 dual-write).
 	WorkflowSync WorkflowSyncFunc
+	// WorkflowRead, when set, serves the workflow graph from the task module
+	// DB projection (W3 read cutover) with meta fallback.
+	WorkflowRead WorkflowReadFunc
 	// TaskForgeRoutesCutover moves project/task business routes to the task
 	// module (T4b cutover).
 	TaskForgeRoutesCutover bool
@@ -366,6 +369,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("POST /api/v1/runtime/matrix/events/{key}/execution", mw.Authenticate(http.HandlerFunc(workerMatrix.UpdateExecution)))
 	projh.taskAssigned = s.coordination.wakeRunner
 	projh.SetWorkflowSync(deps.WorkflowSync)
+	projh.SetWorkflowRead(deps.WorkflowRead)
 	if deps.APIReader != nil {
 		projh.configReader = deps.APIReader
 	}

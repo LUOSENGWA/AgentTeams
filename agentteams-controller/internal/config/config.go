@@ -84,6 +84,9 @@ type Config struct {
 	// TaskForgeRoutesCutover moves the legacy project/task business routes
 	// (project lifecycle + task writes) to the task module. Off by default.
 	TaskForgeRoutesCutover bool
+	// TaskForgeReadCutover serves /projects/{id}/workflow from the task
+	// module DB projection with meta fallback (W3). Off by default.
+	TaskForgeReadCutover bool
 
 	// Provider selection (driven by Helm values)
 	GatewayProvider string // "higress"     | "ai-gateway"
@@ -378,6 +381,7 @@ func LoadConfig() *Config {
 		TaskForgeTaskListCutover: envBoolDefault("AGENTTEAMS_TASKFORGE_TASK_LIST_CUTOVER", false),
 		TaskForgeDualWrite:       envBoolDefault("AGENTTEAMS_TASKFORGE_DUAL_WRITE", false),
 		TaskForgeRoutesCutover:   envBoolDefault("AGENTTEAMS_TASKFORGE_ROUTES_CUTOVER", false),
+		TaskForgeReadCutover:     envBoolDefault("AGENTTEAMS_TASKFORGE_READ_CUTOVER", false),
 
 		GatewayProvider: envOrDefault("AGENTTEAMS_GATEWAY_PROVIDER", "higress"),
 		StorageProvider: envOrDefault("AGENTTEAMS_STORAGE_PROVIDER", "minio"),
