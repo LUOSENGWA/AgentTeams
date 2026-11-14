@@ -23,6 +23,10 @@ func (h *Handler) createLoop(w http.ResponseWriter, r *http.Request) {
 		writeTaskError(w, err)
 		return
 	}
+	if err := h.authorizeProject(r.Context(), r, body.ProjectUID, true); err != nil {
+		writeTaskError(w, err)
+		return
+	}
 	l, err := h.Store.CreateLoop(r.Context(), &Loop{
 		TeamUID: body.TeamUID, ProjectUID: body.ProjectUID, Name: body.Name, Goal: body.Goal,
 		Trigger: body.Trigger, MaxIterations: body.MaxIterations, MaxHumanTouch: body.MaxHumanTouch,
@@ -46,6 +50,17 @@ func (h *Handler) loopAction(w http.ResponseWriter, r *http.Request, action stri
 			return
 		}
 	}
+	if h.ACL != nil {
+		cur, err := h.Store.GetLoop(r.Context(), r.PathValue("id"))
+		if err != nil {
+			writeTaskError(w, err)
+			return
+		}
+		if err := h.authorizeProject(r.Context(), r, cur.ProjectUID, true); err != nil {
+			writeTaskError(w, err)
+			return
+		}
+	}
 	l, err := h.Store.LoopAction(r.Context(), r.PathValue("id"), action, body.Source)
 	if err != nil {
 		writeTaskError(w, err)
@@ -58,6 +73,10 @@ func (h *Handler) loopAction(w http.ResponseWriter, r *http.Request, action stri
 func (h *Handler) triggerLoop(w http.ResponseWriter, r *http.Request) {
 	l, err := h.Store.GetLoop(r.Context(), r.PathValue("id"))
 	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	if err := h.authorizeProject(r.Context(), r, l.ProjectUID, true); err != nil {
 		writeTaskError(w, err)
 		return
 	}

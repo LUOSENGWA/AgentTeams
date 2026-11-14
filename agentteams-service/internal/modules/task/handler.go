@@ -15,6 +15,9 @@ import (
 type Handler struct {
 	Store *Store
 	Log   *slog.Logger
+	// ACL, when set, enforces the project access matrix on every route
+	// (nil keeps the internal/test handler without enforcement).
+	ACL *ACLEvaluator
 }
 
 // Register mounts the task routes under /api/v1 (the controller-facing
@@ -128,6 +131,18 @@ func toView(t *Task) taskView {
 
 func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if h.ACL != nil {
+		projectUID := r.URL.Query().Get("project_uid")
+		if projectUID == "" {
+			if !CallerFromRequest(r).IsAdmin() {
+				writeTaskError(w, ErrForbidden)
+				return
+			}
+		} else if err := h.authorizeProject(r.Context(), r, projectUID, false); err != nil {
+			writeTaskError(w, err)
+			return
+		}
+	}
 	list, err := h.Store.List(r.Context(), ListQuery{
 		ProjectUID: r.URL.Query().Get("project_uid"),
 		Status:     State(r.URL.Query().Get("status")),
@@ -146,6 +161,10 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
+	if err := h.authorizeTask(r.Context(), r, r.PathValue("id"), false); err != nil {
+		writeTaskError(w, err)
+		return
+	}
 	t, err := h.Store.Get(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeTaskError(w, err)
@@ -155,6 +174,10 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) timeline(w http.ResponseWriter, r *http.Request) {
+	if err := h.authorizeTask(r.Context(), r, r.PathValue("id"), false); err != nil {
+		writeTaskError(w, err)
+		return
+	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	events, err := h.Store.Timeline(r.Context(), r.PathValue("id"), limit)
 	if err != nil {
@@ -165,6 +188,10 @@ func (h *Handler) timeline(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) checkpoints(w http.ResponseWriter, r *http.Request) {
+	if err := h.authorizeTask(r.Context(), r, r.PathValue("id"), false); err != nil {
+		writeTaskError(w, err)
+		return
+	}
 	list, err := h.Store.Checkpoints(r.Context(), r.PathValue("id"), 0)
 	if err != nil {
 		writeTaskError(w, err)
@@ -174,6 +201,10 @@ func (h *Handler) checkpoints(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) artifacts(w http.ResponseWriter, r *http.Request) {
+	if err := h.authorizeTask(r.Context(), r, r.PathValue("id"), false); err != nil {
+		writeTaskError(w, err)
+		return
+	}
 	list, err := h.Store.Artifacts(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeTaskError(w, err)
@@ -208,6 +239,10 @@ func (h *Handler) claim(w http.ResponseWriter, r *http.Request) {
 		writeTaskError(w, err)
 		return
 	}
+	if err := h.authorizeTask(r.Context(), r, r.PathValue("id"), true); err != nil {
+		writeTaskError(w, err)
+		return
+	}
 	t, err := h.Store.Claim(r.Context(), r.PathValue("id"), body.HolderType, body.HolderID, ttl, or, actorOf(r))
 	if err != nil {
 		writeTaskError(w, err)
@@ -235,6 +270,10 @@ func (h *Handler) transition(w http.ResponseWriter, r *http.Request, action Acti
 	}
 	or, err := parseIfMatch(r)
 	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	if err := h.authorizeTask(r.Context(), r, r.PathValue("id"), true); err != nil {
 		writeTaskError(w, err)
 		return
 	}
@@ -293,6 +332,8 @@ func writeTaskError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, errUnauthenticated):
 		status, code = http.StatusUnauthorized, "unauthenticated"
+	case errors.Is(err, ErrForbidden):
+		status, code = http.StatusForbidden, "forbidden"
 	case errors.Is(err, ErrNotFound), errors.Is(err, ErrProjectNotFound), errors.Is(err, ErrLoopNotFound), errors.Is(err, ErrCheckpointNotFound), errors.Is(err, ErrOccurrenceNotFound), errors.Is(err, ErrIterationNotFound):
 		status, code = http.StatusNotFound, "not_found"
 	case errors.Is(err, ErrVersionConflict):

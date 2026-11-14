@@ -8,6 +8,10 @@ import (
 
 // createTaskCheckpoint serves POST /tasks/{id}/checkpoints.
 func (h *Handler) createTaskCheckpoint(w http.ResponseWriter, r *http.Request) {
+	if err := h.authorizeTask(r.Context(), r, r.PathValue("id"), true); err != nil {
+		writeTaskError(w, err)
+		return
+	}
 	var body struct {
 		Kind string `json:"kind"`
 		Name string `json:"name"`
@@ -39,6 +43,10 @@ func (h *Handler) getTaskCheckpoint(w http.ResponseWriter, r *http.Request) {
 // restoreTaskCheckpoint serves POST /tasks/{id}/checkpoints/{cid}:restore.
 // The wildcard captures the ":restore" suffix (canonical 21/26 path form).
 func (h *Handler) restoreTaskCheckpoint(w http.ResponseWriter, r *http.Request) {
+	if err := h.authorizeTask(r.Context(), r, r.PathValue("id"), true); err != nil {
+		writeTaskError(w, err)
+		return
+	}
 	cpid := strings.TrimSuffix(r.PathValue("cid"), ":restore")
 	if cpid == r.PathValue("cid") {
 		writeTaskError(w, errors.New("task: use /tasks/{id}/checkpoints/{cid}:restore"))
