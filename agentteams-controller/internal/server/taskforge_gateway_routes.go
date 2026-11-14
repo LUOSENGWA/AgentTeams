@@ -71,6 +71,13 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 	reg("POST /api/v1/tasks/{id}/accept", authpkg.ActionUpdate, "task", id)
 	reg("POST /api/v1/tasks/{id}/reject", authpkg.ActionUpdate, "task", id)
 	reg("POST /api/v1/tasks/{id}/cancel", authpkg.ActionUpdate, "task", id)
+	reg("POST /api/v1/tasks/{id}/block", authpkg.ActionUpdate, "task", id)
+	reg("POST /api/v1/tasks/{id}/unblock", authpkg.ActionUpdate, "task", id)
+	reg("POST /api/v1/tasks/{id}/approvals", authpkg.ActionUpdate, "task", id)
+	reg("POST /api/v1/tasks/{id}/checkpoints", authpkg.ActionUpdate, "checkpoint", id)
+	reg("GET /api/v1/tasks/{id}/checkpoints/{cid}", authpkg.ActionGet, "checkpoint", id)
+	reg("POST /api/v1/tasks/{id}/checkpoints/{cid}", authpkg.ActionUpdate, "checkpoint", id)
+
 	reg("POST /api/v1/tasks/{id}/renew", authpkg.ActionUpdate, "task", id)
 	reg("POST /api/v1/tasks/{id}/attention", authpkg.ActionUpdate, "task", id)
 	reg("GET /api/v1/tasks/{id}/attention", authpkg.ActionGet, "task", id)

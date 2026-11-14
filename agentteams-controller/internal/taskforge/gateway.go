@@ -55,6 +55,13 @@ func (g *Gateway) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/tasks/{id}/accept", g.forward("POST", "/internal/v1/tasks/%s/accept"))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/reject", g.forward("POST", "/internal/v1/tasks/%s/reject"))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/cancel", g.forward("POST", "/internal/v1/tasks/%s/cancel"))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/block", g.forward("POST", "/internal/v1/tasks/%s/block"))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/unblock", g.forward("POST", "/internal/v1/tasks/%s/unblock"))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/approvals", g.forward("POST", "/internal/v1/tasks/%s/approvals"))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/checkpoints", g.forward("POST", "/internal/v1/tasks/%s/checkpoints"))
+	mux.HandleFunc("GET /api/v1/tasks/{id}/checkpoints/{cid}", g.checkpoint)
+	mux.HandleFunc("POST /api/v1/tasks/{id}/checkpoints/{cid}", g.checkpoint)
+
 	mux.HandleFunc("POST /api/v1/tasks/{id}/renew", g.forward("POST", "/internal/v1/tasks/%s/renew"))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/attention", g.forward("POST", "/internal/v1/tasks/%s/attention"))
 	mux.HandleFunc("GET /api/v1/tasks/{id}/attention", g.forward("GET", "/internal/v1/tasks/%s/attention"))
@@ -108,6 +115,19 @@ func (g *Gateway) decideApproval(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	g.proxy(w, r, "POST", "/internal/v1/approvals/"+id+":decide")
+}
+
+// checkpoint forwards task checkpoint create/list/get and restore. The
+// external restore spelling is /checkpoints/{cid}:restore (21 contract); the
+// suffix is stripped before calling the task module.
+func (g *Gateway) checkpoint(w http.ResponseWriter, r *http.Request) {
+	id, cid := r.PathValue("id"), r.PathValue("cid")
+	cid = strings.TrimSuffix(cid, ":restore")
+	if !resourceID.MatchString(id) || !resourceID.MatchString(cid) {
+		writeGatewayError(w, http.StatusBadRequest, "invalid_resource_id", "invalid checkpoint id")
+		return
+	}
+	g.proxy(w, r, r.Method, "/internal/v1/tasks/"+id+"/checkpoints/"+cid)
 }
 
 func (g *Gateway) forward(method, pattern string) http.HandlerFunc {
