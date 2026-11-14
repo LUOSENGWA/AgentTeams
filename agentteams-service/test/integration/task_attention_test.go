@@ -114,6 +114,15 @@ func TestAttentionStallChainAndFrozen(t *testing.T) {
 			t.Fatalf("history[%d] = %q, want %q", i, seen[i], want[i])
 		}
 	}
+	// Stall escalation emits the attention_overdue notification path once
+	// for blocked and once for frozen.
+	var overdue int
+	if err := s.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM task_outbox WHERE task_id = ? AND event_kind = 'task.attention_overdue'", id).Scan(&overdue); err != nil {
+		t.Fatal(err)
+	}
+	if overdue != 2 {
+		t.Fatalf("attention_overdue outbox rows = %d, want 2", overdue)
+	}
 	// validation
 	if code, body = httpJSON(t, http.MethodPost, url, `{"kind":"decision","options":[`+options11()+`]}`, worker); code != http.StatusBadRequest {
 		t.Fatalf("11 options = %d %v", code, body)

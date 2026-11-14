@@ -62,10 +62,91 @@ func TestProtocolV2ReviewAndResultFences(t *testing.T) {
 		t.Fatalf("status fence = %d %v", code, body)
 	}
 	// seed the approved r1 acceptance approval, then accept
-	if _, err := s.DB.ExecContext(ctx, "INSERT INTO approvals (approval_id, subject_type, subject_id, action, requested_by_uid, status, version, created_at) VALUES ('appr1', 'task', ?, 'accept', 'h1', 'approved', 1, NOW(6))", id); err != nil {
+	if _, err := s.DB.ExecContext(ctx, "INSERT INTO approvals (approval_id, subject_type, subject_id, action, requested_by_uid, approver_uid, status, resolved_role, version, created_at) VALUES ('appr1', 'task', ?, 'accept', 'leader1', 'h1', 'approved', 'human', 1, NOW(6))", id); err != nil {
 		t.Fatal(err)
 	}
 	if code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id+"/accept", accept, hdr("critic1")); code != http.StatusOK {
 		t.Fatalf("accept = %d %v", code, body)
+	}
+}
+
+func TestProtocolResubmissionReviewFenceAndConflict(t *testing.T) {
+	ts, s := newTaskHTTPEnforce(t)
+	ctx := context.Background()
+	project := task.NewID()
+	if _, err := s.CreateProject(ctx, &task.Project{UID: project, Key: "resub-" + project, Name: "R", OwnerScope: "team", OwnerTeamID: "01ARZ3NDEKTSV4RRFFQ69G5FAA"}, task.Actor{Type: "system", ID: "admin"}); err != nil {
+		t.Fatal(err)
+	}
+	mk := func() string {
+		code, body := httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks", `{"project_uid":"`+project+`","title":"r4","decision_class":"r4"}`, nil)
+		if code != http.StatusCreated {
+			t.Fatalf("create = %d %v", code, body)
+		}
+		id, _ := body["id"].(string)
+		if id == "" {
+			t.Fatalf("create response has no id: %v", body)
+		}
+		if code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id+"/start", "", nil); code != http.StatusOK {
+			t.Fatalf("start = %d %v", code, body)
+		}
+		return id
+	}
+	submit := func(id, sub, summary string) (int, map[string]any) {
+		return httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id+"/submit", `{"submission_id":"`+sub+`","result_status":"SUCCESS","result":{"status":"SUCCESS","summary":"`+summary+`"}}`, nil)
+	}
+	// exact vs changed resubmission
+	id := mk()
+	if code, body := submit(id, "subA", "one"); code != http.StatusOK {
+		t.Fatalf("submit = %d %v", code, body)
+	}
+	if code, body := submit(id, "subA", "two"); code != http.StatusConflict {
+		t.Fatalf("changed resubmit = %d %v", code, body)
+	} else if e, _ := body["error"].(map[string]any); e["code"] != "submission_conflict" {
+		t.Fatalf("resubmit code = %v", body)
+	}
+	if code, body := submit(id, "subA", "one"); code != http.StatusOK {
+		t.Fatalf("exact resubmit = %d %v", code, body)
+	}
+	// accept after pass review works for r4
+	if code, body := httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id+"/reviews", `{"verdict":"pass"}`, map[string]string{"X-Atf-Actor-Type": "human", "X-Atf-Actor": "critic"}); code != http.StatusOK {
+		t.Fatalf("review = %d %v", code, body)
+	}
+	if code, body := httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id+"/accept", `{"submission_id":"subA","result_status":"SUCCESS"}`, nil); code != http.StatusOK {
+		t.Fatalf("accept = %d %v", code, body)
+	}
+	// A new submission invalidates the previous review: revision -> submit ->
+	// accept must fail review_missing until reviewed again.
+	id = mk()
+	if code, body := submit(id, "sub1", "first"); code != http.StatusOK {
+		t.Fatalf("submit1 = %d %v", code, body)
+	}
+	if code, body := httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id+"/reviews", `{"verdict":"pass"}`, map[string]string{"X-Atf-Actor-Type": "human", "X-Atf-Actor": "critic"}); code != http.StatusOK {
+		t.Fatalf("review1 = %d %v", code, body)
+	}
+	if code, body := httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id+"/block", `{"reason":"redo"}`, nil); code != http.StatusOK {
+		t.Fatalf("block = %d %v", code, body)
+	}
+	if _, err := s.DB.ExecContext(ctx, "INSERT INTO approvals (approval_id, subject_type, subject_id, action, requested_by_uid, approver_uid, status, resolved_role, version, created_at) VALUES ('appr-restore', 'task', ?, 'restore', 'leader1', 'h1', 'approved', 'human', 1, NOW(6))", id); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id+"/restore", `{"approval_id":"appr-restore"}`, nil); code != http.StatusOK {
+		t.Fatalf("restore = %d %v", code, body)
+	}
+	if code, body := httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id+"/start", "", nil); code != http.StatusOK {
+		t.Fatalf("start2 = %d %v", code, body)
+	}
+	if code, body := submit(id, "sub2", "second"); code != http.StatusOK {
+		t.Fatalf("submit2 = %d %v", code, body)
+	}
+	if code, body := httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id+"/accept", `{"submission_id":"sub2","result_status":"SUCCESS"}`, nil); code != http.StatusConflict {
+		t.Fatalf("stale review accept = %d %v", code, body)
+	} else if e, _ := body["error"].(map[string]any); e["code"] != "review_missing" {
+		t.Fatalf("stale review code = %v", body)
+	}
+	if code, body := httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id+"/reviews", `{"verdict":"pass"}`, map[string]string{"X-Atf-Actor-Type": "human", "X-Atf-Actor": "critic"}); code != http.StatusOK {
+		t.Fatalf("review2 = %d %v", code, body)
+	}
+	if code, body := httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id+"/accept", `{"submission_id":"sub2","result_status":"SUCCESS"}`, nil); code != http.StatusOK {
+		t.Fatalf("accept2 = %d %v", code, body)
 	}
 }

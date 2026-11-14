@@ -243,10 +243,20 @@ func (s *Store) Transition(ctx context.Context, id string, action Action, a Acto
 		if t.DecisionStatus == "frozen" {
 			return fmt.Errorf("task: transition %q: %w", id, ErrTaskFrozen)
 		}
-		// Duplicate submission returns the original result without a new event.
-		if action == ActionSubmit && t.Status == StateSubmitted && t.SubmissionID != "" && t.SubmissionID == o.SubmissionID {
-			result = t
-			return nil
+		// Submission fence: an exact resubmission (same id + same canonical
+		// result digest) returns the original result; anything else conflicts
+		// (upstream submission_conflict).
+		submittedDuplicate := false
+		if action == ActionSubmit && t.Status == StateSubmitted {
+			digest := ResultDigest(o.ResultJSON)
+			if len(o.ResultJSON) == 0 {
+				digest = ResultDigest([]byte(`{}`))
+			}
+			if t.SubmissionID != "" && t.SubmissionID == o.SubmissionID && (t.ResultDigest == "" || digest == t.ResultDigest) {
+				result = t
+				return nil
+			}
+			submittedDuplicate = true
 		}
 		// Committed-cancellation retry: the exact same reason + replacement
 		// is an idempotent success; anything else is a conflict (upstream
@@ -260,6 +270,9 @@ func (s *Store) Transition(ctx context.Context, id string, action Action, a Acto
 		}
 		if o.ExpectedVersion != 0 && t.Version != o.ExpectedVersion {
 			return fmt.Errorf("task: transition %q: %w", id, ErrVersionConflict)
+		}
+		if submittedDuplicate {
+			return ErrSubmissionConflict
 		}
 		if action == ActionSubmit && t.Status == StateInProgress && !t.LeaseUntil.IsZero() && t.LeaseUntil.Before(s.now()) {
 			return fmt.Errorf("task: transition %q: %w", id, ErrLeaseExpired)
@@ -349,6 +362,12 @@ func (s *Store) Transition(ctx context.Context, id string, action Action, a Acto
 		}
 		if n == 0 {
 			return fmt.Errorf("task: transition %q: %w", id, ErrVersionConflict)
+		}
+		if action == ActionSubmit {
+			// A new submission invalidates any review of the previous result.
+			if _, err := tx.ExecContext(ctx, "DELETE FROM task_reviews WHERE task_id = ?", id); err != nil {
+				return fmt.Errorf("task: transition %q review fence: %w", id, err)
+			}
 		}
 		if action == ActionCancel {
 			if _, err := tx.ExecContext(ctx, "UPDATE tasks SET cancel_reason = ?, replacement_task_id = ?, cancelled_at = ? WHERE id = ?", o.Reason, nullStr(o.ReplacementTaskID), now, id); err != nil {

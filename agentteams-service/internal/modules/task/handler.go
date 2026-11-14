@@ -298,6 +298,10 @@ func (h *Handler) transition(w http.ResponseWriter, r *http.Request, action Acti
 		writeTaskError(w, err)
 		return
 	}
+	if action == ActionCancel && actorOf(r).Type == "worker" {
+		writeTaskError(w, ErrForbidden)
+		return
+	}
 	ops := TransitionOpts{ExpectedVersion: or, SubmissionID: body.SubmissionID, Reason: body.Reason, ApprovalID: body.ApprovalID, ResultStatus: body.ResultStatus, ResultJSON: body.Result, AcceptanceRef: body.AcceptanceRef, ReplacementTaskID: body.ReplacementTaskID, ProtocolEnforce: h.ProtocolEnforce}
 	if body.Unblock != nil {
 		ops.UnblockKind, ops.UnblockRef, ops.UnblockAt = body.Unblock.Kind, body.Unblock.RefID, body.Unblock.ReadyAt
@@ -365,8 +369,10 @@ func writeTaskError(w http.ResponseWriter, err error) {
 		status, code = http.StatusConflict, "review_not_passed"
 	case errors.Is(err, ErrSubmissionIdentityRequired):
 		status, code = http.StatusConflict, "submission_identity_required"
-	case errors.Is(err, ErrSubmissionIdentityMismatch), errors.Is(err, ErrSubmissionConflict):
+	case errors.Is(err, ErrSubmissionIdentityMismatch):
 		status, code = http.StatusConflict, "submission_identity_mismatch"
+	case errors.Is(err, ErrSubmissionConflict):
+		status, code = http.StatusConflict, "submission_conflict"
 	case errors.Is(err, ErrResultStatusMismatch):
 		status, code = http.StatusConflict, "result_status_mismatch"
 	case errors.Is(err, ErrResultDigestMismatch):

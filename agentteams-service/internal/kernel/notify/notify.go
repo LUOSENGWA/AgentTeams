@@ -62,6 +62,7 @@ var eventKinds = map[string]Signal{
 	"task.approval_requested":      {"SIG-ATTENTION", "attention_raised", "warn"},
 	"task.divergence":              {"SIG-MISMATCH", "mismatch_recorded", "error"},
 	"task.unblocked":               {"SIG-ATTENTION", "attention_resolved", "info"},
+	"task.attention_overdue":       {"SIG-ATTENTION", "attention_overdue", "error"},
 	"task.approval_decided":        {"SIG-ATTENTION", "attention_resolved", "info"},
 	"task.approval_expired":        {"SIG-ATTENTION", "attention_overdue", "error"},
 	"task.lease_expired":           {"SIG-ATTENTION", "attention_overdue", "error"},
