@@ -1,6 +1,7 @@
 package task
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -89,6 +90,9 @@ type ClaimsVerifier struct {
 	Previous string
 	Now      func() time.Time
 	Replay   *ReplayCache
+	// Deny, when set, records a failed verification (best effort; it must
+	// not change the 401 response).
+	Deny func(ctx context.Context, r *http.Request, err error)
 }
 
 // Middleware verifies bearer + claims and then serves next.
@@ -101,6 +105,9 @@ func (v *ClaimsVerifier) Middleware(next http.Handler) http.Handler {
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := v.Verify(r); err != nil {
+			if v.Deny != nil {
+				v.Deny(r.Context(), r, err)
+			}
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": map[string]string{"code": "unauthenticated", "message": "invalid caller claims"}})
 			return
 		}

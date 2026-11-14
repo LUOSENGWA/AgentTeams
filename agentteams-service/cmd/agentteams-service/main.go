@@ -197,6 +197,7 @@ func run(args []string) int {
 			cfgHandler.RegisterAt(internalMux, "/internal/v1/config")
 		}
 		verifier := &task.ClaimsVerifier{Audience: cfg.ClaimsAudience, Secret: cfg.ClaimsSecret, Previous: cfg.ClaimsSecretPrevious}
+		verifier.Deny = claimsDenyAuditor(pools.Res, lg.With("component", "audit"))
 		guarded := task.BearerGuard(cfg.InternalToken, verifier.Middleware(internalMux))
 		api.Mount("/internal/v1/", guarded)
 	}
@@ -372,4 +373,31 @@ func (m *noopModule) Start(ctx context.Context) error { return nil }
 func (m *noopModule) Stop(ctx context.Context) error  { return nil }
 func (m *noopModule) Health(ctx context.Context) module.Health {
 	return module.Health{Status: module.StatusOK}
+}
+
+// claimsDenyAuditor records a failed claims verification in
+// ops.audit_events. It is best effort: an audit failure is logged and
+// never changes the 401 the client sees.
+func claimsDenyAuditor(db *sql.DB, log *slog.Logger) func(context.Context, *http.Request, error) {
+	return func(ctx context.Context, r *http.Request, verifyErr error) {
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			log.Warn("claims deny audit: begin", "err", err)
+			return
+		}
+		defer func() { _ = tx.Rollback() }()
+		meta := audit.Event{
+			RequestID: r.Header.Get("X-Request-Id"), ActorType: r.Header.Get("X-Atf-Actor-Type"),
+			ActorID: r.Header.Get("X-Atf-Actor"), Action: "auth.claims", Decision: "deny",
+			DenyReason: verifyErr.Error(), TokenJTI: r.Header.Get("X-Atf-Token-Jti"),
+			Client: r.UserAgent(),
+		}
+		if err := audit.Record(ctx, tx, meta, time.Now().UTC()); err != nil {
+			log.Warn("claims deny audit: record", "err", err)
+			return
+		}
+		if err := tx.Commit(); err != nil {
+			log.Warn("claims deny audit: commit", "err", err)
+		}
+	}
 }

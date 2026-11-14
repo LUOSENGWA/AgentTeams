@@ -1,6 +1,7 @@
 package task
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -73,6 +74,26 @@ func TestVerifierV1(t *testing.T) {
 	rs.Header.Set("X-Atf-Signature", "00")
 	if err := v.Verify(rs); err == nil {
 		t.Fatalf("bad signature should fail")
+	}
+}
+
+func TestVerifierDenyHook(t *testing.T) {
+	v, _ := newV1Verifier()
+	denied := 0
+	var gotErr error
+	v.Deny = func(_ context.Context, _ *http.Request, err error) {
+		denied++
+		gotErr = err
+	}
+	ts := httptest.NewServer(v.Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })))
+	defer ts.Close()
+	resp, err := http.Get(ts.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized || denied != 1 || gotErr == nil {
+		t.Fatalf("status=%d denied=%d err=%v", resp.StatusCode, denied, gotErr)
 	}
 }
 
