@@ -52,7 +52,7 @@ type ServerDeps struct {
 	GatewayURL           string
 	DefaultWorkerRuntime string // install-time default for Worker create requests
 	DefaultModel         string // install-time model for Worker create requests without a model
-	// InternalToken enables the /internal/v1 surface (R1-2e) when non-empty.
+	// InternalToken enables the /internal/v1 surface when non-empty.
 	// It is the shared service↔controller bearer; empty = routes not
 	// registered at all (no internal surface on deployments without the
 	// service).
@@ -67,17 +67,15 @@ type ServerDeps struct {
 	// are configured. Nil leaves every new TaskForge route unregistered.
 	TaskForgeGateway *taskforge.Gateway
 	// TaskForgeTaskListCutover moves GET /api/v1/tasks to the gateway. The
-	// legacy registration is skipped only when both this flag and the gateway
-	// are enabled.
+	// legacy registration is skipped when this flag or TaskForgeRoutesCutover
+	// is enabled together with the gateway: with RoutesCutover alone the
+	// authoritative list moves to GET /api/v1/taskforge/tasks (always
+	// registered by registerTaskForgeGateway) and the legacy path is retired
+	// (405) for the duration of the staged cutover — callers such as
+	// `agt trace` must use the taskforge path.
 	TaskForgeTaskListCutover bool
 	// TaskForgeClaimsAudience scopes v1 claims (empty = legacy v0).
 	TaskForgeClaimsAudience string
-	// WorkflowSync, when set, mirrors project meta writes into the task
-	// module (W2 dual-write).
-	WorkflowSync WorkflowSyncFunc
-	// TaskSync, when set, mirrors the project/task projection into the task
-	// module (T4b task dual-write, slice A; nil disables it).
-	TaskSync TaskSyncFunc
 	// TaskReconcile, when set, serves the dry-run meta vs task-module
 	// reconciliation (T4b parent reconciliation, slice B).
 	TaskReconcile TaskReconcileFunc
@@ -87,9 +85,13 @@ type ServerDeps struct {
 	// WorkflowRead, when set, serves the workflow graph from the task module
 	// DB projection (W3 read cutover) with meta fallback.
 	WorkflowRead WorkflowReadFunc
+	// TaskForgeMetaReader, when set, serves /projects/{id}/meta and
+	// /tasks/{id}/meta from service rows (U4-3 detail cutover) with the
+	// legacy meta object as fallback. Nil keeps the legacy behavior.
+	TaskForgeMetaReader TaskForgeReader
 	// TaskForgeDualWriteRequired makes the mirror a write precondition (W4).
 	TaskForgeDualWriteRequired bool
-	// TaskForgeStopMetaWrites freezes project meta writes (W5).
+	// TaskForgeStopMetaWrites freezes project and task meta writes (W5).
 	TaskForgeStopMetaWrites bool
 	// TaskForgeRoutesCutover moves project/task business routes to the task
 	// module (T4b cutover).
@@ -319,10 +321,15 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// the Loop CRD is only read to resolve team/project and never patched.
 	// The middleware cannot resolve loop -> team, so the handler is the real
 	// team-scope boundary (same pattern as the project endpoints).
-	looph := NewLoopHandler(deps.Client, deps.Namespace, deps.OSS)
-	loopNameFn := func(r *http.Request) string { return r.PathValue("name") }
-	mux.Handle("POST /api/v1/loops/{name}/pause", mw.RequireAuthz(authpkg.ActionUpdate, "loop", loopNameFn)(http.HandlerFunc(looph.PauseLoop)))
-	mux.Handle("POST /api/v1/loops/{name}/resume", mw.RequireAuthz(authpkg.ActionUpdate, "loop", loopNameFn)(http.HandlerFunc(looph.ResumeLoop)))
+	// B26: under routes cutover the loop write surface moves to the task
+	// service (registerTaskForgeGateway registers the same external paths
+	// forward to the service); registering both would panic the mux.
+	if !deps.TaskForgeRoutesCutover {
+		looph := NewLoopHandler(deps.Client, deps.Namespace, deps.OSS)
+		loopNameFn := func(r *http.Request) string { return r.PathValue("name") }
+		mux.Handle("POST /api/v1/loops/{name}/pause", mw.RequireAuthz(authpkg.ActionUpdate, "loop", loopNameFn)(http.HandlerFunc(looph.PauseLoop)))
+		mux.Handle("POST /api/v1/loops/{name}/resume", mw.RequireAuthz(authpkg.ActionUpdate, "loop", loopNameFn)(http.HandlerFunc(looph.ResumeLoop)))
+	}
 
 	// --- Audit (read-only view of the durable audit store, #1220 §8) ---
 	audh := NewAuditHandler(deps.OSS)
@@ -346,6 +353,11 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 
 	// --- Projects (workflow inspection; read from object storage) ---
 	projh := NewProjectHandler(deps.Client, deps.Namespace, deps.OSS, deps.MatrixClient)
+	projh.SetTaskReconcile(deps.TaskReconcile)
+	projh.SetSignalOutbox(deps.SignalOutbox)
+	projh.SetWorkflowRead(deps.WorkflowRead)
+	projh.SetTaskForgeReader(deps.TaskForgeMetaReader, deps.TaskForgeClaimsAudience)
+	projh.SetStopMetaWrites(deps.TaskForgeStopMetaWrites)
 	recovery := NewTaskRecoveryHandler(projh, deps)
 	projh.recovery = recovery
 	mux.Handle("GET /api/v1/tasks/recoverable", mw.Authenticate(http.HandlerFunc(recovery.ListRecoverableTasks)))
@@ -365,12 +377,6 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("GET /api/v1/runtime/matrix/events/{key}/execution", mw.Authenticate(http.HandlerFunc(workerMatrix.GetExecution)))
 	mux.Handle("POST /api/v1/runtime/matrix/events/{key}/execution", mw.Authenticate(http.HandlerFunc(workerMatrix.UpdateExecution)))
 	projh.taskAssigned = s.coordination.wakeRunner
-	projh.SetWorkflowSync(deps.WorkflowSync)
-	projh.SetTaskSync(deps.TaskSync)
-	projh.SetTaskReconcile(deps.TaskReconcile)
-	projh.SetSignalOutbox(deps.SignalOutbox)
-	projh.SetWorkflowRead(deps.WorkflowRead)
-	projh.SetMetaWritePolicy(deps.TaskForgeDualWriteRequired, deps.TaskForgeStopMetaWrites)
 	if deps.APIReader != nil {
 		projh.configReader = deps.APIReader
 	}
@@ -381,7 +387,6 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("GET /api/v1/traces", mw.Authenticate(http.HandlerFunc(projh.ListTraces)))
 	mux.Handle("GET /api/v1/traces/{traceId}", mw.Authenticate(http.HandlerFunc(projh.GetTrace)))
 	projectNameFn := func(r *http.Request) string { return r.PathValue("id") }
-	projectTaskNameFn := func(r *http.Request) string { return r.PathValue("id") + "/" + r.PathValue("taskId") }
 	if !(deps.TaskForgeRoutesCutover && deps.TaskForgeGateway != nil) {
 		mux.Handle("GET /api/v1/projects", mw.RequireAuthz(authpkg.ActionList, "project", nil)(http.HandlerFunc(projh.ListProjects)))
 	}
@@ -389,6 +394,9 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 		mux.Handle("GET /api/v1/tasks", mw.RequireAuthz(authpkg.ActionList, "project", nil)(http.HandlerFunc(projh.ListTasks)))
 	}
 	mux.Handle("GET /api/v1/projects/{id}/workflow", mw.RequireAuthz(authpkg.ActionGet, "project", projectNameFn)(http.HandlerFunc(projh.GetProjectWorkflow)))
+	// Authoritative project↔room association for UI navigation (read-only;
+	// workbench project→rooms rail, stage 1). ACL mirrors the project GETs.
+	mux.Handle("GET /api/v1/projects/{id}/rooms", mw.RequireAuthz(authpkg.ActionGet, "project", projectNameFn)(http.HandlerFunc(projh.GetProjectRooms)))
 	mux.Handle("GET /api/v1/projects/{id}/tasks/{taskId}", mw.RequireAuthz(authpkg.ActionGet, "project", projectNameFn)(http.HandlerFunc(projh.GetTaskInspection)))
 	mux.Handle("GET /api/v1/projects/{id}/tasks/{taskId}/traces", mw.RequireAuthz(authpkg.ActionGet, "project", projectNameFn)(http.HandlerFunc(projh.GetTaskTraces)))
 	mux.Handle("GET /api/v1/projects/{id}/tasks/{taskId}/artifact", mw.RequireAuthz(authpkg.ActionGet, "project", projectNameFn)(http.HandlerFunc(projh.GetTaskArtifact)))
@@ -404,6 +412,9 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// Team-level attention inbox (#1394 S1): one read for the whole
 	// team, so the dashboard inbox does not fan out one request per project.
 	mux.Handle("GET /api/v1/teams/{name}/attention", mw.RequireAuthz(authpkg.ActionGet, "team", nameFn)(http.HandlerFunc(projh.GetTeamAttention)))
+	// Attention resolve (#1515) moved to the task module: the gateway
+	// forwards POST /api/v1/tasks/{id}/attention/resolve to the service.
+	// The legacy project-scoped meta write endpoint was removed in U4-4.
 	mux.Handle("GET /api/v1/projects/{id}/history/{timestamp}", mw.RequireAuthz(authpkg.ActionGet, "project", projectNameFn)(http.HandlerFunc(projh.GetProjectHistorySnapshot)))
 
 	// --- Coding runs (read-only coding-CLI transcript visibility, D12 路 A;
@@ -566,35 +577,24 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("PUT /api/members/{name}/config", mw.RequireAuthz(authpkg.ActionUpdate, "worker", nameFn)(http.HandlerFunc(mch.putConfig)))
 	mux.Handle("POST /api/members/{name}/config/rollback", mw.RequireAuthz(authpkg.ActionUpdate, "worker", nameFn)(http.HandlerFunc(mch.rollbackConfig)))
 
-	// W-PR-2: human intervention + lifecycle (write endpoints). All writes go
-	// through RequireAuthz ActionUpdate + "project" so the authorizer's
-	// requireSameTeam (TeamLeader / L2) rejects cross-team writes at the code
-	// level before the handler runs. The handler additionally calls
-	// checkProjectAccess after resolving the owning team (middleware cannot
-	// resolve project -> team, so requireSameTeam would otherwise short-circuit
-	// on an empty ResourceTeam).
-	if !(deps.TaskForgeRoutesCutover && deps.TaskForgeGateway != nil) {
-		mux.Handle("POST /api/v1/projects", mw.RequireAuthz(authpkg.ActionCreate, "project", nil)(http.HandlerFunc(projh.CreateProject)))
-		mux.Handle("POST /api/v1/projects/{id}/pause", mw.RequireAuthz(authpkg.ActionUpdate, "project", projectNameFn)(http.HandlerFunc(projh.PauseProject)))
-		mux.Handle("POST /api/v1/projects/{id}/resume", mw.RequireAuthz(authpkg.ActionUpdate, "project", projectNameFn)(http.HandlerFunc(projh.ResumeProject)))
-		mux.Handle("POST /api/v1/projects/{id}/replan", mw.RequireAuthz(authpkg.ActionUpdate, "project", projectNameFn)(http.HandlerFunc(projh.ReplanProject)))
-		mux.Handle("POST /api/v1/projects/{id}/tasks/{taskId}/cancel", mw.RequireAuthz(authpkg.ActionUpdate, "project", projectTaskNameFn)(http.HandlerFunc(projh.CancelTask)))
-		mux.Handle("POST /api/v1/projects/{id}/complete", mw.RequireAuthz(authpkg.ActionUpdate, "project", projectNameFn)(http.HandlerFunc(projh.CompleteProject)))
-	}
-	// Conditional project meta commit (#1402): the worker sync path commits
-	// the full meta.json against a strict If-Match CAS. The resource kind is
-	// the dedicated "project-meta" — NOT "project" — so the authorizer can
-	// grant workers exactly this one write without opening
-	// pause/resume/replan/complete/cancel (see authorizeWorker).
+	// Project lifecycle writes (create/pause/resume/replan/cancel/complete)
+	// were removed in U4-4: under TaskForgeRoutesCutover the task module is
+	// the write authority (gateway forwards to the service), and the legacy
+	// handlers' meta.json write paths no longer exist.
+	// Project meta read surface (#1402 read half; U4-3 cutover serves the
+	// service row with X-Workflow-Source and the legacy meta object as
+	// fallback). The #1402 conditional commit endpoint was removed in U4-4
+	// — the task module is the write authority.
 	mux.Handle("GET /api/v1/projects/{id}/meta", mw.RequireAuthz(authpkg.ActionGet, "project-meta", projectNameFn)(http.HandlerFunc(projh.GetProjectMeta)))
-	mux.Handle("PUT /api/v1/projects/{id}/meta", mw.RequireAuthz(authpkg.ActionUpdate, "project-meta", projectNameFn)(http.HandlerFunc(projh.PutProjectMeta)))
 	mux.Handle("GET /api/v1/projects/{id}/meta:reconcile", mw.RequireAuthz(authpkg.ActionGet, "project-meta", projectNameFn)(http.HandlerFunc(projh.ReconcileProjectMeta)))
 
-	// Task meta conditional commit (#1471, follow-up to #1402): the task-level
-	// counterpart of the project commit. Workers own the task record they are
-	// executing, so this is the second write opened to them — the handler
-	// enforces the team boundary (the middleware cannot resolve task -> team)
-	// and refuses to release the Controller's cancellation.
+	// Task meta read surface (#1471 read half; U4-3 cutover serves the
+	// service row with X-Workflow-Source and the legacy meta object as
+	// fallback). The #1471 conditional commit endpoint was removed in U4-4
+	// and restored 2026-11-19 (chain R3): the teamharness plugin (worker
+	// image) commits the leader/worker task record through it and the task
+	// module has no meta-commit route; the strict If-Match CAS and the
+	// #1651 MinIO fence keep the write safe.
 	taskNameFn := func(r *http.Request) string { return r.PathValue("id") }
 	mux.Handle("GET /api/v1/tasks/{id}/meta", mw.RequireAuthz(authpkg.ActionGet, "task-meta", taskNameFn)(http.HandlerFunc(projh.GetTaskMeta)))
 	mux.Handle("PUT /api/v1/tasks/{id}/meta", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(projh.PutTaskMeta)))
@@ -645,10 +645,10 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 		mux.Handle("/docker/", mw.RequireAuthz(authpkg.ActionGateway, "gateway", nil)(http.StripPrefix("/docker", proxyHandler)))
 	}
 
-	// --- Internal service API (R1-2e; opt-in via AGENTTEAMS_INTERNAL_TOKEN) ---
+	// --- Internal service API (opt-in via AGENTTEAMS_INTERNAL_TOKEN) ---
 	// Registered after the public surface; never routed by Higress. The
 	// guard is the shared bearer + replay window, not the public claims
-	// chain (58 §5).
+	// chain.
 	registerTaskForgeGateway(mux, mw, deps.TaskForgeGateway, deps.TaskForgeTaskListCutover, deps.TaskForgeRoutesCutover, deps.TaskForgeClaimsAudience)
 	registerInternalRoutes(mux, deps)
 
