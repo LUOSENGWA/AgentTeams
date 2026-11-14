@@ -15,8 +15,8 @@ const (
 	checkpointManualTTL = 90 * 24 * time.Hour
 )
 
-// PruneCheckpoints applies the checkpoint retention policy (1633 §91, 1634
-// §111): newest 20 auto checkpoints are kept per task, other non-pinned
+// PruneCheckpoints applies the checkpoint retention policy: newest 20 auto
+// checkpoints are kept per task, other non-pinned
 // checkpoints expire after 90 days (or their explicit expires_at), and
 // pinned checkpoints are never removed. It returns the deleted count.
 func (s *Store) PruneCheckpoints(ctx context.Context, now time.Time) (int, error) {
