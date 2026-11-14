@@ -2,6 +2,7 @@ package module
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -43,6 +44,9 @@ type Manager struct {
 	// upgrade lease). It must be released by the returned func.
 	Lease func(ctx context.Context) (func(), error)
 	Now   func() time.Time
+	// TrustedKey, when set, requires a valid ed25519 signature over the
+	// manifest bytes (bundle.sig next to the manifest) before installing.
+	TrustedKey ed25519.PublicKey
 }
 
 func (m *Manager) now() time.Time {
@@ -103,9 +107,18 @@ func (m *Manager) withLock(ctx context.Context, fn func() error) error {
 // <root>/<module>/<version>. Reinstalling the same version is a no-op when the
 // recorded manifest matches; a different manifest for the same version fails.
 func (m *Manager) Install(ctx context.Context, bundleDir, manifestPath string) (*Installed, error) {
-	man, err := LoadManifest(manifestPath)
+	man, rawManifest, err := LoadManifestBytes(manifestPath)
 	if err != nil {
 		return nil, err
+	}
+	if m.TrustedKey != nil {
+		sig, err := os.ReadFile(filepath.Join(bundleDir, "bundle.sig"))
+		if err != nil {
+			return nil, fmt.Errorf("%w: missing bundle.sig", ErrSignature)
+		}
+		if err := VerifyManifestSignature(m.TrustedKey, rawManifest, string(sig)); err != nil {
+			return nil, err
+		}
 	}
 	if err := man.Verify(bundleDir); err != nil {
 		return nil, err

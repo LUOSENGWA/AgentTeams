@@ -37,21 +37,28 @@ var ErrInvalidBundle = errors.New("module: invalid bundle")
 
 // LoadManifest reads and validates a bundle manifest.
 func LoadManifest(path string) (*BundleManifest, error) {
+	m, _, err := LoadManifestBytes(path)
+	return m, err
+}
+
+// LoadManifestBytes reads and validates a manifest, returning the raw bytes
+// for signature verification.
+func LoadManifestBytes(path string) (*BundleManifest, []byte, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("module: read manifest: %w", err)
+		return nil, nil, fmt.Errorf("module: read manifest: %w", err)
 	}
 	var m BundleManifest
 	if err := json.Unmarshal(raw, &m); err != nil {
-		return nil, fmt.Errorf("module: parse manifest: %w", err)
+		return nil, nil, fmt.Errorf("module: parse manifest: %w", err)
 	}
 	if strings.TrimSpace(m.Module) == "" || strings.TrimSpace(m.Version) == "" {
-		return nil, fmt.Errorf("%w: module and version are required", ErrInvalidBundle)
+		return nil, nil, fmt.Errorf("%w: module and version are required", ErrInvalidBundle)
 	}
 	if len(m.Files) == 0 {
-		return nil, fmt.Errorf("%w: no files listed", ErrInvalidBundle)
+		return nil, nil, fmt.Errorf("%w: no files listed", ErrInvalidBundle)
 	}
-	return &m, nil
+	return &m, raw, nil
 }
 
 // Verify checks every listed file: the name must stay inside dir, the size
