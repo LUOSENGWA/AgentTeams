@@ -9,6 +9,8 @@
 //	      0003-idempotency-keys.sql, 0004-upgrade-leases.sql
 //	work/ → work schema (owned by the task module): task, loop, workflow
 //	      and project membership/ACL tables (T1)
+//	cfg/  → cfg schema (owned by the config module): models, integrations,
+//	      runtime, policy, channels, features (namespace by table prefix)
 //
 // Enum-like columns in work/ are VARCHAR(16), not MySQL ENUM: seekdb
 // cannot compare an ENUM column to a string literal (error 1210), and the
@@ -40,6 +42,9 @@ var OpsSQL embed.FS
 
 //go:embed work/*.sql
 var WorkSQL embed.FS
+
+//go:embed cfg/*.sql
+var CfgSQL embed.FS
 
 // SQLFiles returns the migration file names in apply order (lexical = NNN
 // order) for the given schema root ("res" or "ops") inside fsys.

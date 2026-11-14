@@ -38,6 +38,7 @@ const (
 	EnvResDSN               = EnvPrefix + "_RES_DSN"
 	EnvOpsDSN               = EnvPrefix + "_OPS_DSN"
 	EnvWorkDSN              = EnvPrefix + "_WORK_DSN"
+	EnvCfgDSN               = EnvPrefix + "_CFG_DSN"
 	EnvControllerURL        = EnvPrefix + "_CONTROLLER_URL"
 	EnvInternalToken        = EnvPrefix + "_INTERNAL_TOKEN"
 	EnvDefaultWorkerRuntime = EnvPrefix + "_DEFAULT_WORKER_RUNTIME"
@@ -87,6 +88,10 @@ type Config struct {
 	// Optional: empty leaves the task module disabled and skips work
 	// migrations. No default.
 	WorkDSN string
+	// CfgDSN is the MySQL/OceanBase DSN for the cfg schema (config module).
+	// Optional: empty leaves the config module disabled and skips cfg
+	// migrations. No default.
+	CfgDSN string
 	// ControllerURL is the base URL of agentteams-controller's internal
 	// API (token-review / provision / deprovision / execution).
 	// Required when Enabled.
@@ -130,6 +135,7 @@ func Load(args []string) (*Config, error) {
 	fs.StringVar(&cfg.ResDSN, "res-dsn", cfg.ResDSN, "MySQL DSN for the res schema, required when enabled (env "+EnvResDSN+")")
 	fs.StringVar(&cfg.OpsDSN, "ops-dsn", cfg.OpsDSN, "MySQL DSN for the ops schema, required when enabled (env "+EnvOpsDSN+")")
 	fs.StringVar(&cfg.WorkDSN, "work-dsn", cfg.WorkDSN, "MySQL DSN for the work schema (task module), optional (env "+EnvWorkDSN+")")
+	fs.StringVar(&cfg.CfgDSN, "cfg-dsn", cfg.CfgDSN, "MySQL DSN for the cfg schema (config module), optional (env "+EnvCfgDSN+")")
 	fs.StringVar(&cfg.ControllerURL, "controller-url", cfg.ControllerURL, "controller internal API base URL, required when enabled (env "+EnvControllerURL+")")
 	fs.StringVar(&cfg.InternalToken, "internal-token", cfg.InternalToken, "service<->controller shared secret, required when enabled (env "+EnvInternalToken+")")
 	fs.StringVar(&cfg.DefaultWorkerRuntime, "default-worker-runtime", cfg.DefaultWorkerRuntime, "runtime applied when a create request omits it (env "+EnvDefaultWorkerRuntime+")")
@@ -173,6 +179,9 @@ func Load(args []string) (*Config, error) {
 	}
 	if v, ok := envIfNotSet(explicit, "work-dsn", EnvWorkDSN); ok {
 		cfg.WorkDSN = v
+	}
+	if v, ok := envIfNotSet(explicit, "cfg-dsn", EnvCfgDSN); ok {
+		cfg.CfgDSN = v
 	}
 	if v, ok := envIfNotSet(explicit, "controller-url", EnvControllerURL); ok {
 		cfg.ControllerURL = v
