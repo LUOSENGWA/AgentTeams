@@ -65,6 +65,10 @@ func (s *Store) GetUnblockCondition(ctx context.Context, taskID string) (*Unbloc
 	return &c, nil
 }
 
+// ErrConditionNotManual marks a manual satisfy attempt on a condition kind
+// that resolves automatically (dependency/approval/time).
+var ErrConditionNotManual = errors.New("task: only attention conditions can be satisfied manually")
+
 // SatisfyUnblockCondition marks an attention condition resolved by a human.
 func (s *Store) SatisfyUnblockCondition(ctx context.Context, taskID string) error {
 	now := s.now()

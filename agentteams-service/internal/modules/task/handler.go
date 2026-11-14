@@ -83,6 +83,7 @@ func (h *Handler) RegisterAt(m *http.ServeMux, prefix string) {
 			h.transition(w, r, a)
 		})
 	}
+	m.HandleFunc("POST "+prefix+"/tasks/{id}/unblock", h.unblock)
 }
 
 var actionRoutes = map[Action]bool{
@@ -335,7 +336,11 @@ func writeTaskError(w http.ResponseWriter, err error) {
 		status, code = http.StatusUnauthorized, "unauthenticated"
 	case errors.Is(err, ErrForbidden):
 		status, code = http.StatusForbidden, "forbidden"
-	case errors.Is(err, ErrNotFound), errors.Is(err, ErrProjectNotFound), errors.Is(err, ErrLoopNotFound), errors.Is(err, ErrCheckpointNotFound), errors.Is(err, ErrOccurrenceNotFound), errors.Is(err, ErrIterationNotFound):
+	case errors.Is(err, ErrConditionNotManual):
+		status, code = http.StatusConflict, "condition_not_manual"
+	case errors.Is(err, ErrNotBlocked), errors.Is(err, ErrConditionNotMet):
+		status, code = http.StatusConflict, "not_unblockable"
+	case errors.Is(err, ErrNotFound), errors.Is(err, ErrProjectNotFound), errors.Is(err, ErrLoopNotFound), errors.Is(err, ErrCheckpointNotFound), errors.Is(err, ErrOccurrenceNotFound), errors.Is(err, ErrIterationNotFound), errors.Is(err, ErrConditionNotFound):
 		status, code = http.StatusNotFound, "not_found"
 	case errors.Is(err, ErrVersionConflict):
 		status, code = http.StatusConflict, "version_conflict"
@@ -574,4 +579,37 @@ func (h *Handler) decideApprovalByID(w http.ResponseWriter, r *http.Request, id 
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"approval_id": a.ApprovalID, "status": a.Status, "version": a.Version})
+}
+
+// unblock serves POST /tasks/{id}/unblock: a human resolves an attention
+// condition, then the system-only L1 path moves blocked -> planned.
+func (h *Handler) unblock(w http.ResponseWriter, r *http.Request) {
+	taskID := r.PathValue("id")
+	if err := h.authorizeTask(r.Context(), r, taskID, true); err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	c, err := h.Store.GetUnblockCondition(r.Context(), taskID)
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	if c.Kind != "attention" {
+		writeTaskError(w, ErrConditionNotManual)
+		return
+	}
+	if !c.SatisfiedAt.IsZero() {
+		writeTaskError(w, ErrConditionNotMet)
+		return
+	}
+	if err := h.Store.SatisfyUnblockCondition(r.Context(), taskID); err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	t, err := h.Store.UnblockTask(r.Context(), taskID, actorOf(r))
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, t)
 }

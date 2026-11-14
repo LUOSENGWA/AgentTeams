@@ -15,6 +15,8 @@ type ScanStats struct {
 	Unblocked     int  `json:"unblocked"`
 	Wakes         int  `json:"wakes"`
 	Occurrences   int  `json:"occurrences"`
+	// Fragmentation counts suspected_loop_fragmentation wakes.
+	Fragmentation int `json:"fragmentation"`
 }
 
 // Scanner is the T6 recovery scanner: it periodically looks for stuck
@@ -22,15 +24,18 @@ type ScanStats struct {
 // mutates business task state (only lease/occurrence scheduling state and
 // the L1 blocked -> planned unblock path).
 type Scanner struct {
-	Store            *Store
-	Leases           *lease.Store
-	Holder           string
-	Clock            func() time.Time
-	Interval         time.Duration
-	LeaseTTL         time.Duration
-	SubmittedTimeout time.Duration
-	OccurrenceGrace  time.Duration
-	IterationTimeout time.Duration
+	Store *Store
+	// FragmentationThreshold is the simple-task count per goal_ref that
+	// triggers a suspected_loop_fragmentation wake (default 3).
+	FragmentationThreshold int
+	Leases                 *lease.Store
+	Holder                 string
+	Clock                  func() time.Time
+	Interval               time.Duration
+	LeaseTTL               time.Duration
+	SubmittedTimeout       time.Duration
+	OccurrenceGrace        time.Duration
+	IterationTimeout       time.Duration
 }
 
 // NewScanner returns a scanner with the 23 §6 defaults.
@@ -78,6 +83,9 @@ func (s *Scanner) ScanOnce(ctx context.Context) (ScanStats, error) {
 		return stats, err
 	}
 	if err := s.scanIterations(ctx, now, &stats); err != nil {
+		return stats, err
+	}
+	if err := s.scanFragmentation(ctx, now, &stats); err != nil {
 		return stats, err
 	}
 	return stats, nil
@@ -306,4 +314,62 @@ func (s *Scanner) scanIterations(ctx context.Context, now time.Time, stats *Scan
 		}
 	}
 	return rows.Err()
+}
+
+// scanFragmentation implements the loop-fragmentation check: more than
+// FragmentationThreshold simple tasks sharing one goal_ref under the same
+// project produce a deduped suspected_loop_fragmentation wake. It never
+// merges or mutates tasks.
+func (s *Scanner) scanFragmentation(ctx context.Context, now time.Time, stats *ScanStats) error {
+	threshold := s.FragmentationThreshold
+	if threshold <= 0 {
+		threshold = 3
+	}
+	rows, err := s.Store.DB.QueryContext(ctx, `SELECT project_uid, COALESCE(metadata_json, '{}') FROM tasks WHERE status NOT IN ('completed','cancelled','revision','blocked') LIMIT 2000`)
+	if err != nil {
+		return fmt.Errorf("task: fragmentation scan: %w", err)
+	}
+	defer rows.Close()
+	counts := map[string]int{}
+	goals := map[string]string{}
+	projects := map[string]string{}
+	for rows.Next() {
+		var projectUID string
+		var raw []byte
+		if err := rows.Scan(&projectUID, &raw); err != nil {
+			return err
+		}
+		var meta map[string]any
+		if err := json.Unmarshal(raw, &meta); err != nil {
+			continue
+		}
+		goal, _ := meta["goal_ref"].(string)
+		if goal == "" {
+			continue
+		}
+		if complexity, _ := meta["complexity"].(string); complexity != "" && complexity != "simple" {
+			continue
+		}
+		key := projectUID + "\x00" + goal
+		counts[key]++
+		goals[key] = goal
+		projects[key] = projectUID
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for key, n := range counts {
+		if n <= threshold {
+			continue
+		}
+		ok, err := s.wake(ctx, "fragmentation:"+key, projects[key], "", "suspected_loop_fragmentation", map[string]any{
+			"goal_ref": goals[key], "simple_tasks": n, "threshold": threshold}, now)
+		if err != nil {
+			return err
+		}
+		if ok {
+			stats.Fragmentation++
+		}
+	}
+	return nil
 }
