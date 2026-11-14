@@ -79,6 +79,10 @@ type ServerDeps struct {
 	// WorkflowRead, when set, serves the workflow graph from the task module
 	// DB projection (W3 read cutover) with meta fallback.
 	WorkflowRead WorkflowReadFunc
+	// TaskForgeDualWriteRequired makes the mirror a write precondition (W4).
+	TaskForgeDualWriteRequired bool
+	// TaskForgeStopMetaWrites freezes project meta writes (W5).
+	TaskForgeStopMetaWrites bool
 	// TaskForgeRoutesCutover moves project/task business routes to the task
 	// module (T4b cutover).
 	TaskForgeRoutesCutover bool
@@ -370,6 +374,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	projh.taskAssigned = s.coordination.wakeRunner
 	projh.SetWorkflowSync(deps.WorkflowSync)
 	projh.SetWorkflowRead(deps.WorkflowRead)
+	projh.SetMetaWritePolicy(deps.TaskForgeDualWriteRequired, deps.TaskForgeStopMetaWrites)
 	if deps.APIReader != nil {
 		projh.configReader = deps.APIReader
 	}

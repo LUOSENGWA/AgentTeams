@@ -61,6 +61,9 @@ type ProjectHandler struct {
 	coordination *CoordinationHandler
 	workflowSync WorkflowSyncFunc
 	workflowRead WorkflowReadFunc
+	// W4/W5 write policy.
+	dualWriteRequired bool
+	stopMetaWrites    bool
 }
 
 // SetWorkflowSync installs the W2 dual-write hook (nil disables it).
@@ -92,6 +95,12 @@ type WorkflowReadFunc func(ctx context.Context, projectUID string) (*DBWorkflowV
 
 // SetWorkflowRead installs the W3 read-cutover hook (nil disables it).
 func (h *ProjectHandler) SetWorkflowRead(fn WorkflowReadFunc) { h.workflowRead = fn }
+
+// SetMetaWritePolicy installs the W4/W5 meta write policy.
+func (h *ProjectHandler) SetMetaWritePolicy(dualWriteRequired, stopMetaWrites bool) {
+	h.dualWriteRequired = dualWriteRequired
+	h.stopMetaWrites = stopMetaWrites
+}
 
 // NewProjectHandler creates a handler reading project state from object storage.
 func NewProjectHandler(c client.Client, namespace string, o oss.StorageClient, m ...matrix.Client) *ProjectHandler {
@@ -3235,10 +3244,29 @@ func (h *ProjectHandler) snapshotProjectMeta(ctx context.Context, key string) {
 // the ETag and the write fails with 409 — never silently overwritten. When
 // the backend reported no ETag (empty), it falls back to a plain write.
 func (h *ProjectHandler) writeProjectMeta(ctx context.Context, w http.ResponseWriter, key string, meta *projectMeta, etag string) bool {
+	if h.stopMetaWrites {
+		httputil.WriteJSON(w, http.StatusConflict, struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		}{Code: "meta_writes_stopped", Message: "project meta is read-only after the W5 write cutover; use the task API"})
+		return false
+	}
 	data, err := json.Marshal(meta)
 	if err != nil {
 		httputil.WriteError(w, http.StatusInternalServerError, "marshal project meta: "+err.Error())
 		return false
+	}
+
+	// W4: with the write cutover on, the DB mirror is a precondition of
+	// the meta write (a failed mirror must not advance meta).
+	if h.dualWriteRequired {
+		if err := h.mirrorWorkflow(ctx, meta, data); err != nil {
+			httputil.WriteJSON(w, http.StatusBadGateway, struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			}{Code: "taskforge_mirror_required", Message: "task module mirror failed: " + err.Error()})
+			return false
+		}
 	}
 
 	// Timeline: persist the pre-intervention version before overwriting.
@@ -3252,7 +3280,9 @@ func (h *ProjectHandler) writeProjectMeta(ctx context.Context, w http.ResponseWr
 		// version (#1426 P1).
 		err = strictPut(ctx, h.oss, key, data, etag)
 		if err == nil {
-			h.dualWriteWorkflow(ctx, meta, data)
+			if !h.dualWriteRequired {
+				h.dualWriteWorkflow(ctx, meta, data)
+			}
 			return true
 		}
 		if errors.Is(err, oss.ErrPreconditionFailed) {
@@ -3277,7 +3307,9 @@ func (h *ProjectHandler) writeProjectMeta(ctx context.Context, w http.ResponseWr
 		writeProjectStorageError(w, err, http.StatusInternalServerError, "write project meta: "+err.Error())
 		return false
 	}
-	h.dualWriteWorkflow(ctx, meta, data)
+	if !h.dualWriteRequired {
+		h.dualWriteWorkflow(ctx, meta, data)
+	}
 	return true
 }
 
@@ -3286,10 +3318,16 @@ func (h *ProjectHandler) writeProjectMeta(ctx context.Context, w http.ResponseWr
 // at the HTTP layer (the write already succeeded) and remain observable via
 // the service-side import being idempotent on the next write.
 func (h *ProjectHandler) dualWriteWorkflow(ctx context.Context, meta *projectMeta, data []byte) {
+	_ = h.mirrorWorkflow(ctx, meta, data)
+}
+
+// mirrorWorkflow runs the W2 hook and returns its error (W4 uses it as a
+// write precondition; the best-effort path ignores it).
+func (h *ProjectHandler) mirrorWorkflow(ctx context.Context, meta *projectMeta, data []byte) error {
 	if h.workflowSync == nil || meta == nil || strings.TrimSpace(meta.ProjectID) == "" {
-		return
+		return nil
 	}
-	_ = h.workflowSync(ctx, meta.ProjectID, data)
+	return h.workflowSync(ctx, meta.ProjectID, data)
 }
 
 // projectMetaCommitMaxBytes caps the commit body at 1 MiB: a project meta is
@@ -3494,6 +3532,13 @@ func (h *ProjectHandler) PutProjectMeta(w http.ResponseWriter, r *http.Request) 
 			"If-Match is required: read the meta and pass its ETag; this endpoint never blind-writes")
 		return
 	}
+	if h.stopMetaWrites {
+		httputil.WriteJSON(w, http.StatusConflict, struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		}{Code: "meta_writes_stopped", Message: "project meta is read-only after the W5 write cutover; use the task API"})
+		return
+	}
 
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, projectMetaCommitMaxBytes))
 	if err != nil {
@@ -3521,6 +3566,10 @@ func (h *ProjectHandler) PutProjectMeta(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "project meta commit body must be a JSON object, not null")
 		return
 	}
+	var bodyProjectID string
+	if raw, ok := asObject["project_id"]; ok {
+		_ = json.Unmarshal(raw, &bodyProjectID)
+	}
 
 	pwc, failed := h.readProjectWriteContext(w, r)
 	if failed {
@@ -3537,6 +3586,18 @@ func (h *ProjectHandler) PutProjectMeta(w http.ResponseWriter, r *http.Request) 
 	if caller := authpkg.CallerFromContext(r.Context()); caller != nil && caller.Role == authpkg.RoleWorker {
 		if !callerMatchesStorageTeam(caller, pwc.team, pwc.crToEffective) {
 			writeError(w, http.StatusForbidden, "worker can only commit the meta of a project in its own team")
+			return
+		}
+	}
+
+	// W4: the DB mirror is a precondition of the raw meta commit when the
+	// write cutover is on.
+	if h.dualWriteRequired && bodyProjectID != "" {
+		if err := h.mirrorWorkflow(r.Context(), &projectMeta{ProjectID: bodyProjectID}, body); err != nil {
+			httputil.WriteJSON(w, http.StatusBadGateway, struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			}{Code: "taskforge_mirror_required", Message: "task module mirror failed: " + err.Error()})
 			return
 		}
 	}
@@ -3708,6 +3769,12 @@ func (h *ProjectHandler) PutProjectMeta(w http.ResponseWriter, r *http.Request) 
 			writeError(w, http.StatusInternalServerError, "commit project meta: "+err.Error())
 		}
 		return
+	}
+
+	// W2 (best-effort) for the raw commit path; the strict path above made
+	// the mirror a precondition under W4.
+	if !h.dualWriteRequired && bodyProjectID != "" {
+		h.dualWriteWorkflow(r.Context(), &projectMeta{ProjectID: bodyProjectID}, body)
 	}
 
 	// Report the ETag of the version that actually landed (re-stat, not
