@@ -242,7 +242,7 @@ func (h *Handler) claim(w http.ResponseWriter, r *http.Request) {
 	}
 	ttl := time.Duration(body.TTLSeconds) * time.Second
 	if ttl <= 0 {
-		ttl = 5 * time.Minute
+		ttl = DefaultClaimTTL
 	}
 	or, err := parseIfMatch(r)
 	if err != nil {
@@ -365,6 +365,8 @@ func writeTaskError(w http.ResponseWriter, err error) {
 		status, code = http.StatusConflict, "result_digest_mismatch"
 	case errors.Is(err, ErrUnknownDecisionClass):
 		status, code = http.StatusBadRequest, "unknown_decision_class"
+	case errors.Is(err, ErrInvalidLeaseTTL):
+		status, code = http.StatusBadRequest, "invalid_lease_ttl"
 	case errors.Is(err, ErrIdempotencyConflict):
 		status, code = http.StatusConflict, "idempotency_conflict"
 	case errors.Is(err, ErrApprovalRejected), errors.Is(err, ErrApprovalExpired):
