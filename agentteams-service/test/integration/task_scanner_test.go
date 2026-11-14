@@ -53,6 +53,11 @@ func TestT6ScannerWakes(t *testing.T) {
 		t.Fatalf("iteration: %v", err)
 	}
 	ops := openOpsForScheduler(t)
+	// Scanner wakes are deduped for 24h in ops.idempotency_keys; a rerun on a
+	// shared test DB must start from a clean wake window.
+	if _, err := ops.ExecContext(ctx, "DELETE FROM idempotency_keys WHERE idem_key LIKE 'scanner:%'"); err != nil {
+		t.Fatalf("clear scanner idem: %v", err)
+	}
 	ls := &lease.Store{DB: ops, Now: func() time.Time { return now }}
 	sc := task.NewScanner(s, ls)
 	sc.Clock = func() time.Time { return now }
