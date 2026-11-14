@@ -23,6 +23,7 @@ func newNotifyPublisher(s *task.Store, now *time.Time, channels map[string]notif
 		Leases:   &lease.Store{DB: s.Ops, Now: func() time.Time { return *now }},
 		Holder:   "notify-test",
 		Channels: channels,
+		Jitter:   func(time.Duration) time.Duration { return 0 },
 		Now:      func() time.Time { return *now },
 	}
 }
