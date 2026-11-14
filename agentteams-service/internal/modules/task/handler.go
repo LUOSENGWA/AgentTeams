@@ -47,6 +47,13 @@ func (h *Handler) RegisterAt(m *http.ServeMux, prefix string) {
 	m.HandleFunc("POST "+prefix+"/projects/{uid}/resume", func(w http.ResponseWriter, r *http.Request) { h.projectAction(w, r, "resume") })
 	m.HandleFunc("POST "+prefix+"/projects/{uid}/complete", func(w http.ResponseWriter, r *http.Request) { h.projectAction(w, r, "complete") })
 	m.HandleFunc("POST "+prefix+"/projects/{uid}/cancel", func(w http.ResponseWriter, r *http.Request) { h.projectAction(w, r, "cancel") })
+	m.HandleFunc("POST "+prefix+"/loops", h.createLoop)
+	m.HandleFunc("POST "+prefix+"/loops/{id}/pause", func(w http.ResponseWriter, r *http.Request) { h.loopAction(w, r, "pause") })
+	m.HandleFunc("POST "+prefix+"/loops/{id}/resume", func(w http.ResponseWriter, r *http.Request) { h.loopAction(w, r, "resume") })
+	m.HandleFunc("POST "+prefix+"/loops/{id}/trigger", h.triggerLoop)
+	m.HandleFunc("GET "+prefix+"/loops/{id}/occurrences", h.listLoopOccurrences)
+	m.HandleFunc("GET "+prefix+"/loops/{id}/iterations", h.listLoopIterations)
+	m.HandleFunc("GET "+prefix+"/occurrences/{id}", h.getOccurrence)
 	m.HandleFunc("POST "+prefix+"/tasks/{id}/checkpoints", h.createTaskCheckpoint)
 	m.HandleFunc("GET "+prefix+"/tasks/{id}/checkpoints/{cid}", h.getTaskCheckpoint)
 	m.HandleFunc("POST "+prefix+"/tasks/{id}/checkpoints/{cid}", h.restoreTaskCheckpoint)
@@ -275,7 +282,7 @@ func writeTaskError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, errUnauthenticated):
 		status, code = http.StatusUnauthorized, "unauthenticated"
-	case errors.Is(err, ErrNotFound), errors.Is(err, ErrProjectNotFound), errors.Is(err, ErrLoopNotFound), errors.Is(err, ErrCheckpointNotFound):
+	case errors.Is(err, ErrNotFound), errors.Is(err, ErrProjectNotFound), errors.Is(err, ErrLoopNotFound), errors.Is(err, ErrCheckpointNotFound), errors.Is(err, ErrOccurrenceNotFound), errors.Is(err, ErrIterationNotFound):
 		status, code = http.StatusNotFound, "not_found"
 	case errors.Is(err, ErrVersionConflict):
 		status, code = http.StatusConflict, "version_conflict"
