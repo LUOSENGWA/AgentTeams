@@ -11,8 +11,11 @@ import (
 
 // TaskImportReport is the reconciliation result of one legacy task import.
 type TaskImportReport struct {
-	Tasks          int
-	Inserted       int
+	Tasks    int
+	Inserted int
+	// InsertedIDs lists task ids created by this run (used for import
+	// provenance/rollback; not serialized to the HTTP response).
+	InsertedIDs    []string
 	Existing       int
 	Dependencies   int
 	Skipped        int
@@ -69,6 +72,7 @@ func (s *Store) ImportProjectTasks(ctx context.Context, projectUID string, legac
 			}
 			if n == 1 {
 				rep.Inserted++
+				rep.InsertedIDs = append(rep.InsertedIDs, id)
 				if _, err := tx.ExecContext(ctx, "INSERT INTO task_events (event_id, seq, task_id, project_uid, kind, from_status, to_status, actor_type, actor_id, action, payload_json, source, created_at) VALUES (?, 1, ?, ?, 'task.created', NULL, ?, 'system', ?, 'import', ?, 'imported', ?)",
 					NewID(), id, projectUID, string(status), fallback(a.ID, "importer"), meta, now); err != nil {
 					return fmt.Errorf("task: import event %q: %w", id, err)
