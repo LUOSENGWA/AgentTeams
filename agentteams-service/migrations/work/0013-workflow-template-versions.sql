@@ -5,7 +5,7 @@ CREATE TABLE IF NOT EXISTS workflow_template_versions (
   schema_version INT NOT NULL DEFAULT 1,
   definition_json JSON NOT NULL,
   definition_hash CHAR(64) NOT NULL,
-  status        ENUM('draft','published','deprecated') NOT NULL,
+  status        VARCHAR(16) NOT NULL,
   created_by_type VARCHAR(16) NOT NULL,
   created_by_principal_uid CHAR(26) NOT NULL,
   created_at    DATETIME(6) NOT NULL,

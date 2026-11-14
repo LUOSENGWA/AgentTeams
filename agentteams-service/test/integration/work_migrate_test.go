@@ -27,13 +27,17 @@ func TestMigrateWorkSchema(t *testing.T) {
 		t.Fatalf("logger: %v", err)
 	}
 
-	// The installer pre-creates schemas; the test creates work itself.
+	// The installer pre-creates schemas; the test recreates work so a DDL
+	// change is picked up (integration databases are throwaway).
 	res, err := db.Open(ctx, resDSN)
 	if err != nil {
 		t.Fatalf("open res: %v", err)
 	}
 	defer res.Close()
-	if _, err := res.ExecContext(ctx, "CREATE DATABASE IF NOT EXISTS work"); err != nil {
+	if _, err := res.ExecContext(ctx, "DROP DATABASE IF EXISTS work"); err != nil {
+		t.Fatalf("drop work schema: %v", err)
+	}
+	if _, err := res.ExecContext(ctx, "CREATE DATABASE work"); err != nil {
 		t.Fatalf("create work schema: %v", err)
 	}
 

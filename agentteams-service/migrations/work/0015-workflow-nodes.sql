@@ -2,7 +2,7 @@
 CREATE TABLE IF NOT EXISTS workflow_nodes (
   instance_id   CHAR(26) NOT NULL,
   node_key      VARCHAR(128) NOT NULL,
-  node_type     ENUM('task','approval','automation','milestone','subworkflow') NOT NULL,
+  node_type     VARCHAR(16) NOT NULL,
   title         VARCHAR(512) NOT NULL,
   status        VARCHAR(32) NOT NULL DEFAULT 'pending',
   team_uid      CHAR(26) NULL,

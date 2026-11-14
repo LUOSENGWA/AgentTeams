@@ -5,7 +5,7 @@ CREATE TABLE IF NOT EXISTS workflow_approvals (
   instance_id   CHAR(26) NOT NULL,
   node_key      VARCHAR(128) NOT NULL,
   reviewer_uid  CHAR(26) NOT NULL,
-  decision      ENUM('approved','rejected','changes_requested') NOT NULL,
+  decision      VARCHAR(16) NOT NULL,
   comment       VARCHAR(2048) NULL,
   request_id    VARCHAR(64) NULL,
   decided_at    DATETIME(6) NOT NULL,
