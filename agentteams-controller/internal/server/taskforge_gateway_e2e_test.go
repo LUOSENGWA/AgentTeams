@@ -344,3 +344,27 @@ func TestTaskForgeGatewayE2E_RoutesCutover(t *testing.T) {
 		t.Fatalf("assign path = %q", path)
 	}
 }
+
+func TestTaskForgeGatewayE2E_RunnerModules(t *testing.T) {
+	stub, ts := newTaskForgeE2E(t, true, false)
+	resp, body := e2eDo(t, ts, http.MethodGet, "/api/v1/runner-modules/taskforge/modules?module=taskforge", nil, map[string]string{"token": "1"})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("modules = %d %s", resp.StatusCode, body)
+	}
+	stub.mu.Lock()
+	path, query := stub.path, stub.query
+	stub.mu.Unlock()
+	if path != "/internal/v1/self/modules" || !strings.Contains(query, "module=taskforge") {
+		t.Fatalf("modules path/query = %q/%q", path, query)
+	}
+	resp, body = e2eDo(t, ts, http.MethodPost, "/api/v1/runner-modules/taskforge/rollback", strings.NewReader(`{"module":"taskforge"}`), map[string]string{"token": "1"})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("rollback = %d %s", resp.StatusCode, body)
+	}
+	stub.mu.Lock()
+	path = stub.path
+	stub.mu.Unlock()
+	if path != "/internal/v1/self/rollback" {
+		t.Fatalf("rollback path = %q", path)
+	}
+}
