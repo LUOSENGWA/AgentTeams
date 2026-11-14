@@ -6882,3 +6882,55 @@ func TestWriteProjectMeta_DualWritesWorkflow(t *testing.T) {
 		t.Fatalf("dual-write status=%v", meta["status"])
 	}
 }
+
+func TestGetProjectWorkflow_ReadCutover(t *testing.T) {
+	store := ossfake.NewMemory()
+	key := "teams/alpha-team/shared/projects/p1/meta.json"
+	putProject(store, key, map[string]any{
+		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag", "team_id": "alpha-team",
+		"tasks": []any{
+			map[string]any{"task_id": "m1", "title": "M1", "status": "planned", "assigned_to": "w1"},
+			map[string]any{"task_id": "m2", "title": "M2", "status": "planned"},
+		},
+	})
+	h := newSnapshotTestHandler(t, store, team("alpha-team"))
+	h.SetWorkflowRead(func(_ context.Context, uid string) (*DBWorkflowView, error) {
+		if uid != "p1" {
+			t.Fatalf("uid = %q", uid)
+		}
+		return &DBWorkflowView{InstanceID: "wf-1", Status: "active", Nodes: []DBWorkflowNode{{NodeKey: "n1", Title: "N1", Status: "planned"}}, Edges: []DBWorkflowEdge{{From: "n1", To: "n2"}}}, nil
+	})
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/p1/workflow", nil)
+	req.SetPathValue("id", "p1")
+	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
+	rec := httptest.NewRecorder()
+	h.GetProjectWorkflow(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get("X-Workflow-Source") != "db" {
+		t.Fatalf("source = %q", rec.Header().Get("X-Workflow-Source"))
+	}
+	var resp struct {
+		Nodes []workflowNode `json:"nodes"`
+		Edges []workflowEdge `json:"edges"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Nodes) != 1 || resp.Nodes[0].ID != "n1" || len(resp.Edges) != 1 {
+		t.Fatalf("nodes/edges = %+v/%+v", resp.Nodes, resp.Edges)
+	}
+	// a read failure falls back to meta
+	h.SetWorkflowRead(func(context.Context, string) (*DBWorkflowView, error) {
+		return nil, context.DeadlineExceeded
+	})
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/projects/p1/workflow", nil)
+	req.SetPathValue("id", "p1")
+	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
+	h.GetProjectWorkflow(rec, req)
+	if rec.Code != http.StatusOK || rec.Header().Get("X-Workflow-Source") != "meta" {
+		t.Fatalf("fallback = %d %q", rec.Code, rec.Header().Get("X-Workflow-Source"))
+	}
+}

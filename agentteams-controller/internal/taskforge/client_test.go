@@ -3,6 +3,7 @@ package taskforge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -161,5 +162,38 @@ func TestClientSyncWorkflow(t *testing.T) {
 	}
 	if err := client.SyncWorkflow(context.Background(), cl, "bad", []byte(`{}`)); err == nil {
 		t.Fatal("non-2xx sync accepted")
+	}
+}
+
+func TestClientGetWorkflow(t *testing.T) {
+	const secret = "0123456789abcdef"
+	var gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		if r.URL.Path == "/internal/v1/workflows/missing" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"instance_id": "wf-1", "status": "active",
+			"nodes": []map[string]string{{"node_key": "n1", "title": "N1", "status": "planned"}},
+			"edges": []map[string]string{{"from": "n1", "to": "n2"}},
+		})
+	}))
+	defer srv.Close()
+	client, err := NewClient(srv.URL, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cl := Claims{Audience: "agentteams-service", ActorType: ActorSystem, ActorID: "controller", IssuedAt: time.Now().Unix()}
+	wf, err := client.GetWorkflow(context.Background(), cl, "p1")
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if gotPath != "/internal/v1/workflows/p1" || wf.InstanceID != "wf-1" || len(wf.Nodes) != 1 || len(wf.Edges) != 1 {
+		t.Fatalf("path=%q view=%+v", gotPath, wf)
+	}
+	if _, err := client.GetWorkflow(context.Background(), cl, "missing"); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("missing = %v", err)
 	}
 }

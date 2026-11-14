@@ -59,10 +59,38 @@ type ProjectHandler struct {
 	taskAssigned func()        // local queue hint after a durable assignment commit
 	recovery     *TaskRecoveryHandler
 	workflowSync WorkflowSyncFunc
+	workflowRead WorkflowReadFunc
 }
 
 // SetWorkflowSync installs the W2 dual-write hook (nil disables it).
 func (h *ProjectHandler) SetWorkflowSync(fn WorkflowSyncFunc) { h.workflowSync = fn }
+
+// DBWorkflowNode/DBWorkflowEdge/DBWorkflowView are the task-module DB
+// projection of a project workflow (W3 read cutover).
+type DBWorkflowNode struct {
+	NodeKey string
+	Title   string
+	Status  string
+}
+
+type DBWorkflowEdge struct {
+	From string
+	To   string
+}
+
+type DBWorkflowView struct {
+	InstanceID string
+	Status     string
+	Nodes      []DBWorkflowNode
+	Edges      []DBWorkflowEdge
+}
+
+// WorkflowReadFunc reads the DB projection; an error means "fall back to
+// meta" (W3 keeps meta as the fallback path).
+type WorkflowReadFunc func(ctx context.Context, projectUID string) (*DBWorkflowView, error)
+
+// SetWorkflowRead installs the W3 read-cutover hook (nil disables it).
+func (h *ProjectHandler) SetWorkflowRead(fn WorkflowReadFunc) { h.workflowRead = fn }
 
 // NewProjectHandler creates a handler reading project state from object storage.
 func NewProjectHandler(c client.Client, namespace string, o oss.StorageClient, m ...matrix.Client) *ProjectHandler {
@@ -1003,7 +1031,39 @@ func (h *ProjectHandler) GetProjectWorkflow(w http.ResponseWriter, r *http.Reque
 		}
 	}
 
+	// W3 read cutover: when enabled and the task module is reachable, serve
+	// the graph from the DB projection while keeping every other field from
+	// the meta snapshot (UI shape unchanged). DB errors fall back to meta.
+	if h.workflowRead != nil {
+		uid := meta.ProjectID
+		if uid == "" {
+			uid = projectID
+		}
+		if view, err := h.workflowRead(r.Context(), uid); err == nil && view != nil {
+			resp.Nodes = make([]workflowNode, 0, len(view.Nodes))
+			for _, n := range view.Nodes {
+				resp.Nodes = append(resp.Nodes, workflowNode{ID: n.NodeKey, Name: fallbackString(n.Title, n.NodeKey), Status: n.Status})
+			}
+			resp.Edges = make([]workflowEdge, 0, len(view.Edges))
+			for _, e := range view.Edges {
+				resp.Edges = append(resp.Edges, workflowEdge{Source: e.From, Target: e.To})
+			}
+			w.Header().Set("X-Workflow-Source", "db")
+		} else {
+			w.Header().Set("X-Workflow-Source", "meta")
+		}
+	} else {
+		w.Header().Set("X-Workflow-Source", "meta")
+	}
+
 	httputil.WriteJSON(w, http.StatusOK, resp)
+}
+
+func fallbackString(v, fallback string) string {
+	if v != "" {
+		return v
+	}
+	return fallback
 }
 
 // verifyProjectMetaSnapshot binds the freshness anchor to the project meta

@@ -700,6 +700,26 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		taskForgeClient = client
 		taskForgeGateway = taskforge.NewGateway(client)
 	}
+	var workflowRead server.WorkflowReadFunc
+	if a.cfg.TaskForgeReadCutover && taskForgeClient != nil {
+		audience := a.cfg.TaskForgeClaimsAudience
+		serverWorkflowRead := func(ctx context.Context, projectUID string) (*server.DBWorkflowView, error) {
+			cl := taskforge.Claims{ActorType: taskforge.ActorSystem, ActorID: "controller", Audience: audience, IssuedAt: time.Now().Unix()}
+			wf, err := taskForgeClient.GetWorkflow(ctx, cl, projectUID)
+			if err != nil {
+				return nil, err
+			}
+			view := &server.DBWorkflowView{InstanceID: wf.InstanceID, Status: wf.Status}
+			for _, n := range wf.Nodes {
+				view.Nodes = append(view.Nodes, server.DBWorkflowNode{NodeKey: n.NodeKey, Title: n.Title, Status: n.Status})
+			}
+			for _, e := range wf.Edges {
+				view.Edges = append(view.Edges, server.DBWorkflowEdge{From: e.From, To: e.To})
+			}
+			return view, nil
+		}
+		workflowRead = serverWorkflowRead
+	}
 	var workflowSync server.WorkflowSyncFunc
 	if a.cfg.TaskForgeDualWrite && taskForgeClient != nil {
 		audience := a.cfg.TaskForgeClaimsAudience
@@ -736,6 +756,7 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		TaskForgeTaskListCutover: a.cfg.TaskForgeTaskListCutover,
 		TaskForgeClaimsAudience:  a.cfg.TaskForgeClaimsAudience,
 		WorkflowSync:             workflowSync,
+		WorkflowRead:             workflowRead,
 		TaskForgeRoutesCutover:   a.cfg.TaskForgeRoutesCutover,
 		WorkerEnvBuilder:         a.envBuilder,
 		GatewayURL:               a.cfg.WorkerEnv.AIGatewayURL,

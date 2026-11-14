@@ -147,3 +147,50 @@ func (c *Client) SyncWorkflow(ctx context.Context, cl Claims, projectUID string,
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	return fmt.Errorf("taskforge: sync workflow: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 }
+
+// DBWorkflowNode/DBWorkflowEdge/DBWorkflow are the task module DB workflow
+// projection used by the W3 read cutover.
+type DBWorkflowNode struct {
+	NodeKey string `json:"node_key"`
+	Title   string `json:"title"`
+	Status  string `json:"status"`
+	TaskID  string `json:"task_id,omitempty"`
+}
+
+type DBWorkflowEdge struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
+type DBWorkflow struct {
+	InstanceID string           `json:"instance_id"`
+	Status     string           `json:"status"`
+	Nodes      []DBWorkflowNode `json:"nodes"`
+	Edges      []DBWorkflowEdge `json:"edges"`
+}
+
+// GetWorkflow reads the DB workflow projection for a project (W3).
+// A 404 returns ErrUnavailable so the caller falls back to meta.
+func (c *Client) GetWorkflow(ctx context.Context, cl Claims, projectUID string) (*DBWorkflow, error) {
+	if strings.TrimSpace(projectUID) == "" {
+		return nil, fmt.Errorf("taskforge: get workflow requires a project uid")
+	}
+	resp, err := c.Do(ctx, cl, http.MethodGet, "/internal/v1/workflows/"+url.PathEscape(projectUID), nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return nil, ErrUnavailable
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return nil, fmt.Errorf("taskforge: get workflow: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var out DBWorkflow
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&out); err != nil {
+		return nil, fmt.Errorf("taskforge: decode workflow: %w", err)
+	}
+	return &out, nil
+}
