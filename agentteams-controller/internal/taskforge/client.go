@@ -3,6 +3,8 @@ package taskforge
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -66,6 +68,15 @@ func (c *Client) DoWithHeaders(ctx context.Context, cl Claims, method, path stri
 		req.Header.Set("Authorization", "Bearer "+c.Token)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if cl.IsV1() {
+		if cl.TokenJTI == "" {
+			buf := make([]byte, 16)
+			_, _ = rand.Read(buf)
+			cl.TokenJTI = hex.EncodeToString(buf)
+		}
+		req.Header.Set("X-Atf-Audience", cl.Audience)
+		req.Header.Set("X-Atf-Project", cl.ProjectUID)
+	}
 	req.Header.Set("X-Atf-Actor-Type", string(cl.ActorType))
 	req.Header.Set("X-Atf-Actor", cl.ActorID)
 	req.Header.Set("X-Atf-On-Behalf-Of", cl.OnBehalfOf)

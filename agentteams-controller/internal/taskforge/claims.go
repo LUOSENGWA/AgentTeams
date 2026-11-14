@@ -25,10 +25,14 @@ type Claims struct {
 	ActorID    string
 	OnBehalfOf string
 	TeamID     string
-	RequestID  string
-	TraceID    string
-	TokenJTI   string
-	IssuedAt   int64
+	ProjectUID string
+	// Audience scopes v1 claims to one module (e.g. agentteams-service).
+	// Empty keeps the legacy v0 canonical for rollout compatibility.
+	Audience  string
+	RequestID string
+	TraceID   string
+	TokenJTI  string
+	IssuedAt  int64
 }
 
 var (
@@ -38,13 +42,20 @@ var (
 	ErrInvalidClaims     = errors.New("taskforge: invalid claims")
 )
 
+// IsV1 reports whether the claims carry the v1 audience segment.
+func (c Claims) IsV1() bool { return c.Audience != "" }
+
 func (c Claims) Canonical() string {
+	if c.IsV1() {
+		return fmt.Sprintf("v1\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%d",
+			c.Audience, c.ActorType, c.ActorID, c.OnBehalfOf, c.TeamID, c.ProjectUID, c.RequestID, c.TraceID, c.TokenJTI, c.IssuedAt)
+	}
 	return fmt.Sprintf("v1\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%d",
 		c.ActorType, c.ActorID, c.OnBehalfOf, c.TeamID, c.RequestID, c.TraceID, c.TokenJTI, c.IssuedAt)
 }
 
 func (c Claims) Validate() error {
-	for _, field := range []string{string(c.ActorType), c.ActorID, c.OnBehalfOf, c.TeamID, c.RequestID, c.TraceID, c.TokenJTI} {
+	for _, field := range []string{string(c.ActorType), c.ActorID, c.OnBehalfOf, c.TeamID, c.ProjectUID, c.Audience, c.RequestID, c.TraceID, c.TokenJTI} {
 		if strings.ContainsAny(field, "\r\n") {
 			return ErrInvalidClaims
 		}

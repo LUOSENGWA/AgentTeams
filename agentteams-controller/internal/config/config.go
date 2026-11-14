@@ -69,9 +69,12 @@ type Config struct {
 	// TaskForge gateway/tooling.
 	TaskForgeURL          string
 	TaskForgeClaimsSecret string
-	TaskForgeTimeout      time.Duration
-	TaskForgeToken        string
-	TaskForgeEnabled      bool
+	// TaskForgeClaimsAudience scopes controller->service claims (v1).
+	// Empty keeps the legacy v0 canonical.
+	TaskForgeClaimsAudience string
+	TaskForgeTimeout        time.Duration
+	TaskForgeToken          string
+	TaskForgeEnabled        bool
 	// TaskForgeTaskListCutover replaces the legacy GET /api/v1/tasks
 	// projection with the TaskForge list. Off by default.
 	TaskForgeTaskListCutover bool
@@ -311,6 +314,10 @@ func LoadConfig() *Config {
 
 	taskForgeURL := strings.TrimSpace(os.Getenv("AGENTTEAMS_TASKFORGE_URL"))
 	taskForgeSecret := os.Getenv("AGENTTEAMS_TASKFORGE_CLAIMS_SECRET")
+	taskForgeAudience := "agentteams-service"
+	if v, ok := os.LookupEnv("AGENTTEAMS_TASKFORGE_CLAIMS_AUDIENCE"); ok {
+		taskForgeAudience = strings.TrimSpace(v)
+	}
 	taskForgeTimeout := 10 * time.Second
 	if taskForgeURL != "" {
 		u, err := url.Parse(taskForgeURL)
@@ -358,6 +365,7 @@ func LoadConfig() *Config {
 
 		TaskForgeURL:             taskForgeURL,
 		TaskForgeClaimsSecret:    taskForgeSecret,
+		TaskForgeClaimsAudience:  taskForgeAudience,
 		TaskForgeTimeout:         taskForgeTimeout,
 		TaskForgeToken:           os.Getenv("AGENTTEAMS_TASKFORGE_INTERNAL_TOKEN"),
 		TaskForgeEnabled:         taskForgeURL != "",

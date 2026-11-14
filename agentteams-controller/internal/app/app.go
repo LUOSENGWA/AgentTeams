@@ -724,6 +724,7 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		TaskForgeEnabled:         a.cfg.TaskForgeEnabled,
 		TaskForgeGateway:         taskForgeGateway,
 		TaskForgeTaskListCutover: a.cfg.TaskForgeTaskListCutover,
+		TaskForgeClaimsAudience:  a.cfg.TaskForgeClaimsAudience,
 		WorkerEnvBuilder:         a.envBuilder,
 		GatewayURL:               a.cfg.WorkerEnv.AIGatewayURL,
 		DefaultWorkerRuntime:     a.cfg.DefaultWorkerRuntime,

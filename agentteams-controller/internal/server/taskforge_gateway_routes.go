@@ -8,7 +8,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskforge"
 )
 
-func taskForgeClaims(c *authpkg.CallerIdentity, r *http.Request) taskforge.Claims {
+func taskForgeClaims(c *authpkg.CallerIdentity, r *http.Request, audience string) taskforge.Claims {
 	actorType := taskforge.ActorHuman
 	switch c.Role {
 	case authpkg.RoleAdmin:
@@ -27,30 +27,35 @@ func taskForgeClaims(c *authpkg.CallerIdentity, r *http.Request) taskforge.Claim
 	if actorID == "" {
 		actorID = c.MatrixUserID
 	}
+	projectUID := r.URL.Query().Get("project_uid")
+	if projectUID == "" {
+		projectUID = r.Header.Get("X-Atf-Project")
+	}
 	return taskforge.Claims{
 		ActorType: actorType, ActorID: actorID, TeamID: c.Team,
+		ProjectUID: projectUID, Audience: audience,
 		RequestID: r.Header.Get("X-Request-Id"), TraceID: r.Header.Get("X-Trace-Id"),
 		IssuedAt: time.Now().Unix(),
 	}
 }
 
-func withTaskForgeClaims(next http.Handler) http.Handler {
+func withTaskForgeClaims(next http.Handler, audience string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		caller := authpkg.CallerFromContext(r.Context())
 		if caller == nil {
 			http.Error(w, "invalid or missing bearer token", http.StatusUnauthorized)
 			return
 		}
-		ctx := taskforge.WithClaims(r.Context(), taskForgeClaims(caller, r))
+		ctx := taskforge.WithClaims(r.Context(), taskForgeClaims(caller, r, audience))
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
-func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *taskforge.Gateway, taskListCutover bool) {
+func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *taskforge.Gateway, taskListCutover bool, claimsAudience string) {
 	if gw == nil {
 		return
 	}
-	h := withTaskForgeClaims(gw.Handler())
+	h := withTaskForgeClaims(gw.Handler(), claimsAudience)
 	id := func(r *http.Request) string { return r.PathValue("id") }
 	name := func(r *http.Request) string { return r.PathValue("name") }
 	reg := func(pattern string, action authpkg.Action, kind string, nameFn authpkg.ResourceNameFunc) {
