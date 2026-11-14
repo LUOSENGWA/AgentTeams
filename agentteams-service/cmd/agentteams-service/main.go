@@ -36,6 +36,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/uds"
 	cfgmod "github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/config"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/resources"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/selfupdate"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/task"
 )
 
@@ -217,6 +218,31 @@ func run(args []string) int {
 		verifier.Deny = claimsDenyAuditor(pools.Res, lg.With("component", "audit"))
 		guarded := task.BearerGuard(cfg.InternalToken, verifier.Middleware(internalMux))
 		api.Mount("/internal/v1/", guarded)
+	}
+
+	// Kernel module manager face (24/55): the controller triggers, the
+	// kernel executes install/activate/rollback. Without an internal token
+	// the endpoints are not exposed.
+	if cfg.ModulesEnabled {
+		if cfg.InternalToken == "" {
+			lg.Warn("modules enabled without internal token; module endpoints not mounted")
+		} else {
+			mgr := &module.Manager{Root: cfg.ModulesDir}
+			if cfg.ModulesTrustedKey != "" {
+				key, err := module.LoadPublicKey(cfg.ModulesTrustedKey)
+				if err != nil {
+					lg.Error("load module trusted key", "err", err)
+					return 1
+				}
+				mgr.TrustedKey = key
+			}
+			su := &selfupdate.Handler{Manager: mgr, Log: lg.With("component", "selfupdate")}
+			guard := func(h http.Handler) http.Handler { return task.BearerGuard(cfg.InternalToken, h) }
+			api.Mount("POST /internal/v1/self/update", guard(http.HandlerFunc(su.Update)))
+			api.Mount("GET /internal/v1/self/modules", guard(http.HandlerFunc(su.Modules)))
+			api.Mount("POST /internal/v1/self/rollback", guard(http.HandlerFunc(su.Rollback)))
+			lg.Info("module manager enabled", "root", cfg.ModulesDir)
+		}
 	}
 
 	tcpSrv := &http.Server{

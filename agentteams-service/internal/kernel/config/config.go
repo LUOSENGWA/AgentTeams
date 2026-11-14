@@ -51,6 +51,9 @@ const (
 	EnvSchedulerEnabled     = EnvPrefix + "_SCHEDULER_ENABLED"
 	EnvSchedulerInterval    = EnvPrefix + "_SCHEDULER_INTERVAL"
 	EnvSchedulerGrace       = EnvPrefix + "_SCHEDULER_GRACE"
+	EnvModulesEnabled       = EnvPrefix + "_MODULES_ENABLED"
+	EnvModulesDir           = EnvPrefix + "_MODULES_DIR"
+	EnvModulesTrustedKey    = EnvPrefix + "_MODULES_TRUSTED_KEY"
 	EnvLogLevel             = EnvPrefix + "_LOG_LEVEL"
 	EnvShutdownTimeout      = EnvPrefix + "_SHUTDOWN_TIMEOUT"
 )
@@ -69,6 +72,8 @@ const (
 	DefaultSchedulerInterval = 10 * time.Second
 	// DefaultSchedulerGrace is the cron/interval misfire grace (23 §1).
 	DefaultSchedulerGrace = 10 * time.Minute
+	// DefaultModulesDir is the kernel module install root (55 §3).
+	DefaultModulesDir = "/var/lib/agentteams/modules"
 	// DefaultServiceID identifies the instance in ops.upgrade_leases and
 	// audit rows when AGENTTEAMS_SERVICE_SERVICE_ID is not set.
 	DefaultServiceID = "agentteams-service"
@@ -132,6 +137,13 @@ type Config struct {
 	SchedulerInterval time.Duration
 	// SchedulerGrace is the misfire grace.
 	SchedulerGrace time.Duration
+	// ModulesEnabled exposes /internal/v1/self/* and the module manager.
+	ModulesEnabled bool
+	// ModulesDir is the versioned module install root.
+	ModulesDir string
+	// ModulesTrustedKey is an optional base64 ed25519 public key path; when
+	// set, bundles must carry a valid bundle.sig.
+	ModulesTrustedKey string
 	// LogLevel is one of debug, info, warn, error.
 	LogLevel string
 	// ShutdownTimeout bounds graceful shutdown (HTTP drain + module stop + DB close).
@@ -152,6 +164,7 @@ func Load(args []string) (*Config, error) {
 	cfg.OutboxInterval = DefaultOutboxInterval
 	cfg.SchedulerInterval = DefaultSchedulerInterval
 	cfg.SchedulerGrace = DefaultSchedulerGrace
+	cfg.ModulesDir = DefaultModulesDir
 
 	fs := flag.NewFlagSet("agentteams-service", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
@@ -174,6 +187,9 @@ func Load(args []string) (*Config, error) {
 	fs.BoolVar(&cfg.SchedulerEnabled, "scheduler-enabled", cfg.SchedulerEnabled, "start the task scheduler/scanner (env "+EnvSchedulerEnabled+")")
 	fs.DurationVar(&cfg.SchedulerInterval, "scheduler-interval", cfg.SchedulerInterval, "scheduler tick period (env "+EnvSchedulerInterval+")")
 	fs.DurationVar(&cfg.SchedulerGrace, "scheduler-grace", cfg.SchedulerGrace, "scheduler misfire grace (env "+EnvSchedulerGrace+")")
+	fs.BoolVar(&cfg.ModulesEnabled, "modules-enabled", cfg.ModulesEnabled, "expose the kernel module manager (env "+EnvModulesEnabled+")")
+	fs.StringVar(&cfg.ModulesDir, "modules-dir", cfg.ModulesDir, "module install root (env "+EnvModulesDir+")")
+	fs.StringVar(&cfg.ModulesTrustedKey, "modules-trusted-key", cfg.ModulesTrustedKey, "ed25519 public key for bundle signatures (env "+EnvModulesTrustedKey+")")
 	fs.StringVar(&cfg.LogLevel, "log-level", cfg.LogLevel, "log level: debug|info|warn|error (env "+EnvLogLevel+")")
 	fs.DurationVar(&cfg.ShutdownTimeout, "shutdown-timeout", cfg.ShutdownTimeout, "graceful shutdown deadline (env "+EnvShutdownTimeout+")")
 
@@ -264,6 +280,19 @@ func Load(args []string) (*Config, error) {
 			return nil, fmt.Errorf("%s=%q: %w", EnvSchedulerGrace, v, err)
 		}
 		cfg.SchedulerGrace = d
+	}
+	if v, ok := envIfNotSet(explicit, "modules-enabled", EnvModulesEnabled); ok {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return nil, fmt.Errorf("%s=%q: %w", EnvModulesEnabled, v, err)
+		}
+		cfg.ModulesEnabled = b
+	}
+	if v, ok := envIfNotSet(explicit, "modules-dir", EnvModulesDir); ok {
+		cfg.ModulesDir = v
+	}
+	if v, ok := envIfNotSet(explicit, "modules-trusted-key", EnvModulesTrustedKey); ok {
+		cfg.ModulesTrustedKey = v
 	}
 	if v, ok := envIfNotSet(explicit, "log-level", EnvLogLevel); ok {
 		cfg.LogLevel = v
