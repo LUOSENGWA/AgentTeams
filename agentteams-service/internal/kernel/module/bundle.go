@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -23,6 +24,36 @@ type BundleManifest struct {
 	PythonRequires string       `json:"python_requires,omitempty"`
 	BuiltAt        string       `json:"built_at,omitempty"`
 	Files          []BundleFile `json:"files"`
+
+	// v2 fields (55 §2). All optional so v1 bundles keep validating.
+	Protocol     int               `json:"protocol,omitempty"`
+	Platforms    []string          `json:"platforms,omitempty"`
+	Runtime      *ModuleRuntime    `json:"runtime,omitempty"`
+	Requires     map[string]string `json:"requires,omitempty"`
+	Migrations   *ModuleMigrations `json:"migrations,omitempty"`
+	Health       *ModuleHealth     `json:"health,omitempty"`
+	Capabilities []string          `json:"capabilities,omitempty"`
+	Routes       []string          `json:"routes,omitempty"`
+}
+
+// ModuleRuntime is the v2 runtime declaration.
+type ModuleRuntime struct {
+	Type       string   `json:"type"`
+	Entrypoint []string `json:"entrypoint,omitempty"`
+	Args       []string `json:"args,omitempty"`
+}
+
+// ModuleMigrations is the v2 migration command declaration.
+type ModuleMigrations struct {
+	Command []string `json:"command,omitempty"`
+	Dir     string   `json:"dir,omitempty"`
+}
+
+// ModuleHealth is the v2 health/readiness declaration.
+type ModuleHealth struct {
+	Path           string `json:"path,omitempty"`
+	Ready          string `json:"ready,omitempty"`
+	TimeoutSeconds int    `json:"timeout_seconds,omitempty"`
 }
 
 // BundleFile is one file covered by the manifest.
@@ -58,7 +89,67 @@ func LoadManifestBytes(path string) (*BundleManifest, []byte, error) {
 	if len(m.Files) == 0 {
 		return nil, nil, fmt.Errorf("%w: no files listed", ErrInvalidBundle)
 	}
+	if err := m.ValidateV2(); err != nil {
+		return nil, nil, err
+	}
 	return &m, raw, nil
+}
+
+// IsV2 reports whether any v2 manifest field is present.
+func (m *BundleManifest) IsV2() bool {
+	return m.Protocol > 0 || len(m.Platforms) > 0 || m.Runtime != nil || len(m.Requires) > 0 || m.Migrations != nil || m.Health != nil || len(m.Capabilities) > 0 || len(m.Routes) > 0
+}
+
+// ValidateV2 checks the optional v2 manifest fields when present.
+func (m *BundleManifest) ValidateV2() error {
+	if m.Protocol < 0 {
+		return fmt.Errorf("%w: protocol must be >= 0", ErrInvalidBundle)
+	}
+	if m.Runtime != nil {
+		switch m.Runtime.Type {
+		case "binary", "python-venv", "node", "python":
+		default:
+			return fmt.Errorf("%w: runtime type %q is not supported", ErrInvalidBundle, m.Runtime.Type)
+		}
+		if len(m.Runtime.Entrypoint) == 0 {
+			return fmt.Errorf("%w: runtime.entrypoint is required", ErrInvalidBundle)
+		}
+	}
+	if m.Health != nil {
+		if m.Health.TimeoutSeconds < 0 {
+			return fmt.Errorf("%w: health.timeout_seconds must be >= 0", ErrInvalidBundle)
+		}
+	}
+	for _, r := range m.Routes {
+		if !strings.HasPrefix(r, "/") {
+			return fmt.Errorf("%w: routes must be absolute: %q", ErrInvalidBundle, r)
+		}
+	}
+	for _, p := range m.Platforms {
+		if !strings.Contains(p, "/") {
+			return fmt.Errorf("%w: platforms entries must be os/arch: %q", ErrInvalidBundle, p)
+		}
+	}
+	return nil
+}
+
+// Digest returns the stable sha256 of the module identity + file set, used
+// by modules.lock. Two bundles with the same module/version/content hash to
+// the same digest.
+func (m *BundleManifest) Digest() string {
+	type fileDigest struct {
+		Name   string `json:"name"`
+		SHA256 string `json:"sha256"`
+		Size   int64  `json:"size"`
+	}
+	files := make([]fileDigest, 0, len(m.Files))
+	for _, f := range m.Files {
+		files = append(files, fileDigest{Name: f.Name, SHA256: strings.ToLower(f.SHA256), Size: f.Size})
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].Name < files[j].Name })
+	raw, _ := json.Marshal(map[string]any{"module": m.Module, "version": m.Version, "files": files})
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
 }
 
 // Verify checks every listed file: the name must stay inside dir, the size
