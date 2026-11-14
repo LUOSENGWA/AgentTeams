@@ -1,6 +1,8 @@
 # projectflow tool implementation and task-result acceptance (W1-a2: real module)
 from __future__ import annotations
 
+import os
+
 import hashlib
 
 import json
@@ -803,6 +805,15 @@ def _start_project(arguments: dict[str, Any], payload: dict[str, Any]) -> dict[s
 def _projectflow(arguments: dict[str, Any]) -> dict[str, Any]:
     action = str(arguments.get("action") or "").strip()
     payload = _payload(arguments)
+    # 1.2.8 kernel mode: project create/accept/complete call the controller
+    # gateway; other projectflow actions fail explicitly until their kernel
+    # mapping lands (never silently fall back to local meta writes).
+    if str(os.getenv("AGENTTEAMS_KERNEL_TASKFORGE", "")).strip().lower() in {"1", "true", "yes", "on"}:
+        from mcp.lifecycle import kernel_adapter
+
+        remote = kernel_adapter.projectflow(arguments, action, payload)
+        if remote is not None:
+            return remote
     try:
         # the lifecycle write API read-before-read: pull the authoritative meta.json from
         # shared storage before any read-type action so a Controller write
