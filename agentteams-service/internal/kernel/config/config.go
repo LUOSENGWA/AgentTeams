@@ -260,8 +260,8 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("internal token is required: %s", EnvInternalToken)
 		}
 	}
-	if c.WorkDSN != "" && c.ClaimsSecret == "" {
-		return fmt.Errorf("claims secret is required with a work DSN: %s", EnvClaimsSecret)
+	if (c.WorkDSN != "" || c.CfgDSN != "") && c.ClaimsSecret == "" {
+		return fmt.Errorf("claims secret is required with a work/cfg DSN: %s", EnvClaimsSecret)
 	}
 	switch c.LogLevel {
 	case "debug", "info", "warn", "error":
