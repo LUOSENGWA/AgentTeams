@@ -33,6 +33,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/module"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/outbox"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/uds"
+	cfgmod "github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/config"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/resources"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/task"
 )
@@ -180,15 +181,22 @@ func run(args []string) int {
 	api.Mount("POST /internal/v1/workers/status",
 		httpapi.InternalAuth(cfg.InternalToken, config.ReplayWindow, nil, status.ReceiveHTTP()))
 
-	// Task module internal face: the controller gateway forwards
-	// /internal/v1/tasks* here with the shared bearer and HMAC claims. The
-	// subtree mount is safe next to the exact /internal/v1/workers/status
-	// pattern (ServeMux prefers the more specific pattern).
-	if pools.Work != nil {
-		taskMux := http.NewServeMux()
-		taskHandler := &task.Handler{Store: task.NewStore(pools.Work), Log: lg.With("component", "task")}
-		taskHandler.RegisterAt(taskMux, "/internal/v1")
-		guarded := task.BearerGuard(cfg.InternalToken, task.ClaimsGuard(cfg.ClaimsSecret, nil, taskMux))
+	// Module internal faces: the controller gateway forwards task calls
+	// with the shared bearer and HMAC claims; config namespaces share the
+	// same guard. The subtree mount is safe next to the exact
+	// /internal/v1/workers/status pattern (ServeMux prefers the more
+	// specific pattern).
+	if pools.Work != nil || pools.Cfg != nil {
+		internalMux := http.NewServeMux()
+		if pools.Work != nil {
+			taskHandler := &task.Handler{Store: task.NewStore(pools.Work), Log: lg.With("component", "task")}
+			taskHandler.RegisterAt(internalMux, "/internal/v1")
+		}
+		if pools.Cfg != nil {
+			cfgHandler := &cfgmod.Handler{Store: cfgmod.NewStore(pools.Cfg)}
+			cfgHandler.RegisterAt(internalMux, "/internal/v1/config")
+		}
+		guarded := task.BearerGuard(cfg.InternalToken, task.ClaimsGuard(cfg.ClaimsSecret, nil, internalMux))
 		api.Mount("/internal/v1/", guarded)
 	}
 
