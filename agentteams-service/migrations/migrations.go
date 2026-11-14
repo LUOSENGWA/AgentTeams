@@ -7,6 +7,8 @@
 //	ops/  → ops schema (owned by the kernel):
 //	      0001-outbox.sql, 0002-audit-events.sql,
 //	      0003-idempotency-keys.sql, 0004-upgrade-leases.sql
+//	work/ → work schema (owned by the task module): task, loop, workflow
+//	      and project membership/ACL tables (T1)
 //
 // Files are forward-only, numbered NNN-<slug>.sql, applied in lexical
 // order, and each file is a single DDL statement (R1 set). The runner
@@ -31,6 +33,9 @@ var ResSQL embed.FS
 
 //go:embed ops/*.sql
 var OpsSQL embed.FS
+
+//go:embed work/*.sql
+var WorkSQL embed.FS
 
 // SQLFiles returns the migration file names in apply order (lexical = NNN
 // order) for the given schema root ("res" or "ops") inside fsys.

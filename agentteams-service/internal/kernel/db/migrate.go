@@ -61,18 +61,28 @@ const bookkeepingDDL = `CREATE TABLE IF NOT EXISTS schema_migrations (
   applied_at DATETIME(6) NOT NULL
 )`
 
-// Runner applies the forward-only migrations for the res and ops schemas.
+// Runner applies the forward-only migrations for the res, ops and work
+// schemas. Work is optional: nil means the task module is disabled and the
+// work schema is left untouched.
 type Runner struct {
 	Res    *sql.DB
 	Ops    *sql.DB
+	Work   *sql.DB
 	Holder string // lease holder identity (service instance)
 	Now    func() time.Time
 	Log    *slog.Logger
 }
 
 // Migrate opens its own connections (the long-lived service pools are not
-// touched) and runs the migration flow.
+// touched) and runs the migration flow for res and ops. Work is left
+// untouched (task module disabled).
 func Migrate(ctx context.Context, resDSN, opsDSN string, holder string, lg *slog.Logger) error {
+	return MigrateAll(ctx, resDSN, opsDSN, "", holder, lg)
+}
+
+// MigrateAll runs the migration flow for res, ops and (when workDSN is set)
+// the task module's work schema.
+func MigrateAll(ctx context.Context, resDSN, opsDSN, workDSN, holder string, lg *slog.Logger) error {
 	resDB, err := Open(ctx, resDSN)
 	if err != nil {
 		return fmt.Errorf("migrate: %w", err)
@@ -83,7 +93,15 @@ func Migrate(ctx context.Context, resDSN, opsDSN string, holder string, lg *slog
 		return fmt.Errorf("migrate: %w", err)
 	}
 	defer opsDB.Close()
-	return (&Runner{Res: resDB, Ops: opsDB, Holder: holder, Now: time.Now, Log: lg}).Migrate(ctx)
+	var workDB *sql.DB
+	if workDSN != "" {
+		workDB, err = Open(ctx, workDSN)
+		if err != nil {
+			return fmt.Errorf("migrate: %w", err)
+		}
+		defer workDB.Close()
+	}
+	return (&Runner{Res: resDB, Ops: opsDB, Work: workDB, Holder: holder, Now: time.Now, Log: lg}).Migrate(ctx)
 }
 
 // Migrate runs the whole flow. It is safe to call on every boot: already
@@ -114,6 +132,11 @@ func (r *Runner) Migrate(ctx context.Context) error {
 	}
 	if err := r.applySchema(ctx, "ops", r.Ops, migrations.OpsSQL); err != nil {
 		return fmt.Errorf("migrate: ops: %w", err)
+	}
+	if r.Work != nil {
+		if err := r.applySchema(ctx, "work", r.Work, migrations.WorkSQL); err != nil {
+			return fmt.Errorf("migrate: work: %w", err)
+		}
 	}
 	return nil
 }
