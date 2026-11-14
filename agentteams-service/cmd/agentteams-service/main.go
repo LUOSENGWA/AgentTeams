@@ -202,8 +202,11 @@ func run(args []string) int {
 				if cfg.SchedulerGrace > 0 {
 					sched.Grace = cfg.SchedulerGrace
 				}
-				go sched.Run(ctx)
-				lg.Info("task scheduler started", "holder", sched.Holder, "interval", sched.Interval, "grace", sched.Grace)
+				scanner := task.NewScanner(taskStore, &lease.Store{DB: pools.Ops})
+				scanner.Holder = cfg.ServiceID + "-scanner"
+				scanner.Interval = cfg.SchedulerInterval
+				go task.RunWorker(ctx, sched, scanner, cfg.SchedulerInterval)
+				lg.Info("task scheduler/scanner started", "holder", sched.Holder, "interval", sched.Interval, "grace", sched.Grace)
 			}
 		}
 		if pools.Cfg != nil {

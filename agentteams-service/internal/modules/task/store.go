@@ -79,6 +79,11 @@ type TransitionOpts struct {
 	Reason          string
 	ApprovalID      string
 	IdempotencyKey  string
+	// UnblockKind/UnblockRef/UnblockAt are recorded when a task is blocked
+	// with an L1 unblock condition (dependency|approval|attention|time).
+	UnblockKind string
+	UnblockRef  string
+	UnblockAt   string
 }
 
 // Store is the work-schema task store.
@@ -274,6 +279,11 @@ func (s *Store) Transition(ctx context.Context, id string, action Action, a Acto
 		}
 		if err := trimAutoCheckpoints(ctx, tx, t.ID); err != nil {
 			return err
+		}
+		if action == ActionBlock {
+			if err := insertConditionOnBlock(ctx, tx, t, o, now); err != nil {
+				return err
+			}
 		}
 		result = t
 		return nil

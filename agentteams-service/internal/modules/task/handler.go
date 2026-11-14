@@ -217,6 +217,11 @@ func (h *Handler) transition(w http.ResponseWriter, r *http.Request, action Acti
 		SubmissionID string `json:"submission_id"`
 		Reason       string `json:"reason"`
 		ApprovalID   string `json:"approval_id"`
+		Unblock      *struct {
+			Kind    string `json:"kind"`
+			RefID   string `json:"ref_id"`
+			ReadyAt string `json:"ready_at"`
+		} `json:"unblock"`
 	}
 	if r.Body != nil && r.ContentLength != 0 {
 		if err := decodeBody(r, &body); err != nil {
@@ -229,9 +234,11 @@ func (h *Handler) transition(w http.ResponseWriter, r *http.Request, action Acti
 		writeTaskError(w, err)
 		return
 	}
-	t, err := h.Store.Transition(r.Context(), r.PathValue("id"), action, actorOf(r), TransitionOpts{
-		ExpectedVersion: or, SubmissionID: body.SubmissionID, Reason: body.Reason, ApprovalID: body.ApprovalID,
-	})
+	ops := TransitionOpts{ExpectedVersion: or, SubmissionID: body.SubmissionID, Reason: body.Reason, ApprovalID: body.ApprovalID}
+	if body.Unblock != nil {
+		ops.UnblockKind, ops.UnblockRef, ops.UnblockAt = body.Unblock.Kind, body.Unblock.RefID, body.Unblock.ReadyAt
+	}
+	t, err := h.Store.Transition(r.Context(), r.PathValue("id"), action, actorOf(r), ops)
 	if err != nil {
 		writeTaskError(w, err)
 		return
