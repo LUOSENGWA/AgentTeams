@@ -340,6 +340,15 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
     action = str(arguments.get("action") or "").strip()
     payload = _payload(arguments)
     role = _role(arguments)
+    # 1.2.8 kernel mode: taskflow calls the controller gateway instead of
+    # writing shared/*/meta.json. Disabled unless explicitly configured, so
+    # the file-backed path is byte-for-byte unchanged by default.
+    if str(os.getenv("AGENTTEAMS_KERNEL_TASKFORGE", "")).strip().lower() in {"1", "true", "yes", "on"}:
+        from mcp.lifecycle import kernel_adapter
+
+        remote = kernel_adapter.taskflow(arguments, action, payload, role)
+        if remote is not None:
+            return remote
     try:
         if action == "checkpoint_task":
             from task_recovery import Recovery

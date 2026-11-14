@@ -1,0 +1,206 @@
+"""Kernel TaskForge adapter tests (TeamHarness 1.2.8 migration).
+
+Drives ``mcp/lifecycle/kernel_adapter.py`` against a local HTTP stub that
+plays the controller gateway. The adapter must map MCP taskflow/projectflow
+actions to the kernel HTTP surface, keep the tool envelope, never fall back to
+local meta writes, and leave the file-backed path untouched when disabled.
+"""
+from __future__ import annotations
+
+import json
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2] / "teamharness"
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from mcp.lifecycle import kernel_adapter  # noqa: E402
+
+
+class _Stub(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format: str, *args: Any) -> None:
+        pass
+
+    def _record(self) -> bytes:
+        length = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(length) if length else b""
+        self.server.calls.append({
+            "method": self.command,
+            "path": self.path,
+            "headers": dict(self.headers.items()),
+            "body": body,
+        })
+        return body
+
+    def _send(self, status: int, payload: dict[str, Any]) -> None:
+        raw = json.dumps(payload).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_GET(self) -> None:
+        self._record()
+        if self.path == "/api/v1/tasks/t1/reviews":
+            self._send(200, {"review": {"verdict": "pass", "reviewer": "critic"}})
+            return
+        if self.path == "/api/v1/tasks/t1/attention":
+            self._send(200, {"attention": []})
+            return
+        if self.path == "/api/v1/tasks/t1":
+            self._send(200, _task("submitted"))
+            return
+        self._send(404, {"error": {"code": "not_found"}})
+
+    def do_POST(self) -> None:
+        body = self._record()
+        path = self.path
+        if path == "/api/v1/tasks":
+            payload = json.loads(body or b"{}")
+            task = _task("planned")
+            task["id"] = payload.get("id", task["id"])
+            task["project_uid"] = payload.get("project_uid", "")
+            self._send(201, task)
+            return
+        if path == "/api/v1/tasks/t1/assign":
+            self._send(200, _task("assigned"))
+            return
+        if path == "/api/v1/tasks/t1/claim":
+            self._send(200, _task("in_progress"))
+            return
+        if path == "/api/v1/tasks/t1/submit":
+            self._send(200, _task("submitted"))
+            return
+        if path == "/api/v1/tasks/t1/cancel":
+            self._send(200, _task("cancelled"))
+            return
+        if path == "/api/v1/tasks/t1/attention":
+            self._send(200, {"attention": {"kind": "decision", "stall_count": 0}, "task": _task("submitted")})
+            return
+        if path == "/api/v1/tasks/t1/reviews":
+            self._send(200, {"review": {"verdict": "pass"}})
+            return
+        if path == "/api/v1/tasks/t1/accept":
+            self._send(200, _task("completed"))
+            return
+        if path == "/api/v1/tasks/t1/reject":
+            self._send(200, _task("revision"))
+            return
+        if path == "/api/v1/tasks/conflict/cancel":
+            self._send(409, {"error": {"code": "cancellation_conflict"}})
+            return
+        if path == "/api/v1/projects":
+            payload = json.loads(body or b"{}")
+            self._send(201, {"project_uid": payload.get("project_uid"), "project_key": payload.get("project_key"), "name": payload.get("name"), "status": "active"})
+            return
+        if path == "/api/v1/projects/p1/complete":
+            self._send(200, {"project_uid": "p1", "status": "completed"})
+            return
+        self._send(404, {"error": {"code": "not_found"}})
+
+
+def _task(status: str) -> dict[str, Any]:
+    return {
+        "id": "t1", "project_uid": "p1", "title": "task", "status": status,
+        "assignee_type": "worker", "assignee_id": "w1", "creator_id": "leader",
+        "submission_id": "s1", "result_status": "SUCCESS", "result_digest": "abc",
+        "decision_class": "r4", "decision_status": "open",
+    }
+
+
+@pytest.fixture()
+def stub(monkeypatch: pytest.MonkeyPatch):
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Stub)
+    server.calls = []
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    monkeypatch.setenv("AGENTTEAMS_KERNEL_TASKFORGE", "1")
+    monkeypatch.setenv("AGENTTEAMS_CONTROLLER_URL", f"http://127.0.0.1:{server.server_port}")
+    monkeypatch.setenv("AGENTTEAMS_AUTH_TOKEN", "test-token")
+    monkeypatch.delenv("AGENTTEAMS_AUTH_TOKEN_FILE", raising=False)
+    yield server
+    server.shutdown()
+    server.server_close()
+
+
+def _taskflow(action: str, payload: dict[str, Any], role: str = "worker") -> dict[str, Any]:
+    return kernel_adapter.taskflow({"action": action, "payload": payload}, action, payload, role)
+
+
+def test_disabled_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("AGENTTEAMS_KERNEL_TASKFORGE", raising=False)
+    assert kernel_adapter.enabled() is False
+    assert kernel_adapter.taskflow({"action": "check_task"}, "check_task", {"taskId": "t1"}, "worker") is None
+
+
+def test_check_task(stub: Any) -> None:
+    out = _taskflow("check_task", {"taskId": "t1"})
+    assert out and out["ok"] and out["remote"] is True
+    assert out["task"]["task_id"] == "t1"
+    assert out["task"]["status"] == "submitted"
+    assert out["task"]["review"]["verdict"] == "pass"
+    call = stub.calls[0]
+    assert call["path"] == "/api/v1/tasks/t1"
+    assert call["headers"]["Authorization"] == "Bearer test-token"
+
+
+def test_delegate_task_creates_and_assigns(stub: Any) -> None:
+    out = _taskflow("delegate_task", {"taskId": "t1", "projectId": "p1", "assignedTo": "w1", "title": "do it"}, role="leader")
+    assert out and out["ok"] and out["task"]["task_id"] == "t1"
+    paths = [c["path"] for c in stub.calls]
+    assert "/api/v1/tasks" in paths and "/api/v1/tasks/t1/assign" in paths
+    created = next(c for c in stub.calls if c["path"] == "/api/v1/tasks")
+    body = json.loads(created["body"])
+    assert body["id"] == "t1" and body["project_uid"] == "p1" and body["assignee_id"] == "w1"
+
+
+def test_ack_claims_then_reads(stub: Any) -> None:
+    out = _taskflow("ack_task", {"taskId": "t1"})
+    assert out and out["ok"] and out["task"]["task_id"] == "t1"
+    claim = next(c for c in stub.calls if c["path"] == "/api/v1/tasks/t1/claim")
+    body = json.loads(claim["body"])
+    assert body["holder_type"] == "worker" and body["ttl_seconds"] == 300
+
+
+def test_submit_maps_result_and_idempotency(stub: Any) -> None:
+    out = _taskflow("submit_task", {"taskId": "t1", "summary": "done", "deliverables": ["a"], "resultStatus": "SUCCESS"})
+    assert out and out["ok"] and out["submission_id"]
+    call = next(c for c in stub.calls if c["path"] == "/api/v1/tasks/t1/submit")
+    body = json.loads(call["body"])
+    assert body["result"]["summary"] == "done"
+    assert body["result"]["deliverables"] == ["a"]
+    assert call["headers"]["Idempotency-Key"] == out["submission_id"]
+
+
+def test_cancel_and_attention_and_review(stub: Any) -> None:
+    assert _taskflow("cancel_task", {"taskId": "t1", "reason": "stop"})["ok"]
+    assert _taskflow("request_attention", {"taskId": "t1", "kind": "decision"})["ok"]
+    assert _taskflow("review_task", {"taskId": "t1", "verdict": "pass"})["ok"]
+
+
+def test_projectflow_create_and_accept(stub: Any) -> None:
+    created = kernel_adapter.projectflow({"action": "create_project"}, "create_project", {"projectId": "p1", "title": "P", "teamId": "team-a"})
+    assert created and created["ok"] and created["project"]["project_uid"] == "p1"
+    accepted = kernel_adapter.projectflow({"action": "accept_task_result"}, "accept_task_result", {"taskId": "t1", "submissionId": "s1", "resultStatus": "SUCCESS"})
+    assert accepted and accepted["ok"] and accepted["accepted"] is True
+
+
+def test_unsupported_action_is_explicit(stub: Any) -> None:
+    out = _taskflow("plan_dag", {"projectId": "p1"})
+    assert out is not None and out["ok"] is False
+    assert out["code"] == "unsupported_remote_action"
+
+
+def test_conflict_maps_to_tool_error(stub: Any) -> None:
+    out = kernel_adapter.taskflow({"action": "cancel_task", "payload": {"taskId": "conflict"}}, "cancel_task", {"taskId": "conflict", "reason": "x"}, "leader")
+    assert out is not None and out["ok"] is False
+    assert out["code"] == "cancellation_conflict"
