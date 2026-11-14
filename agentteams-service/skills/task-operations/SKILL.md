@@ -22,6 +22,8 @@ Regenerate with: go run ./cmd/gen-operations
 | `loop.resume` | POST | `/api/v1/loops/{id}/resume` | update/loop | yes | Resume a loop |
 | `loop.trigger` | POST | `/api/v1/loops/{id}/trigger` | update/loop | yes | Create a manual occurrence |
 | `operation.catalog` | GET | `/api/v1/operations` | list/operation | no | The operation catalog itself |
+| `project.acl.get` | GET | `/api/v1/projects/{id}/acl` | get/project | no | Get the project ACL (members, teams, acl_version) |
+| `project.acl.update` | PUT | `/api/v1/projects/{id}/acl` | update/project | yes | Replace project ACL members/teams (admin) |
 | `project.cancel` | POST | `/api/v1/projects/{id}/cancel` | update/project | yes | Cancel a project |
 | `project.complete` | POST | `/api/v1/projects/{id}/complete` | update/project | yes | Complete a project |
 | `project.create` | POST | `/api/v1/projects` | create/project | yes | Create a project |
@@ -32,6 +34,7 @@ Regenerate with: go run ./cmd/gen-operations
 | `task.accept` | POST | `/api/v1/tasks/{id}/accept` | update/task | yes | Accept submitted work |
 | `task.approvals.request` | POST | `/api/v1/tasks/{id}/approvals` | update/task | yes | Request a restore approval |
 | `task.artifacts` | GET | `/api/v1/tasks/{id}/artifacts` | get/task | no | List task artifacts |
+| `task.artifacts.register` | POST | `/api/v1/tasks/{id}/artifacts` | update/task | yes | Register an artifact reference (sha256 required) |
 | `task.assign` | POST | `/api/v1/tasks/{id}/assign` | update/task | yes | Move a task to assigned |
 | `task.block` | POST | `/api/v1/tasks/{id}/block` | update/task | yes | Block a task with an optional unblock condition |
 | `task.cancel` | POST | `/api/v1/tasks/{id}/cancel` | update/task | yes | Cancel a task |
@@ -99,6 +102,11 @@ Regenerate with: go run ./cmd/gen-operations
 
 - `source` (body) — Pause source to release
 
+### project.acl.update
+
+- `members` (body) — principal_uid + role (owner/admin/reviewer/member/viewer)
+- `teams` (body) — team_uid + access_mode rw/ro + workspace_scope
+
 ### project.create
 
 - `project_key` (body) (required) — Project key
@@ -118,6 +126,13 @@ Regenerate with: go run ./cmd/gen-operations
 ### project.resume
 
 - `source` (body) — Pause source to release
+
+### task.artifacts.register
+
+- `name` (body) (required) — Artifact name
+- `object_key` (body) (required) — Relative object-storage key
+- `sha256` (body) (required) — 64-hex content hash
+- `size` (body) — Bytes
 
 ### task.block
 

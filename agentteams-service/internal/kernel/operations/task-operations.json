@@ -823,6 +823,77 @@
       "audit": false,
       "description": "The operation catalog itself",
       "params": []
+    },
+    {
+      "name": "task.artifacts.register",
+      "group": "tasks",
+      "method": "POST",
+      "path": "/api/v1/tasks/{id}/artifacts",
+      "action": "update",
+      "kind": "task",
+      "audit": true,
+      "description": "Register an artifact reference (sha256 required)",
+      "params": [
+        {
+          "name": "name",
+          "in": "body",
+          "required": true,
+          "description": "Artifact name"
+        },
+        {
+          "name": "object_key",
+          "in": "body",
+          "required": true,
+          "description": "Relative object-storage key"
+        },
+        {
+          "name": "sha256",
+          "in": "body",
+          "required": true,
+          "description": "64-hex content hash"
+        },
+        {
+          "name": "size",
+          "in": "body",
+          "required": false,
+          "description": "Bytes"
+        }
+      ]
+    },
+    {
+      "name": "project.acl.get",
+      "group": "projects",
+      "method": "GET",
+      "path": "/api/v1/projects/{id}/acl",
+      "action": "get",
+      "kind": "project",
+      "audit": false,
+      "description": "Get the project ACL (members, teams, acl_version)",
+      "params": []
+    },
+    {
+      "name": "project.acl.update",
+      "group": "projects",
+      "method": "PUT",
+      "path": "/api/v1/projects/{id}/acl",
+      "action": "update",
+      "kind": "project",
+      "audit": true,
+      "description": "Replace project ACL members/teams (admin)",
+      "params": [
+        {
+          "name": "members",
+          "in": "body",
+          "required": false,
+          "description": "principal_uid + role (owner/admin/reviewer/member/viewer)"
+        },
+        {
+          "name": "teams",
+          "in": "body",
+          "required": false,
+          "description": "team_uid + access_mode rw/ro + workspace_scope"
+        }
+      ]
     }
   ]
 }

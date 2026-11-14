@@ -93,6 +93,18 @@ var ErrUnknownAction = fmt.Errorf("task: unknown action")
 // ErrApprovalRequired marks a restore without an approved approval record.
 var ErrApprovalRequired = fmt.Errorf("task: restore requires an approved approval")
 
+// ErrApprovalRejected marks a restore retried with a rejected/expired approval.
+var ErrApprovalRejected = fmt.Errorf("task: approval was rejected or expired; request a new approval")
+
+// ErrApprovalExpired marks a decision on an expired pending approval.
+var ErrApprovalExpired = fmt.Errorf("task: approval has expired")
+
+// ErrArtifactInvalid marks a malformed artifact registration.
+var ErrArtifactInvalid = fmt.Errorf("task: invalid artifact")
+
+// ErrDependencyNotSatisfied marks an accept whose dependencies are unfinished.
+var ErrDependencyNotSatisfied = fmt.Errorf("task: dependency not satisfied")
+
 // TransitionError reports a rejected transition and is safe to return to a
 // client after mapping to the HTTP 409 envelope.
 type TransitionError struct {
