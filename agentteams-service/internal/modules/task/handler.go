@@ -15,6 +15,9 @@ import (
 type Handler struct {
 	Store *Store
 	Log   *slog.Logger
+	// ProtocolEnforce enables the upstream W2 review/decision gates
+	// (TEAMHARNESS_PROTOCOL_ENFORCE parity; default off).
+	ProtocolEnforce bool
 	// ACL, when set, enforces the project access matrix on every route
 	// (nil keeps the internal/test handler without enforcement).
 	ACL *ACLEvaluator
@@ -43,6 +46,8 @@ func (h *Handler) RegisterAt(m *http.ServeMux, prefix string) {
 	m.HandleFunc("POST "+prefix+"/approvals/{id}/decide", h.decideApprovalHTTP)
 	m.HandleFunc("POST "+prefix+"/tasks", h.idempotent(h.createTask))
 	m.HandleFunc("POST "+prefix+"/tasks/{id}/reassign", h.idempotent(h.reassign))
+	m.HandleFunc("POST "+prefix+"/tasks/{id}/reviews", h.reviewTask)
+	m.HandleFunc("GET "+prefix+"/tasks/{id}/reviews", h.getReview)
 	m.HandleFunc("GET "+prefix+"/projects/{uid}/acl", h.getProjectACL)
 	m.HandleFunc("PUT "+prefix+"/projects/{uid}/acl", h.putProjectACL)
 	m.HandleFunc("POST "+prefix+"/projects", h.createProject)
@@ -258,10 +263,13 @@ func (h *Handler) claim(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) transition(w http.ResponseWriter, r *http.Request, action Action) {
 	var body struct {
-		SubmissionID string `json:"submission_id"`
-		Reason       string `json:"reason"`
-		ApprovalID   string `json:"approval_id"`
-		Unblock      *struct {
+		SubmissionID  string          `json:"submission_id"`
+		Reason        string          `json:"reason"`
+		ApprovalID    string          `json:"approval_id"`
+		ResultStatus  string          `json:"result_status"`
+		Result        json.RawMessage `json:"result"`
+		AcceptanceRef string          `json:"acceptance_ref"`
+		Unblock       *struct {
 			Kind    string `json:"kind"`
 			RefID   string `json:"ref_id"`
 			ReadyAt string `json:"ready_at"`
@@ -282,7 +290,7 @@ func (h *Handler) transition(w http.ResponseWriter, r *http.Request, action Acti
 		writeTaskError(w, err)
 		return
 	}
-	ops := TransitionOpts{ExpectedVersion: or, SubmissionID: body.SubmissionID, Reason: body.Reason, ApprovalID: body.ApprovalID}
+	ops := TransitionOpts{ExpectedVersion: or, SubmissionID: body.SubmissionID, Reason: body.Reason, ApprovalID: body.ApprovalID, ResultStatus: body.ResultStatus, ResultJSON: body.Result, AcceptanceRef: body.AcceptanceRef, ProtocolEnforce: h.ProtocolEnforce}
 	if body.Unblock != nil {
 		ops.UnblockKind, ops.UnblockRef, ops.UnblockAt = body.Unblock.Kind, body.Unblock.RefID, body.Unblock.ReadyAt
 	}
@@ -341,6 +349,22 @@ func writeTaskError(w http.ResponseWriter, err error) {
 		status, code = http.StatusForbidden, "forbidden"
 	case errors.Is(err, ErrInvalidACL):
 		status, code = http.StatusBadRequest, "invalid_acl"
+	case errors.Is(err, ErrSelfReview):
+		status, code = http.StatusForbidden, "self_review_forbidden"
+	case errors.Is(err, ErrReviewMissing):
+		status, code = http.StatusConflict, "review_missing"
+	case errors.Is(err, ErrReviewNotPassed):
+		status, code = http.StatusConflict, "review_not_passed"
+	case errors.Is(err, ErrSubmissionIdentityRequired):
+		status, code = http.StatusConflict, "submission_identity_required"
+	case errors.Is(err, ErrSubmissionIdentityMismatch), errors.Is(err, ErrSubmissionConflict):
+		status, code = http.StatusConflict, "submission_identity_mismatch"
+	case errors.Is(err, ErrResultStatusMismatch):
+		status, code = http.StatusConflict, "result_status_mismatch"
+	case errors.Is(err, ErrResultDigestMismatch):
+		status, code = http.StatusConflict, "result_digest_mismatch"
+	case errors.Is(err, ErrUnknownDecisionClass):
+		status, code = http.StatusBadRequest, "unknown_decision_class"
 	case errors.Is(err, ErrIdempotencyConflict):
 		status, code = http.StatusConflict, "idempotency_conflict"
 	case errors.Is(err, ErrApprovalRejected), errors.Is(err, ErrApprovalExpired):
@@ -661,4 +685,46 @@ func (h *Handler) registerArtifact(w http.ResponseWriter, r *http.Request) {
 		"artifact_id": a.ArtifactID, "name": a.Name, "object_key": a.ObjectKey,
 		"size": a.Size, "sha256": a.Sha256, "version": a.Version, "created_at": a.CreatedAt,
 	})
+}
+
+// reviewTask serves POST /tasks/{id}/reviews (upstream review_task).
+func (h *Handler) reviewTask(w http.ResponseWriter, r *http.Request) {
+	taskID := r.PathValue("id")
+	if err := h.authorizeTask(r.Context(), r, taskID, true); err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	var body struct {
+		Verdict string `json:"verdict"`
+		Note    string `json:"note"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	rev, err := h.Store.SetReview(r.Context(), taskID, body.Verdict, body.Note, actorOf(r))
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"review_id": rev.ReviewID, "verdict": rev.Verdict, "reviewer": rev.Reviewer})
+}
+
+// getReview serves GET /tasks/{id}/reviews.
+func (h *Handler) getReview(w http.ResponseWriter, r *http.Request) {
+	taskID := r.PathValue("id")
+	if err := h.authorizeTask(r.Context(), r, taskID, false); err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	rev, err := h.Store.GetReview(r.Context(), taskID)
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	if rev == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"review": nil})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"review": map[string]any{"review_id": rev.ReviewID, "verdict": rev.Verdict, "reviewer": rev.Reviewer, "note": rev.Note, "created_at": rev.CreatedAt}})
 }

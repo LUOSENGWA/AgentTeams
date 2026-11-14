@@ -59,7 +59,7 @@ func run() int {
 		defer ops.Close()
 		store.Ops = ops
 	}
-	h := &task.Handler{Store: store, Log: lg, ACL: task.NewACLEvaluator(store)}
+	h := &task.Handler{Store: store, Log: lg, ACL: task.NewACLEvaluator(store), ProtocolEnforce: os.Getenv("TASKFORGE_PROTOCOL_ENFORCE") == "true"}
 	inner := http.NewServeMux()
 	h.RegisterAt(inner, "/internal/v1")
 	health, ready := moduleproto.Health(func(r *http.Request) error {

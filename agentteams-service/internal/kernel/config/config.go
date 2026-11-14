@@ -60,6 +60,7 @@ const (
 	EnvTaskForgeSupervised  = EnvPrefix + "_TASKFORGE_SUPERVISED"
 	EnvTaskForgeBin         = EnvPrefix + "_TASKFORGE_BIN"
 	EnvModuleSocketDir      = EnvPrefix + "_MODULE_SOCKET_DIR"
+	EnvProtocolEnforce      = EnvPrefix + "_PROTOCOL_ENFORCE"
 	EnvLogLevel             = EnvPrefix + "_LOG_LEVEL"
 	EnvShutdownTimeout      = EnvPrefix + "_SHUTDOWN_TIMEOUT"
 )
@@ -159,6 +160,8 @@ type Config struct {
 	// TaskForgeSupervised runs the task module as a supervised UDS process
 	// instead of mounting the handlers in-process (design 60).
 	TaskForgeSupervised bool
+	// ProtocolEnforce enables the upstream W2 review/decision gates.
+	ProtocolEnforce bool
 	// TaskForgeBin is the module binary path (default: found in PATH).
 	TaskForgeBin string
 	// ModuleSocketDir is the UDS directory for supervised modules.
@@ -219,6 +222,7 @@ func Load(args []string) (*Config, error) {
 	fs.BoolVar(&cfg.TaskForgeSupervised, "taskforge-supervised", cfg.TaskForgeSupervised, "run taskforge as a supervised UDS process (env "+EnvTaskForgeSupervised+")")
 	fs.StringVar(&cfg.TaskForgeBin, "taskforge-bin", cfg.TaskForgeBin, "taskforge module binary (env "+EnvTaskForgeBin+")")
 	fs.StringVar(&cfg.ModuleSocketDir, "module-socket-dir", cfg.ModuleSocketDir, "module UDS directory (env "+EnvModuleSocketDir+")")
+	fs.BoolVar(&cfg.ProtocolEnforce, "protocol-enforce", cfg.ProtocolEnforce, "enforce upstream W2 review/decision gates (env "+EnvProtocolEnforce+")")
 	fs.StringVar(&cfg.LogLevel, "log-level", cfg.LogLevel, "log level: debug|info|warn|error (env "+EnvLogLevel+")")
 	fs.DurationVar(&cfg.ShutdownTimeout, "shutdown-timeout", cfg.ShutdownTimeout, "graceful shutdown deadline (env "+EnvShutdownTimeout+")")
 
@@ -344,6 +348,13 @@ func Load(args []string) (*Config, error) {
 	}
 	if v, ok := envIfNotSet(explicit, "module-socket-dir", EnvModuleSocketDir); ok {
 		cfg.ModuleSocketDir = v
+	}
+	if v, ok := envIfNotSet(explicit, "protocol-enforce", EnvProtocolEnforce); ok {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return nil, fmt.Errorf("%s=%q: %w", EnvProtocolEnforce, v, err)
+		}
+		cfg.ProtocolEnforce = b
 	}
 	for _, ch := range strings.Split(cfg.ModulesChannelsRaw, ",") {
 		if ch = strings.TrimSpace(ch); ch != "" {
