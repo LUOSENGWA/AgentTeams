@@ -51,7 +51,7 @@ func newTaskStore(t *testing.T) (*task.Store, *sql.DB) {
 		cfg.DBName = "work"
 		workDSN = cfg.FormatDSN()
 	}
-	if err := db.MigrateAll(ctx, resDSN, opsDSN, workDSN, "it-task", lg); err != nil {
+	if err := db.MigrateAll(ctx, resDSN, opsDSN, workDSN, "", "it-task", lg); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	work, err := db.Open(ctx, workDSN)

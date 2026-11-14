@@ -73,7 +73,7 @@ func run(args []string) int {
 	}
 	defer pools.Close()
 
-	if err := db.MigrateAll(ctx, cfg.ResDSN, cfg.OpsDSN, cfg.WorkDSN, cfg.ServiceID, lg); err != nil {
+	if err := db.MigrateAll(ctx, cfg.ResDSN, cfg.OpsDSN, cfg.WorkDSN, cfg.CfgDSN, cfg.ServiceID, lg); err != nil {
 		lg.Error("run migrations", "err", err)
 		return 1
 	}

@@ -68,6 +68,7 @@ type Runner struct {
 	Res    *sql.DB
 	Ops    *sql.DB
 	Work   *sql.DB
+	Cfg    *sql.DB
 	Holder string // lease holder identity (service instance)
 	Now    func() time.Time
 	Log    *slog.Logger
@@ -77,12 +78,12 @@ type Runner struct {
 // touched) and runs the migration flow for res and ops. Work is left
 // untouched (task module disabled).
 func Migrate(ctx context.Context, resDSN, opsDSN string, holder string, lg *slog.Logger) error {
-	return MigrateAll(ctx, resDSN, opsDSN, "", holder, lg)
+	return MigrateAll(ctx, resDSN, opsDSN, "", "", holder, lg)
 }
 
-// MigrateAll runs the migration flow for res, ops and (when workDSN is set)
-// the task module's work schema.
-func MigrateAll(ctx context.Context, resDSN, opsDSN, workDSN, holder string, lg *slog.Logger) error {
+// MigrateAll runs the migration flow for res, ops and (when set) the task
+// module's work schema and the config module's cfg schema.
+func MigrateAll(ctx context.Context, resDSN, opsDSN, workDSN, cfgDSN, holder string, lg *slog.Logger) error {
 	resDB, err := Open(ctx, resDSN)
 	if err != nil {
 		return fmt.Errorf("migrate: %w", err)
@@ -93,7 +94,7 @@ func MigrateAll(ctx context.Context, resDSN, opsDSN, workDSN, holder string, lg 
 		return fmt.Errorf("migrate: %w", err)
 	}
 	defer opsDB.Close()
-	var workDB *sql.DB
+	var workDB, cfgDB *sql.DB
 	if workDSN != "" {
 		workDB, err = Open(ctx, workDSN)
 		if err != nil {
@@ -101,7 +102,14 @@ func MigrateAll(ctx context.Context, resDSN, opsDSN, workDSN, holder string, lg 
 		}
 		defer workDB.Close()
 	}
-	return (&Runner{Res: resDB, Ops: opsDB, Work: workDB, Holder: holder, Now: time.Now, Log: lg}).Migrate(ctx)
+	if cfgDSN != "" {
+		cfgDB, err = Open(ctx, cfgDSN)
+		if err != nil {
+			return fmt.Errorf("migrate: %w", err)
+		}
+		defer cfgDB.Close()
+	}
+	return (&Runner{Res: resDB, Ops: opsDB, Work: workDB, Cfg: cfgDB, Holder: holder, Now: time.Now, Log: lg}).Migrate(ctx)
 }
 
 // Migrate runs the whole flow. It is safe to call on every boot: already
@@ -136,6 +144,11 @@ func (r *Runner) Migrate(ctx context.Context) error {
 	if r.Work != nil {
 		if err := r.applySchema(ctx, "work", r.Work, migrations.WorkSQL); err != nil {
 			return fmt.Errorf("migrate: work: %w", err)
+		}
+	}
+	if r.Cfg != nil {
+		if err := r.applySchema(ctx, "cfg", r.Cfg, migrations.CfgSQL); err != nil {
+			return fmt.Errorf("migrate: cfg: %w", err)
 		}
 	}
 	return nil

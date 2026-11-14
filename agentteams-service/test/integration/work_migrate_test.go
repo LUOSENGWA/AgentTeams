@@ -52,7 +52,7 @@ func TestMigrateWorkSchema(t *testing.T) {
 	}
 
 	for run := 0; run < 2; run++ {
-		if err := db.MigrateAll(ctx, resDSN, opsDSN, workDSN, "it-work", lg); err != nil {
+		if err := db.MigrateAll(ctx, resDSN, opsDSN, workDSN, "", "it-work", lg); err != nil {
 			t.Fatalf("migrate run %d: %v", run, err)
 		}
 	}
