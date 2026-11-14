@@ -736,6 +736,7 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		TaskForgeTaskListCutover: a.cfg.TaskForgeTaskListCutover,
 		TaskForgeClaimsAudience:  a.cfg.TaskForgeClaimsAudience,
 		WorkflowSync:             workflowSync,
+		TaskForgeRoutesCutover:   a.cfg.TaskForgeRoutesCutover,
 		WorkerEnvBuilder:         a.envBuilder,
 		GatewayURL:               a.cfg.WorkerEnv.AIGatewayURL,
 		DefaultWorkerRuntime:     a.cfg.DefaultWorkerRuntime,

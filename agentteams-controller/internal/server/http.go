@@ -74,9 +74,12 @@ type ServerDeps struct {
 	TaskForgeClaimsAudience string
 	// WorkflowSync, when set, mirrors project meta writes into the task
 	// module (W2 dual-write).
-	WorkflowSync   WorkflowSyncFunc
-	WorkerAgentDir string // source of builtin agent templates (skill catalog)
-	PluginDir      string // bundled plugin packages (skill catalog plugin source); empty = no plugin entries
+	WorkflowSync WorkflowSyncFunc
+	// TaskForgeRoutesCutover moves project/task business routes to the task
+	// module (T4b cutover).
+	TaskForgeRoutesCutover bool
+	WorkerAgentDir         string // source of builtin agent templates (skill catalog)
+	PluginDir              string // bundled plugin packages (skill catalog plugin source); empty = no plugin entries
 }
 
 // HTTPServer serves the unified controller REST API.
@@ -358,8 +361,10 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("GET /api/v1/traces/{traceId}", mw.Authenticate(http.HandlerFunc(projh.GetTrace)))
 	projectNameFn := func(r *http.Request) string { return r.PathValue("id") }
 	projectTaskNameFn := func(r *http.Request) string { return r.PathValue("id") + "/" + r.PathValue("taskId") }
-	mux.Handle("GET /api/v1/projects", mw.RequireAuthz(authpkg.ActionList, "project", nil)(http.HandlerFunc(projh.ListProjects)))
-	if !(deps.TaskForgeTaskListCutover && deps.TaskForgeGateway != nil) {
+	if !(deps.TaskForgeRoutesCutover && deps.TaskForgeGateway != nil) {
+		mux.Handle("GET /api/v1/projects", mw.RequireAuthz(authpkg.ActionList, "project", nil)(http.HandlerFunc(projh.ListProjects)))
+	}
+	if !((deps.TaskForgeTaskListCutover || deps.TaskForgeRoutesCutover) && deps.TaskForgeGateway != nil) {
 		mux.Handle("GET /api/v1/tasks", mw.RequireAuthz(authpkg.ActionList, "project", nil)(http.HandlerFunc(projh.ListTasks)))
 	}
 	mux.Handle("GET /api/v1/projects/{id}/workflow", mw.RequireAuthz(authpkg.ActionGet, "project", projectNameFn)(http.HandlerFunc(projh.GetProjectWorkflow)))
@@ -547,12 +552,14 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// checkProjectAccess after resolving the owning team (middleware cannot
 	// resolve project -> team, so requireSameTeam would otherwise short-circuit
 	// on an empty ResourceTeam).
-	mux.Handle("POST /api/v1/projects", mw.RequireAuthz(authpkg.ActionCreate, "project", nil)(http.HandlerFunc(projh.CreateProject)))
-	mux.Handle("POST /api/v1/projects/{id}/pause", mw.RequireAuthz(authpkg.ActionUpdate, "project", projectNameFn)(http.HandlerFunc(projh.PauseProject)))
-	mux.Handle("POST /api/v1/projects/{id}/resume", mw.RequireAuthz(authpkg.ActionUpdate, "project", projectNameFn)(http.HandlerFunc(projh.ResumeProject)))
-	mux.Handle("POST /api/v1/projects/{id}/replan", mw.RequireAuthz(authpkg.ActionUpdate, "project", projectNameFn)(http.HandlerFunc(projh.ReplanProject)))
-	mux.Handle("POST /api/v1/projects/{id}/tasks/{taskId}/cancel", mw.RequireAuthz(authpkg.ActionUpdate, "project", projectTaskNameFn)(http.HandlerFunc(projh.CancelTask)))
-	mux.Handle("POST /api/v1/projects/{id}/complete", mw.RequireAuthz(authpkg.ActionUpdate, "project", projectNameFn)(http.HandlerFunc(projh.CompleteProject)))
+	if !(deps.TaskForgeRoutesCutover && deps.TaskForgeGateway != nil) {
+		mux.Handle("POST /api/v1/projects", mw.RequireAuthz(authpkg.ActionCreate, "project", nil)(http.HandlerFunc(projh.CreateProject)))
+		mux.Handle("POST /api/v1/projects/{id}/pause", mw.RequireAuthz(authpkg.ActionUpdate, "project", projectNameFn)(http.HandlerFunc(projh.PauseProject)))
+		mux.Handle("POST /api/v1/projects/{id}/resume", mw.RequireAuthz(authpkg.ActionUpdate, "project", projectNameFn)(http.HandlerFunc(projh.ResumeProject)))
+		mux.Handle("POST /api/v1/projects/{id}/replan", mw.RequireAuthz(authpkg.ActionUpdate, "project", projectNameFn)(http.HandlerFunc(projh.ReplanProject)))
+		mux.Handle("POST /api/v1/projects/{id}/tasks/{taskId}/cancel", mw.RequireAuthz(authpkg.ActionUpdate, "project", projectTaskNameFn)(http.HandlerFunc(projh.CancelTask)))
+		mux.Handle("POST /api/v1/projects/{id}/complete", mw.RequireAuthz(authpkg.ActionUpdate, "project", projectNameFn)(http.HandlerFunc(projh.CompleteProject)))
+	}
 	// Conditional project meta commit (#1402): the worker sync path commits
 	// the full meta.json against a strict If-Match CAS. The resource kind is
 	// the dedicated "project-meta" — NOT "project" — so the authorizer can
@@ -620,7 +627,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// Registered after the public surface; never routed by Higress. The
 	// guard is the shared bearer + replay window, not the public claims
 	// chain (58 §5).
-	registerTaskForgeGateway(mux, mw, deps.TaskForgeGateway, deps.TaskForgeTaskListCutover, deps.TaskForgeClaimsAudience)
+	registerTaskForgeGateway(mux, mw, deps.TaskForgeGateway, deps.TaskForgeTaskListCutover, deps.TaskForgeRoutesCutover, deps.TaskForgeClaimsAudience)
 	registerInternalRoutes(mux, deps)
 
 	return s

@@ -51,7 +51,7 @@ func withTaskForgeClaims(next http.Handler, audience string) http.Handler {
 	})
 }
 
-func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *taskforge.Gateway, taskListCutover bool, claimsAudience string) {
+func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *taskforge.Gateway, taskListCutover, routesCutover bool, claimsAudience string) {
 	if gw == nil {
 		return
 	}
@@ -83,6 +83,20 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 	reg("GET /api/v1/events", authpkg.ActionList, "task", nil)
 	reg("GET /api/v1/approvals", authpkg.ActionList, "task", nil)
 	reg("GET /api/v1/approvals/{id}", authpkg.ActionGet, "task", id)
+	if routesCutover {
+		reg("GET /api/v1/projects", authpkg.ActionList, "project", nil)
+		reg("POST /api/v1/projects", authpkg.ActionCreate, "project", nil)
+		reg("GET /api/v1/projects/{id}", authpkg.ActionGet, "project", id)
+		reg("POST /api/v1/projects/{id}/pause", authpkg.ActionUpdate, "project", id)
+		reg("POST /api/v1/projects/{id}/resume", authpkg.ActionUpdate, "project", id)
+		reg("POST /api/v1/projects/{id}/complete", authpkg.ActionUpdate, "project", id)
+		reg("POST /api/v1/projects/{id}/cancel", authpkg.ActionUpdate, "project", id)
+		reg("POST /api/v1/tasks", authpkg.ActionCreate, "task", nil)
+		reg("POST /api/v1/tasks/{id}/prepare", authpkg.ActionUpdate, "task", id)
+		reg("POST /api/v1/tasks/{id}/assign", authpkg.ActionUpdate, "task", id)
+		reg("POST /api/v1/tasks/{id}/start", authpkg.ActionUpdate, "task", id)
+		reg("POST /api/v1/tasks/{id}/reassign", authpkg.ActionUpdate, "task", id)
+	}
 	reg("POST /api/v1/approvals/{id}", authpkg.ActionUpdate, "task", id)
 	reg("GET /api/v1/runner-modules/taskforge/status", authpkg.ActionGet, "runner-module", nil)
 	reg("POST /api/v1/runner-modules/taskforge/update", authpkg.ActionUpdate, "runner-module", nil)
