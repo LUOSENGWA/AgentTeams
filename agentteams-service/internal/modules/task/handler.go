@@ -28,6 +28,8 @@ func (h *Handler) RegisterAt(m *http.ServeMux, prefix string) {
 	m.HandleFunc("GET "+prefix+"/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
+	m.HandleFunc("GET "+prefix+"/workflows/{uid}", h.getWorkflow)
+	m.HandleFunc("POST "+prefix+"/workflows/{uid}/sync", h.syncWorkflow)
 	m.HandleFunc("GET "+prefix+"/tasks", h.list)
 	m.HandleFunc("GET "+prefix+"/tasks/{id}", h.get)
 	m.HandleFunc("GET "+prefix+"/tasks/{id}/timeline", h.timeline)
@@ -266,4 +268,55 @@ func writeTaskError(w http.ResponseWriter, err error) {
 		}
 	}
 	writeJSON(w, status, map[string]any{"error": map[string]string{"code": code, "message": err.Error()}})
+}
+
+func (h *Handler) getWorkflow(w http.ResponseWriter, r *http.Request) {
+	view, err := h.Store.GetProjectWorkflow(r.Context(), r.PathValue("uid"))
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	nodes := make([]map[string]any, 0, len(view.Nodes))
+	for _, n := range view.Nodes {
+		nodes = append(nodes, map[string]any{"node_key": n.NodeKey, "title": n.Title, "status": n.Status, "task_id": n.TaskID})
+	}
+	edges := make([]map[string]any, 0, len(view.Edges))
+	for _, e := range view.Edges {
+		edges = append(edges, map[string]any{"from": e.From, "to": e.To})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"instance_id": view.InstanceID, "status": view.Status, "nodes": nodes, "edges": edges,
+	})
+}
+
+func (h *Handler) syncWorkflow(w http.ResponseWriter, r *http.Request) {
+	var legacy map[string]any
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20))
+	if err := dec.Decode(&legacy); err != nil {
+		writeTaskError(w, errors.New("task: invalid request body"))
+		return
+	}
+	uid := r.PathValue("uid")
+	actor := actorOf(r)
+	rep, err := h.Store.ImportProjectWorkflow(r.Context(), uid, legacy, actor)
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	out := map[string]any{
+		"instance_id": rep.InstanceID, "instance_created": rep.InstanceCreated,
+		"tasks": rep.Tasks, "nodes": rep.Nodes, "edges": rep.Edges, "skipped": rep.Skipped,
+	}
+	if r.URL.Query().Get("tasks") == "1" {
+		trep, err := h.Store.ImportProjectTasks(r.Context(), uid, legacy, actor)
+		if err != nil {
+			writeTaskError(w, err)
+			return
+		}
+		out["task_import"] = map[string]any{
+			"tasks": trep.Tasks, "inserted": trep.Inserted, "existing": trep.Existing,
+			"dependencies": trep.Dependencies, "skipped": trep.Skipped, "status_mismatch": trep.StatusMismatch,
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
 }
