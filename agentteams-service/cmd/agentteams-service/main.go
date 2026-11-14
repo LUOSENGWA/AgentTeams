@@ -32,6 +32,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/lease"
 	klog "github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/log"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/module"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/notify"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/operations"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/outbox"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/uds"
@@ -196,6 +197,10 @@ func run(args []string) int {
 			taskStore.Ops = pools.Ops
 			taskHandler := &task.Handler{Store: taskStore, Log: lg.With("component", "task"), ACL: task.NewACLEvaluator(taskStore)}
 			taskHandler.RegisterAt(internalMux, "/internal/v1")
+			if pools.Ops != nil {
+				notifyHandler := &notify.Handler{Store: &notify.Store{DB: pools.Ops}, Log: lg.With("component", "notify")}
+				notifyHandler.RegisterAt(internalMux, "/internal/v1")
+			}
 			if cfg.SchedulerEnabled {
 				sched := task.NewScheduler(taskStore, &lease.Store{DB: pools.Ops})
 				sched.Holder = cfg.ServiceID
@@ -209,6 +214,17 @@ func run(args []string) int {
 				scanner.Holder = cfg.ServiceID + "-scanner"
 				scanner.Interval = cfg.SchedulerInterval
 				go task.RunWorker(ctx, sched, scanner, cfg.SchedulerInterval)
+				publisher := &notify.Publisher{
+					Work: pools.Work, Ops: pools.Ops,
+					Leases: &lease.Store{DB: pools.Ops}, Holder: cfg.ServiceID + "-notify",
+					Channels: map[string]notify.Channel{
+						"webhook": &notify.WebhookChannel{},
+						"log":     &notify.LogChannel{Log: lg.With("component", "notify")},
+					},
+					Log:            lg.With("component", "notify"),
+					DefaultChannel: cfg.NotifyDefaultChannel, DefaultTarget: cfg.NotifyDefaultTarget,
+				}
+				go publisher.Run(ctx, cfg.SchedulerInterval)
 				lg.Info("task scheduler/scanner started", "holder", sched.Holder, "interval", sched.Interval, "grace", sched.Grace)
 			}
 		}

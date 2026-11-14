@@ -21,6 +21,10 @@ Regenerate with: go run ./cmd/gen-operations
 | `loop.pause` | POST | `/api/v1/loops/{id}/pause` | update/loop | yes | Pause a loop |
 | `loop.resume` | POST | `/api/v1/loops/{id}/resume` | update/loop | yes | Resume a loop |
 | `loop.trigger` | POST | `/api/v1/loops/{id}/trigger` | update/loop | yes | Create a manual occurrence |
+| `notification.deliveries.list` | GET | `/internal/v1/notifications/deliveries` | list/notification | no | List notification deliveries for a channel adapter |
+| `notification.delivery.ack` | POST | `/internal/v1/notifications/deliveries/{id}/ack` | update/notification | no | Acknowledge a queued notification delivery |
+| `notification.route.upsert` | POST | `/internal/v1/notifications/routes` | update/notification | no | Create or update a notification route (scope + channel + target) |
+| `notification.routes.list` | GET | `/internal/v1/notifications/routes` | list/notification | no | List notification routes |
 | `operation.catalog` | GET | `/api/v1/operations` | list/operation | no | The operation catalog itself |
 | `project.acl.get` | GET | `/api/v1/projects/{id}/acl` | get/project | no | Get the project ACL (members, teams, acl_version) |
 | `project.acl.update` | PUT | `/api/v1/projects/{id}/acl` | update/project | yes | Replace project ACL members/teams (admin) |

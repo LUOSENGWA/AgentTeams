@@ -144,6 +144,9 @@ func (s *Store) RequestApproval(ctx context.Context, subjectType, subjectID, act
 		if err := auditApproval(ctx, tx, subjectType, subjectID, a, "approval.request", "allow", now); err != nil {
 			return err
 		}
+		if err := outboxForApproval(ctx, tx, subjectType, subjectID, "task.approval_requested", id, action, "pending", now); err != nil {
+			return err
+		}
 		a2, err := getApprovalTx(ctx, tx, id)
 		if err != nil {
 			return err
@@ -236,6 +239,9 @@ func (s *Store) DecideApproval(ctx context.Context, approvalID string, a Actor, 
 			decision, a.ID, nullStr(comment), decision, nullStr(actorRole(a)), a.ID, now, approvalID); err != nil {
 			return fmt.Errorf("task: decide approval: %w", err)
 		}
+		if err := outboxForApproval(ctx, tx, cur.SubjectType, cur.SubjectID, "task.approval_decided", approvalID, cur.Action, decision, now); err != nil {
+			return err
+		}
 		if err := auditApproval(ctx, tx, cur.SubjectType, cur.SubjectID, a, "approval.decide", decision, now); err != nil {
 			return err
 		}
@@ -283,6 +289,9 @@ func (s *Store) ExpireApprovals(ctx context.Context, now time.Time) (int, error)
 				return nil
 			}
 			expired++
+			if err := outboxForApproval(ctx, tx, cur.SubjectType, cur.SubjectID, "task.approval_expired", id, cur.Action, "expired", now); err != nil {
+				return err
+			}
 			return auditApproval(ctx, tx, cur.SubjectType, cur.SubjectID, Actor{Type: "system", ID: "scanner"}, "approval.expire", "rejected", now)
 		})
 		if err != nil {
@@ -290,6 +299,20 @@ func (s *Store) ExpireApprovals(ctx context.Context, now time.Time) (int, error)
 		}
 	}
 	return expired, nil
+}
+
+// outboxForApproval writes the approval event into work.task_outbox for the
+// notification publisher; task subjects carry project_uid/task_id.
+func outboxForApproval(ctx context.Context, tx *sql.Tx, subjectType, subjectID, kind, approvalID, action, status string, now time.Time) error {
+	payload := map[string]any{"approval_id": approvalID, "action": action, "status": status, "subject_type": subjectType, "subject_id": subjectID}
+	var projectUID, taskID string
+	if subjectType == "task" {
+		if err := tx.QueryRowContext(ctx, "SELECT project_uid FROM tasks WHERE id = ?", subjectID).Scan(&projectUID); err != nil {
+			return fmt.Errorf("task: approval subject %s: %w", subjectID, err)
+		}
+		taskID = subjectID
+	}
+	return insertTaskOutboxRow(ctx, tx, projectUID, taskID, kind, payload, now)
 }
 
 func auditApproval(ctx context.Context, tx *sql.Tx, subjectType, subjectID string, a Actor, action, decision string, now time.Time) error {
