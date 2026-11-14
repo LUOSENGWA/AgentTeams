@@ -43,6 +43,8 @@ func (h *Handler) RegisterAt(m *http.ServeMux, prefix string) {
 	m.HandleFunc("POST "+prefix+"/approvals/{id}/decide", h.decideApprovalHTTP)
 	m.HandleFunc("POST "+prefix+"/tasks", h.createTask)
 	m.HandleFunc("POST "+prefix+"/tasks/{id}/reassign", h.reassign)
+	m.HandleFunc("GET "+prefix+"/projects/{uid}/acl", h.getProjectACL)
+	m.HandleFunc("PUT "+prefix+"/projects/{uid}/acl", h.putProjectACL)
 	m.HandleFunc("POST "+prefix+"/projects", h.createProject)
 	m.HandleFunc("GET "+prefix+"/projects", h.listProjects)
 	m.HandleFunc("GET "+prefix+"/projects/{uid}", h.getProject)
@@ -336,6 +338,8 @@ func writeTaskError(w http.ResponseWriter, err error) {
 		status, code = http.StatusUnauthorized, "unauthenticated"
 	case errors.Is(err, ErrForbidden):
 		status, code = http.StatusForbidden, "forbidden"
+	case errors.Is(err, ErrInvalidACL):
+		status, code = http.StatusBadRequest, "invalid_acl"
 	case errors.Is(err, ErrConditionNotManual):
 		status, code = http.StatusConflict, "condition_not_manual"
 	case errors.Is(err, ErrNotBlocked), errors.Is(err, ErrConditionNotMet):
