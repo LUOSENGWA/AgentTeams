@@ -30,6 +30,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/audit"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/config"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/db"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/gate"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/httpapi"
 	idemstore "github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/idem"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/identity"
@@ -161,6 +162,8 @@ func run(args []string) int {
 	}
 
 	api := httpapi.New(lg.With("component", "http"))
+	// Module-update freeze: module routes answer 503 while an activation runs.
+	writeGate := gate.New()
 	api.AddReadyCheck("db", func(ctx context.Context) module.Health {
 		if err := pools.Health(ctx); err != nil {
 			// Detail must stay DSN-free: /readyz is unauthenticated and a
@@ -265,7 +268,7 @@ func run(args []string) int {
 		}
 		verifier := &task.ClaimsVerifier{Audience: cfg.ClaimsAudience, Secret: cfg.ClaimsSecret, Previous: cfg.ClaimsSecretPrevious}
 		verifier.Deny = claimsDenyAuditor(pools.Res, lg.With("component", "audit"))
-		guarded := task.BearerGuard(cfg.InternalToken, verifier.Middleware(internalMux))
+		guarded := task.BearerGuard(cfg.InternalToken, writeGate.Middleware(verifier.Middleware(internalMux)))
 		api.Mount("/internal/v1/", guarded)
 	}
 
@@ -293,7 +296,15 @@ func run(args []string) int {
 				}
 				mgr.TrustedKey = key
 			}
-			su := &selfupdate.Handler{Manager: mgr, Log: lg.With("component", "selfupdate")}
+			up := module.NewUpgrader(mgr)
+			up.StopWrites = writeGate.Set
+			if pools.Ops != nil {
+				holder := cfg.ServiceID
+				up.Lease = func(ctx context.Context) (func(), error) {
+					return db.AcquireUpgradeLease(ctx, pools.Ops, holder, module.UpgradeLeaseTTL)
+				}
+			}
+			su := &selfupdate.Handler{Manager: mgr, Upgrader: up, Log: lg.With("component", "selfupdate")}
 			guard := func(h http.Handler) http.Handler { return task.BearerGuard(cfg.InternalToken, h) }
 			api.Mount("POST /internal/v1/self/update", guard(http.HandlerFunc(su.Update)))
 			api.Mount("GET /internal/v1/self/modules", guard(http.HandlerFunc(su.Modules)))

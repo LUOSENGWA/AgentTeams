@@ -177,10 +177,6 @@ func (m *Manager) Install(ctx context.Context, bundleDir, manifestPath string) (
 			_ = os.RemoveAll(tmp)
 			return err
 		}
-		if err := man.RunMigrations(ctx, tmp); err != nil {
-			_ = os.RemoveAll(tmp)
-			return err
-		}
 		rec := installRecord{Manifest: *man, InstalledAt: m.now()}
 		raw, err := json.Marshal(rec)
 		if err != nil {
@@ -215,6 +211,31 @@ func (m *Manager) Install(ctx context.Context, bundleDir, manifestPath string) (
 // Activate points <module>/current at version. If health is non-nil it runs
 // after the switch; a health failure restores the previous link and is
 // returned. The switch is atomic (symlink + rename).
+// MigrateVersion runs the manifest migration command for an installed version
+// at activation time (55 §5: install only stages bytes; migrations run in the
+// freeze window). A marker records the manifest digest so a retry after a
+// successful migration does not run it twice.
+func (m *Manager) MigrateVersion(ctx context.Context, module, version string) error {
+	return m.withLock(ctx, func() error {
+		dir := m.versionDir(module, version)
+		rec, err := readInstallRecord(dir)
+		if err != nil {
+			return fmt.Errorf("%w: %s %s", ErrNotInstalled, module, version)
+		}
+		markerPath := filepath.Join(dir, ".migrated")
+		if raw, err := os.ReadFile(markerPath); err == nil && strings.TrimSpace(string(raw)) == rec.Manifest.Digest() {
+			return nil
+		}
+		if err := rec.Manifest.RunMigrations(ctx, dir); err != nil {
+			return err
+		}
+		if err := os.WriteFile(markerPath, []byte(rec.Manifest.Digest()), 0o644); err != nil {
+			return fmt.Errorf("module: write migration marker: %w", err)
+		}
+		return nil
+	})
+}
+
 func (m *Manager) Activate(ctx context.Context, module, version string, health func(context.Context, string) error) error {
 	return m.withLock(ctx, func() error {
 		target := m.versionDir(module, version)
