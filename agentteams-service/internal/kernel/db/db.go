@@ -24,10 +24,13 @@ const (
 	PingTimeout     = 5 * time.Second
 )
 
-// Pools holds one *sql.DB per schema (R1 opens res and ops).
+// Pools holds one *sql.DB per schema. Work and Cfg are optional: nil when
+// the task/config module is disabled.
 type Pools struct {
-	Res *sql.DB
-	Ops *sql.DB
+	Res  *sql.DB
+	Ops  *sql.DB
+	Work *sql.DB
+	Cfg  *sql.DB
 }
 
 // Open opens one schema pool: validate the DSN, apply pool parameters, then
@@ -53,19 +56,34 @@ func Open(ctx context.Context, dsn string) (*sql.DB, error) {
 	return p, nil
 }
 
-// OpenAll opens both schema pools. If the ops pool fails, the res pool is
-// closed before the error is returned.
-func OpenAll(ctx context.Context, resDSN, opsDSN string) (*Pools, error) {
+// OpenAll opens the schema pools. Work and Cfg are opened only when their
+// DSN is set; a failure closes everything opened so far.
+func OpenAll(ctx context.Context, resDSN, opsDSN, workDSN, cfgDSN string) (*Pools, error) {
 	res, err := Open(ctx, resDSN)
 	if err != nil {
 		return nil, fmt.Errorf("res: %w", err)
 	}
-	ops, err := Open(ctx, opsDSN)
-	if err != nil {
-		res.Close()
+	pools := &Pools{Res: res}
+	closeAll := func() {
+		_ = pools.Close()
+	}
+	if pools.Ops, err = Open(ctx, opsDSN); err != nil {
+		closeAll()
 		return nil, fmt.Errorf("ops: %w", err)
 	}
-	return &Pools{Res: res, Ops: ops}, nil
+	if workDSN != "" {
+		if pools.Work, err = Open(ctx, workDSN); err != nil {
+			closeAll()
+			return nil, fmt.Errorf("work: %w", err)
+		}
+	}
+	if cfgDSN != "" {
+		if pools.Cfg, err = Open(ctx, cfgDSN); err != nil {
+			closeAll()
+			return nil, fmt.Errorf("cfg: %w", err)
+		}
+	}
+	return pools, nil
 }
 
 // Health pings both pools. Any failing pool makes the service unhealthy;
@@ -82,6 +100,16 @@ func (ps *Pools) Health(ctx context.Context) error {
 			errs = append(errs, fmt.Errorf("ops: %w", err))
 		}
 	}
+	if ps.Work != nil {
+		if err := ps.Work.PingContext(ctx); err != nil {
+			errs = append(errs, fmt.Errorf("work: %w", err))
+		}
+	}
+	if ps.Cfg != nil {
+		if err := ps.Cfg.PingContext(ctx); err != nil {
+			errs = append(errs, fmt.Errorf("cfg: %w", err))
+		}
+	}
 	return errors.Join(errs...)
 }
 
@@ -93,6 +121,12 @@ func (ps *Pools) Close() error {
 	}
 	if ps.Ops != nil {
 		errs = append(errs, ps.Ops.Close())
+	}
+	if ps.Work != nil {
+		errs = append(errs, ps.Work.Close())
+	}
+	if ps.Cfg != nil {
+		errs = append(errs, ps.Cfg.Close())
 	}
 	return errors.Join(errs...)
 }
