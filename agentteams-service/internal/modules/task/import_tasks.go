@@ -20,6 +20,8 @@ type TaskImportReport struct {
 	Dependencies   int
 	Skipped        int
 	StatusMismatch int
+	// Conflicts counts V10 conflict rows written to import_conflicts.
+	Conflicts int
 }
 
 // ImportProjectTasks imports legacy project meta tasks into work.tasks,
@@ -28,6 +30,12 @@ type TaskImportReport struct {
 // longer matches the legacy value is reported as a mismatch instead of being
 // overwritten.
 func (s *Store) ImportProjectTasks(ctx context.Context, projectUID string, legacy map[string]any, a Actor) (*TaskImportReport, error) {
+	return s.importProjectTasks(ctx, projectUID, legacy, a, "")
+}
+
+// importProjectTasks is the internal form; batchID non-empty enables the V10
+// conflict log (kept-live resolution, deduped by entity+field).
+func (s *Store) importProjectTasks(ctx context.Context, projectUID string, legacy map[string]any, a Actor, batchID string) (*TaskImportReport, error) {
 	if strings.TrimSpace(projectUID) == "" {
 		return nil, errors.New("task: import tasks: project_uid is required")
 	}
@@ -85,6 +93,13 @@ func (s *Store) ImportProjectTasks(ctx context.Context, projectUID string, legac
 				}
 				if current != string(status) {
 					rep.StatusMismatch++
+					if batchID != "" {
+						if _, err := tx.ExecContext(ctx, "INSERT INTO import_conflicts (id, batch_id, entity_type, entity_id, field, legacy_value, live_value, resolution, created_at) VALUES (?, ?, 'task', ?, 'status', ?, ?, 'kept_live', ?) ON DUPLICATE KEY UPDATE batch_id = VALUES(batch_id), legacy_value = VALUES(legacy_value), live_value = VALUES(live_value)",
+							NewID(), batchID, id, string(status), current, now); err != nil {
+							return fmt.Errorf("task: import conflict %q: %w", id, err)
+						}
+						rep.Conflicts++
+					}
 				}
 			}
 		}

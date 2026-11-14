@@ -70,3 +70,27 @@ func (h *Handler) rollbackLegacyImport(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"batch_id": id, "status": "rolled_back"})
 }
+
+// listLegacyImportConflicts serves GET /imports/{id}/conflicts.
+func (h *Handler) listLegacyImportConflicts(w http.ResponseWriter, r *http.Request) {
+	rows, err := h.Store.DB.QueryContext(r.Context(), "SELECT entity_type, entity_id, field, COALESCE(legacy_value,''), COALESCE(live_value,''), resolution FROM import_conflicts WHERE batch_id = ? ORDER BY entity_id, field", r.PathValue("id"))
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	defer rows.Close()
+	out := []map[string]string{}
+	for rows.Next() {
+		var entity, id, field, legacy, live, resolution string
+		if err := rows.Scan(&entity, &id, &field, &legacy, &live, &resolution); err != nil {
+			writeTaskError(w, err)
+			return
+		}
+		out = append(out, map[string]string{"entity_type": entity, "entity_id": id, "field": field, "legacy_value": legacy, "live_value": live, "resolution": resolution})
+	}
+	if err := rows.Err(); err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"conflicts": out})
+}

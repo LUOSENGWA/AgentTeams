@@ -179,15 +179,60 @@ type LegacyImportRequest struct {
 	DryRun     bool
 }
 
+// Reconciliation is the V12 pre/post count check.
+type Reconciliation struct {
+	BeforeTasks   int     `json:"before_tasks"`
+	ExpectedTasks int     `json:"expected_tasks"`
+	ActualTasks   int     `json:"actual_tasks"`
+	ExpectedEdges int     `json:"expected_edges"`
+	ActualEdges   int     `json:"actual_edges"`
+	Threshold     float64 `json:"threshold"`
+	OK            bool    `json:"ok"`
+}
+
 // LegacyImportReport is the result of one legacy import.
 type LegacyImportReport struct {
-	BatchID    string                `json:"batch_id"`
-	Reused     bool                  `json:"reused"`
-	DryRun     bool                  `json:"dry_run"`
-	Validation *ValidationReport     `json:"validation"`
-	Workflow   *WorkflowImportReport `json:"workflow,omitempty"`
-	Tasks      *TaskImportReport     `json:"tasks,omitempty"`
+	BatchID        string                `json:"batch_id"`
+	Reused         bool                  `json:"reused"`
+	DryRun         bool                  `json:"dry_run"`
+	Validation     *ValidationReport     `json:"validation"`
+	Workflow       *WorkflowImportReport `json:"workflow,omitempty"`
+	Tasks          *TaskImportReport     `json:"tasks,omitempty"`
+	Reconciliation *Reconciliation       `json:"reconciliation,omitempty"`
+	Conflicts      int                   `json:"conflicts"`
 }
+
+// reconcileImport checks that the rows the import claims to have created are
+// actually present (V12). A tolerance of importReconcileThreshold absorbs
+// pre-existing live rows; a larger gap aborts the batch.
+func (s *Store) reconcileImport(ctx context.Context, projectUID string, wf *WorkflowImportReport, beforeTasks int, tk *TaskImportReport) (*Reconciliation, error) {
+	rec := &Reconciliation{BeforeTasks: beforeTasks, ExpectedTasks: beforeTasks + tk.Inserted, ExpectedEdges: wf.Edges, Threshold: importReconcileThreshold}
+	if err := s.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM tasks WHERE project_uid = ?", projectUID).Scan(&rec.ActualTasks); err != nil {
+		return nil, fmt.Errorf("task: reconcile tasks: %w", err)
+	}
+	if wf.InstanceID != "" {
+		if err := s.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM workflow_edges WHERE instance_id = ? AND edge_type = 'depends_on'", wf.InstanceID).Scan(&rec.ActualEdges); err != nil {
+			return nil, fmt.Errorf("task: reconcile edges: %w", err)
+		}
+	}
+	diff := func(want, got int) float64 {
+		if want == 0 {
+			if got == 0 {
+				return 0
+			}
+			return 1
+		}
+		ratio := float64(got-want) / float64(want)
+		if ratio < 0 {
+			ratio = -ratio
+		}
+		return ratio
+	}
+	rec.OK = diff(rec.ExpectedTasks, rec.ActualTasks) <= rec.Threshold && diff(rec.ExpectedEdges, rec.ActualEdges) <= rec.Threshold
+	return rec, nil
+}
+
+const importReconcileThreshold = 0.10
 
 // ImportBatch is one import_batches row.
 type ImportBatch struct {
@@ -240,6 +285,10 @@ func (s *Store) ImportLegacyProject(ctx context.Context, req LegacyImportRequest
 		return nil, fmt.Errorf("task: import legacy lookup: %w", err)
 	}
 	now := s.now()
+	var beforeTasks int
+	if err := s.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM tasks WHERE project_uid = ?", req.ProjectUID).Scan(&beforeTasks); err != nil {
+		return nil, fmt.Errorf("task: import legacy pre-count: %w", err)
+	}
 	batchID := NewID()
 	errJSON, _ := json.Marshal(val.Errors)
 	if _, err := s.DB.ExecContext(ctx, "INSERT INTO import_batches (id, source, scope, path, content_sha256, status, stats_json, errors_json, started_at) VALUES (?, ?, ?, ?, ?, 'running', NULL, ?, ?)",
@@ -263,10 +312,24 @@ func (s *Store) ImportLegacyProject(ctx context.Context, req LegacyImportRequest
 		_ = finish("failed", map[string]any{"error": err.Error()})
 		return nil, err
 	}
-	tk, err := s.ImportProjectTasks(ctx, req.ProjectUID, req.Meta, a)
+	tk, err := s.importProjectTasks(ctx, req.ProjectUID, req.Meta, a, batchID)
 	if err != nil {
 		_ = finish("failed", map[string]any{"error": err.Error()})
 		return nil, err
+	}
+	var conflicts int
+	if err := s.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM import_conflicts WHERE batch_id = ?", batchID).Scan(&conflicts); err != nil {
+		return nil, fmt.Errorf("task: import legacy conflicts: %w", err)
+	}
+	rec, err := s.reconcileImport(ctx, req.ProjectUID, wf, beforeTasks, tk)
+	if err != nil {
+		_ = finish("failed", map[string]any{"error": err.Error()})
+		return nil, err
+	}
+	if !rec.OK {
+		raw, _ := json.Marshal(rec)
+		_, _ = s.DB.ExecContext(ctx, "UPDATE import_batches SET status = 'failed', errors_json = ?, finished_at = ? WHERE id = ?", string(raw), s.now(), batchID)
+		return nil, fmt.Errorf("task: import legacy reconciliation failed for batch %s: tasks %d/%d edges %d/%d", batchID, rec.ActualTasks, rec.ExpectedTasks, rec.ActualEdges, rec.ExpectedEdges)
 	}
 	if _, err := s.DB.ExecContext(ctx, "INSERT INTO legacy_sources (id, scope, path, sha256, imported_at) VALUES (?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE sha256 = VALUES(sha256), imported_at = VALUES(imported_at)", NewID(), req.Scope, req.Path, req.SHA256, now); err != nil {
 		return nil, fmt.Errorf("task: import legacy source: %w", err)
@@ -285,11 +348,12 @@ func (s *Store) ImportLegacyProject(ctx context.Context, req LegacyImportRequest
 		"validation_errors": len(val.Errors), "quarantined": len(val.Quarantined),
 		"tasks": tk.Tasks, "inserted": tk.Inserted, "existing": tk.Existing,
 		"nodes": wf.Nodes, "edges": wf.Edges,
+		"conflicts": conflicts, "reconciliation": rec,
 	}
 	if err := finish("completed", stats); err != nil {
 		return nil, err
 	}
-	rep.BatchID, rep.Workflow, rep.Tasks = batchID, wf, tk
+	rep.BatchID, rep.Workflow, rep.Tasks, rep.Reconciliation, rep.Conflicts = batchID, wf, tk, rec, conflicts
 	return rep, nil
 }
 
