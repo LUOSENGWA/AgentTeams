@@ -10,6 +10,10 @@
 //	work/ → work schema (owned by the task module): task, loop, workflow
 //	      and project membership/ACL tables (T1)
 //
+// Enum-like columns in work/ are VARCHAR(16), not MySQL ENUM: seekdb
+// cannot compare an ENUM column to a string literal (error 1210), and the
+// value set is enforced in Go anyway.
+//
 // Files are forward-only, numbered NNN-<slug>.sql, applied in lexical
 // order, and each file is a single DDL statement (R1 set). The runner
 // (internal/kernel/db) records applied versions in a per-schema

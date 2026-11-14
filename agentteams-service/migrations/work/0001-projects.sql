@@ -3,7 +3,7 @@
 CREATE TABLE IF NOT EXISTS projects (
   project_uid     CHAR(26) NOT NULL PRIMARY KEY,
   project_key     VARCHAR(64) NOT NULL,
-  owner_scope     ENUM('team','cross_team','global') NOT NULL,
+  owner_scope     VARCHAR(16) NOT NULL,
   owner_team_id   CHAR(26) NULL,
   owner_team_key  CHAR(26) GENERATED ALWAYS AS (IFNULL(owner_team_id,'')) STORED,
   name            VARCHAR(512) NOT NULL,

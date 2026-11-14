@@ -7,7 +7,7 @@ CREATE TABLE IF NOT EXISTS approvals (
   checkpoint_id VARCHAR(64) NULL,
   requested_by_uid CHAR(26) NOT NULL,
   approver_uid  CHAR(26) NULL,
-  status        ENUM('pending','approved','rejected','expired') NOT NULL DEFAULT 'pending',
+  status        VARCHAR(16) NOT NULL DEFAULT 'pending',
   request_id    VARCHAR(64) NULL,
   reason        VARCHAR(2048) NULL,
   comment       VARCHAR(2048) NULL,

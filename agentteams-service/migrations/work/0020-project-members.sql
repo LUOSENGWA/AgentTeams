@@ -2,7 +2,7 @@
 CREATE TABLE IF NOT EXISTS project_members (
   project_uid  CHAR(26) NOT NULL,
   principal_uid CHAR(26) NOT NULL,
-  role         ENUM('owner','admin','reviewer','contributor','reader') NOT NULL,
+  role         VARCHAR(16) NOT NULL,
   version      BIGINT NOT NULL DEFAULT 1,
   created_at   DATETIME(6) NOT NULL,
   updated_at   DATETIME(6) NOT NULL,

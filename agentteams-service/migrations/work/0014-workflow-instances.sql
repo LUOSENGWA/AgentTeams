@@ -4,7 +4,7 @@ CREATE TABLE IF NOT EXISTS workflow_instances (
   project_uid   CHAR(26) NOT NULL,
   team_uid      CHAR(26) NULL,
   parent_instance_id CHAR(26) NULL,
-  scope         ENUM('project','workstream') NOT NULL,
+  scope         VARCHAR(16) NOT NULL,
   instance_key  VARCHAR(128) NOT NULL,
   template_id   CHAR(26) NULL,
   template_version INT NULL,

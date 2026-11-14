@@ -4,7 +4,7 @@ CREATE TABLE IF NOT EXISTS workflow_checkpoints (
   project_uid   CHAR(26) NOT NULL,
   instance_id   CHAR(26) NOT NULL,
   seq           BIGINT NOT NULL,
-  kind          ENUM('auto','manual','pre_restore','imported') NOT NULL,
+  kind          VARCHAR(16) NOT NULL,
   name          VARCHAR(255) NULL,
   state_json    JSON NOT NULL,
   state_hash    CHAR(64) NOT NULL,
