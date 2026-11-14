@@ -135,16 +135,20 @@ func (r *Runner) Migrate(ctx context.Context) error {
 	}
 	defer r.releaseLease(ctx, version)
 
+	// 55 §6.2 migration order: res → work → ops → cfg (mem is migrated by
+	// PowerContext itself). The per-schema bookkeeping is independent, but
+	// the order is part of the module-update contract, so it is enforced
+	// here.
 	if err := r.applySchema(ctx, "res", r.Res, migrations.ResSQL); err != nil {
 		return fmt.Errorf("migrate: res: %w", err)
-	}
-	if err := r.applySchema(ctx, "ops", r.Ops, migrations.OpsSQL); err != nil {
-		return fmt.Errorf("migrate: ops: %w", err)
 	}
 	if r.Work != nil {
 		if err := r.applySchema(ctx, "work", r.Work, migrations.WorkSQL); err != nil {
 			return fmt.Errorf("migrate: work: %w", err)
 		}
+	}
+	if err := r.applySchema(ctx, "ops", r.Ops, migrations.OpsSQL); err != nil {
+		return fmt.Errorf("migrate: ops: %w", err)
 	}
 	if r.Cfg != nil {
 		if err := r.applySchema(ctx, "cfg", r.Cfg, migrations.CfgSQL); err != nil {
