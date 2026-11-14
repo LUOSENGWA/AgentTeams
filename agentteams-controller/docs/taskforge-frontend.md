@@ -43,7 +43,8 @@ The browser talks to the controller, never to TaskForge directly.
 
 5. Runner status
    - /api/v1/runner-modules/taskforge/status;
-   - enabled/healthy/protocol/checked_at;
+   - enabled/healthy/version/protocol/checked_at (version is the controller
+     build version; "devel" for an unversioned build);
    - when unhealthy, disable write actions and show Retry-After guidance.
 
 ## Error handling

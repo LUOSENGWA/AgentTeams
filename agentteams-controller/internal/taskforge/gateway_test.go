@@ -86,6 +86,16 @@ func TestGatewayStatus(t *testing.T) {
 	if rec.Code != http.StatusOK || !json.Valid(rec.Body.Bytes()) {
 		t.Fatalf("status = %d %s", rec.Code, rec.Body.String())
 	}
+	var out map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode status: %v", err)
+	}
+	if out["version"] == "" || out["version"] == nil {
+		t.Fatalf("status version = %v, want a build version", out["version"])
+	}
+	if out["protocol"] != "v1" || out["enabled"] != true {
+		t.Fatalf("status = %v", out)
+	}
 }
 
 func TestGatewayResponseHeaderHygiene(t *testing.T) {
