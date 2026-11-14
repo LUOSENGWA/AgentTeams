@@ -24,7 +24,8 @@ AGENTTEAMS_TASKFORGE_URL, AGENTTEAMS_TASKFORGE_CLAIMS_SECRET,
 AGENTTEAMS_TASKFORGE_TIMEOUT.
 
 The controller registers the gateway only when both the URL and the claims
-secret are set. Routes are gated by the controller role matrix
+secret are set. The controller role gate is not a second team-scope engine:
+task/project team scope is decided by TaskForge ACL. This is intentional. Routes are gated by the controller role matrix
 (task/checkpoint/loop/runner-module); the TaskForge service remains the
 authority for task-level self boundaries. With the URL unset every T4 path is
 404.
