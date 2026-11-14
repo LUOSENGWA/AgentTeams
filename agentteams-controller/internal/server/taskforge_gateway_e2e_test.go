@@ -368,3 +368,17 @@ func TestTaskForgeGatewayE2E_RunnerModules(t *testing.T) {
 		t.Fatalf("rollback path = %q", path)
 	}
 }
+
+func TestTaskForgeGatewayE2E_OperationsCatalog(t *testing.T) {
+	stub, ts := newTaskForgeE2E(t, true, false)
+	resp, body := e2eDo(t, ts, http.MethodGet, "/api/v1/operations", nil, map[string]string{"token": "1"})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("operations = %d %s", resp.StatusCode, body)
+	}
+	stub.mu.Lock()
+	path := stub.path
+	stub.mu.Unlock()
+	if path != "/internal/v1/operations" {
+		t.Fatalf("path = %q", path)
+	}
+}
