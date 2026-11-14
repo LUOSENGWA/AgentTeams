@@ -17,6 +17,8 @@ type ScanStats struct {
 	Occurrences   int  `json:"occurrences"`
 	// Fragmentation counts suspected_loop_fragmentation wakes.
 	Fragmentation int `json:"fragmentation"`
+	// CheckpointsPruned counts checkpoints removed by the retention policy.
+	CheckpointsPruned int `json:"checkpoints_pruned"`
 }
 
 // Scanner is the T6 recovery scanner: it periodically looks for stuck
@@ -86,6 +88,9 @@ func (s *Scanner) ScanOnce(ctx context.Context) (ScanStats, error) {
 		return stats, err
 	}
 	if err := s.scanFragmentation(ctx, now, &stats); err != nil {
+		return stats, err
+	}
+	if err := s.scanCheckpoints(ctx, now, &stats); err != nil {
 		return stats, err
 	}
 	return stats, nil
