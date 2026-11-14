@@ -65,7 +65,7 @@ type ServerDeps struct {
 	TaskForgeToken   string
 	TaskForgeEnabled bool
 	// TaskForgeGateway is nil unless both TaskForgeURL and the claims secret
-	// are configured. Nil leaves every new T4 route unregistered.
+	// are configured. Nil leaves every new TaskForge route unregistered.
 	TaskForgeGateway *taskforge.Gateway
 	// TaskForgeTaskListCutover moves GET /api/v1/tasks to the gateway. The
 	// legacy registration is skipped only when both this flag and the gateway

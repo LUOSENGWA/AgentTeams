@@ -15,7 +15,8 @@ The browser talks to the controller, never to TaskForge directly.
 
 1. Task board
    - columns by task status;
-   - filters: project, team, assignee, updated time;
+   - filters: project_uid, status, subject_type/subject_id, an updated-time
+     window via the before/after cursors, and page size via limit;
    - list from /api/v1/taskforge/tasks?project_uid=... (the legacy
      /api/v1/tasks route stays on the controller compatibility projection
      unless AGENTTEAMS_TASKFORGE_TASK_LIST_CUTOVER is enabled);
@@ -42,7 +43,7 @@ The browser talks to the controller, never to TaskForge directly.
 
 5. Runner status
    - /api/v1/runner-modules/taskforge/status;
-   - enabled/healthy/version/protocol/checked_at;
+   - enabled/healthy/protocol/checked_at;
    - when unhealthy, disable write actions and show Retry-After guidance.
 
 ## Error handling
@@ -70,7 +71,7 @@ in memory rather than localStorage.
 
 | Route | Data | Primary actions |
 |---|---|---|
-| /tasks | task list, project/team filters | open, filter, refresh |
+| /tasks | task list, project/status filters | open, filter, refresh |
 | /tasks/:id | task, timeline, checkpoints, artifacts, approvals | claim/submit/accept/reject/cancel/restore |
 | /approvals | pending approvals for one subject or assignee | approve/reject |
 | /approvals/:id | approval detail + audit history | decide with comment |
