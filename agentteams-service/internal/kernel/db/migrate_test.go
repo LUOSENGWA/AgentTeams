@@ -63,8 +63,8 @@ func TestMigrationsEmbedded(t *testing.T) {
 	if len(res) != 1 || res[0] != "0001-workers.sql" {
 		t.Errorf("res files = %v, want [0001-workers.sql]", res)
 	}
-	if len(ops) != 6 {
-		t.Errorf("ops files = %v, want 6", ops)
+	if len(ops) != 7 {
+		t.Errorf("ops files = %v, want 7", ops)
 	}
 
 	if _, err := migrations.SQL(migrations.ResSQL, "res", "0001-workers.sql"); err != nil {
@@ -117,6 +117,12 @@ func freshOpsNamespace(mock sqlmock.Sqlmock) {
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(regexp.QuoteMeta(recordSQL)).
 		WillReturnResult(sqlmock.NewResult(5, 1))
+	mock.ExpectCommit()
+	mock.ExpectBegin()
+	mock.ExpectExec(`(?i)CREATE TABLE IF NOT EXISTS runtime_leases`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(regexp.QuoteMeta(recordSQL)).
+		WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectCommit()
 }
 
@@ -182,7 +188,7 @@ func TestMigrateIdempotent(t *testing.T) {
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	opsMock.ExpectQuery(regexp.QuoteMeta(appliedSQL)).
 		WillReturnRows(sqlmock.NewRows([]string{"version"}).
-			AddRow("0001").AddRow("0002").AddRow("0003").AddRow("0004").AddRow("0005").AddRow("0024"))
+			AddRow("0001").AddRow("0002").AddRow("0003").AddRow("0004").AddRow("0005").AddRow("0024").AddRow("0025"))
 	opsMock.ExpectExec(regexp.QuoteMeta(releaseLeaseSQL)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
@@ -343,7 +349,7 @@ func TestMigrateCrashWindowDupField(t *testing.T) {
 	// 0001-0005 are already recorded; only 0024 is missing.
 	opsMock.ExpectQuery(regexp.QuoteMeta(appliedSQL)).
 		WillReturnRows(sqlmock.NewRows([]string{"version"}).
-			AddRow("0001").AddRow("0002").AddRow("0003").AddRow("0004").AddRow("0005"))
+			AddRow("0001").AddRow("0002").AddRow("0003").AddRow("0004").AddRow("0005").AddRow("0025"))
 	// 0024 re-applies and hits the duplicate-column error.
 	opsMock.ExpectBegin()
 	opsMock.ExpectExec(`(?i)ALTER TABLE idempotency_keys`).
