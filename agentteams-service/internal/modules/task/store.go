@@ -88,7 +88,10 @@ type TransitionOpts struct {
 
 // Store is the work-schema task store.
 type Store struct {
-	DB  *sql.DB
+	DB *sql.DB
+	// Ops is the ops pool used for the task-write Idempotency-Key ledger
+	// (ops.idempotency_keys). nil disables replay.
+	Ops *sql.DB
 	Now func() time.Time
 }
 

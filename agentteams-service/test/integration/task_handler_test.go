@@ -88,7 +88,7 @@ func TestTaskHandlerLifecycle(t *testing.T) {
 	if code != http.StatusConflict {
 		t.Fatalf("stale submit = %d %v", code, body)
 	}
-	if errObj, _ := body["error"].(map[string]any); errObj["code"] != "version_conflict" {
+	if errObj, _ := body["error"].(map[string]any); errObj["code"] != "conflict_version" {
 		t.Fatalf("stale error = %v", body)
 	}
 

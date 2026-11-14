@@ -193,6 +193,7 @@ func run(args []string) int {
 		internalMux := http.NewServeMux()
 		if pools.Work != nil {
 			taskStore := task.NewStore(pools.Work)
+			taskStore.Ops = pools.Ops
 			taskHandler := &task.Handler{Store: taskStore, Log: lg.With("component", "task"), ACL: task.NewACLEvaluator(taskStore)}
 			taskHandler.RegisterAt(internalMux, "/internal/v1")
 			if cfg.SchedulerEnabled {
