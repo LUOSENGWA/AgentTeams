@@ -22,6 +22,10 @@ var (
 	ErrMissingSubmission = errors.New("task: submit requires a submission id")
 	// ErrMissingReason marks a block without a reason.
 	ErrMissingReason = errors.New("task: block requires a reason")
+	// ErrLeaseHeld marks a claim on a live lease held by another holder.
+	ErrLeaseHeld = errors.New("task: lease held by another holder")
+	// ErrLeaseExpired marks a submit from an expired lease.
+	ErrLeaseExpired = errors.New("task: lease expired")
 )
 
 // Task is the business row read and written by the store.
@@ -39,6 +43,10 @@ type Task struct {
 	CreatorID       string
 	BlockedReason   string
 	SubmissionID    string
+	LeaseID         string
+	LeaseHolderType string
+	LeaseHolderID   string
+	LeaseUntil      time.Time
 	Attempt         int64
 	Version         int64
 	CreatedAt       time.Time
@@ -89,7 +97,7 @@ func (s *Store) now() time.Time {
 	return time.Now().UTC()
 }
 
-const taskColumns = "id, project_uid, executing_team_id, title, description, status, priority, assignee_type, assignee_id, creator_type, creator_id, blocked_reason, submission_id, attempt, version, created_at, updated_at"
+const taskColumns = "id, project_uid, executing_team_id, title, description, status, priority, assignee_type, assignee_id, creator_type, creator_id, blocked_reason, submission_id, attempt, version, created_at, updated_at, lease_id, lease_holder_type, lease_holder_id, lease_until"
 
 // Create inserts a planned task and its first event in one transaction.
 func (s *Store) Create(ctx context.Context, t *Task, a Actor) (*Task, error) {
@@ -196,6 +204,9 @@ func (s *Store) Transition(ctx context.Context, id string, action Action, a Acto
 		if o.ExpectedVersion != 0 && t.Version != o.ExpectedVersion {
 			return fmt.Errorf("task: transition %q: %w", id, ErrVersionConflict)
 		}
+		if action == ActionSubmit && t.Status == StateInProgress && !t.LeaseUntil.IsZero() && t.LeaseUntil.Before(s.now()) {
+			return fmt.Errorf("task: transition %q: %w", id, ErrLeaseExpired)
+		}
 		var next State
 		switch action {
 		case ActionRestore:
@@ -223,7 +234,7 @@ func (s *Store) Transition(ctx context.Context, id string, action Action, a Acto
 		}
 		now := s.now()
 		before := t.Status
-		res, err := tx.ExecContext(ctx, `UPDATE tasks SET status = ?, version = version + 1, updated_at = ?, submission_id = COALESCE(?, submission_id), blocked_reason = COALESCE(?, blocked_reason) WHERE id = ? AND version = ?`,
+		res, err := tx.ExecContext(ctx, `UPDATE tasks SET status = ?, version = version + 1, updated_at = ?, submission_id = COALESCE(?, submission_id), blocked_reason = COALESCE(?, blocked_reason), lease_id = NULL, lease_holder_type = NULL, lease_holder_id = NULL, lease_until = NULL WHERE id = ? AND version = ?`,
 			string(next), now, nullStr(o.SubmissionID), nullStr(o.Reason), id, t.Version)
 		if err != nil {
 			return fmt.Errorf("task: transition %q update: %w", id, err)
@@ -323,8 +334,10 @@ type rowScanner interface{ Scan(dest ...any) error }
 func scanTask(r rowScanner) (*Task, error) {
 	var t Task
 	var execTeam, desc, at, aid, ct, cid, blocked, submission sql.NullString
+	var leaseID, leaseHT, leaseHI sql.NullString
+	var leaseUntil sql.NullTime
 	var status string
-	err := r.Scan(&t.ID, &t.ProjectUID, &execTeam, &t.Title, &desc, &status, &t.Priority, &at, &aid, &ct, &cid, &blocked, &submission, &t.Attempt, &t.Version, &t.CreatedAt, &t.UpdatedAt)
+	err := r.Scan(&t.ID, &t.ProjectUID, &execTeam, &t.Title, &desc, &status, &t.Priority, &at, &aid, &ct, &cid, &blocked, &submission, &t.Attempt, &t.Version, &t.CreatedAt, &t.UpdatedAt, &leaseID, &leaseHT, &leaseHI, &leaseUntil)
 	if err != nil {
 		return nil, err
 	}
@@ -332,6 +345,10 @@ func scanTask(r rowScanner) (*Task, error) {
 	t.AssigneeType, t.AssigneeID = at.String, aid.String
 	t.CreatorType, t.CreatorID = ct.String, cid.String
 	t.BlockedReason, t.SubmissionID = blocked.String, submission.String
+	t.LeaseID, t.LeaseHolderType, t.LeaseHolderID = leaseID.String, leaseHT.String, leaseHI.String
+	if leaseUntil.Valid {
+		t.LeaseUntil = leaseUntil.Time
+	}
 	t.Status = State(status)
 	return &t, nil
 }
@@ -365,4 +382,160 @@ func NewID() string {
 		b[10+i] = crockford[v]
 	}
 	return string(b[:])
+}
+
+// Event is one row of the task timeline.
+type Event struct {
+	EventID    string
+	Seq        int64
+	Kind       string
+	FromStatus string
+	ToStatus   string
+	ActorType  string
+	ActorID    string
+	Action     string
+	CreatedAt  time.Time
+}
+
+// Timeline returns the newest events for a task (limit default 50).
+func (s *Store) Timeline(ctx context.Context, id string, limit int) ([]Event, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	rows, err := s.DB.QueryContext(ctx, "SELECT event_id, seq, kind, COALESCE(from_status, ''), to_status, COALESCE(actor_type, ''), COALESCE(actor_id, ''), COALESCE(action, ''), created_at FROM task_events WHERE task_id = ? ORDER BY seq DESC LIMIT ?", id, limit)
+	if err != nil {
+		return nil, fmt.Errorf("task: timeline: %w", err)
+	}
+	defer rows.Close()
+	out := make([]Event, 0, limit)
+	for rows.Next() {
+		var e Event
+		if err := rows.Scan(&e.EventID, &e.Seq, &e.Kind, &e.FromStatus, &e.ToStatus, &e.ActorType, &e.ActorID, &e.Action, &e.CreatedAt); err != nil {
+			return nil, fmt.Errorf("task: timeline scan: %w", err)
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// Checkpoint is one row of task_checkpoints.
+type Checkpoint struct {
+	CheckpointID string
+	Seq          int64
+	Kind         string
+	Name         string
+	StateHash    string
+	Pinned       bool
+	CreatedAt    time.Time
+}
+
+// Checkpoints lists checkpoints for a task (newest first).
+func (s *Store) Checkpoints(ctx context.Context, id string, limit int) ([]Checkpoint, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	rows, err := s.DB.QueryContext(ctx, "SELECT checkpoint_id, seq, kind, COALESCE(name, ''), state_hash, pinned, created_at FROM task_checkpoints WHERE task_id = ? ORDER BY seq DESC LIMIT ?", id, limit)
+	if err != nil {
+		return nil, fmt.Errorf("task: checkpoints: %w", err)
+	}
+	defer rows.Close()
+	out := make([]Checkpoint, 0, limit)
+	for rows.Next() {
+		var c Checkpoint
+		if err := rows.Scan(&c.CheckpointID, &c.Seq, &c.Kind, &c.Name, &c.StateHash, &c.Pinned, &c.CreatedAt); err != nil {
+			return nil, fmt.Errorf("task: checkpoints scan: %w", err)
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// Artifact is one row of task_artifacts.
+type Artifact struct {
+	ArtifactID string
+	Name       string
+	ObjectKey  string
+	Size       int64
+	Version    int64
+	Sha256     string
+	CreatedAt  time.Time
+}
+
+// Artifacts lists artifacts for a task (newest first).
+func (s *Store) Artifacts(ctx context.Context, id string) ([]Artifact, error) {
+	rows, err := s.DB.QueryContext(ctx, "SELECT artifact_id, name, object_key, size, version, COALESCE(sha256, ''), created_at FROM task_artifacts WHERE task_id = ? ORDER BY created_at DESC", id)
+	if err != nil {
+		return nil, fmt.Errorf("task: artifacts: %w", err)
+	}
+	defer rows.Close()
+	out := make([]Artifact, 0, 8)
+	for rows.Next() {
+		var a Artifact
+		if err := rows.Scan(&a.ArtifactID, &a.Name, &a.ObjectKey, &a.Size, &a.Version, &a.Sha256, &a.CreatedAt); err != nil {
+			return nil, fmt.Errorf("task: artifacts scan: %w", err)
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// Claim takes the task lease and moves the task to in_progress. A live lease
+// held by another holder returns ErrLeaseHeld; an expired lease may be
+// stolen. The same holder re-claiming a live lease is a no-op.
+func (s *Store) Claim(ctx context.Context, id, holderType, holderID string, ttl time.Duration, expectedVersion int64, a Actor) (*Task, error) {
+	var result *Task
+	err := s.withTx(ctx, func(tx *sql.Tx) error {
+		now := s.now()
+		row := tx.QueryRowContext(ctx, "SELECT "+taskColumns+" FROM tasks WHERE id = ? FOR UPDATE", id)
+		t, err := scanTask(row)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("task: claim %q: %w", id, ErrNotFound)
+		}
+		if err != nil {
+			return fmt.Errorf("task: claim %q: %w", id, err)
+		}
+		if t.Status == StateInProgress && t.LeaseUntil.After(now) {
+			if t.LeaseHolderType == holderType && t.LeaseHolderID == holderID {
+				result = t
+				return nil
+			}
+			return fmt.Errorf("task: claim %q: %w", id, ErrLeaseHeld)
+		}
+		if expectedVersion != 0 && t.Version != expectedVersion {
+			return fmt.Errorf("task: claim %q: %w", id, ErrVersionConflict)
+		}
+		next := StateInProgress
+		if t.Status != StateInProgress {
+			next, err = Apply(t.Status, ActionStart)
+			if err != nil {
+				return fmt.Errorf("task: claim %q: %w", id, err)
+			}
+		}
+		leaseID := NewID()
+		until := now.Add(ttl)
+		res, err := tx.ExecContext(ctx, "UPDATE tasks SET status = ?, version = version + 1, updated_at = ?, attempt = attempt + 1, lease_id = ?, lease_holder_type = ?, lease_holder_id = ?, lease_until = ? WHERE id = ? AND version = ?",
+			string(next), now, leaseID, holderType, holderID, until, id, t.Version)
+		if err != nil {
+			return fmt.Errorf("task: claim %q update: %w", id, err)
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return fmt.Errorf("task: claim %q: %w", id, ErrVersionConflict)
+		}
+		before := t.Status
+		t.Status, t.Version, t.UpdatedAt = next, t.Version+1, now
+		t.LeaseID, t.LeaseHolderType, t.LeaseHolderID, t.LeaseUntil = leaseID, holderType, holderID, until
+		t.Attempt++
+		if err := insertEvent(ctx, tx, t, before, next, "task.claim", ActionStart, a, "", now); err != nil {
+			return err
+		}
+		if err := auditRecord(ctx, tx, t, a, "task.claim", now); err != nil {
+			return err
+		}
+		result = t
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
 }
