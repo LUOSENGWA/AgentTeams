@@ -3,6 +3,7 @@ package taskforge
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -119,5 +120,46 @@ func TestClientV1ClaimsHeaders(t *testing.T) {
 	}
 	if len(gotJTI) != 32 {
 		t.Fatalf("auto jti = %q", gotJTI)
+	}
+}
+
+func TestClientSyncWorkflow(t *testing.T) {
+	const secret = "0123456789abcdef"
+	var gotPath, gotBody string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		raw, _ := io.ReadAll(r.Body)
+		gotBody = string(raw)
+		cl := Claims{
+			Audience: r.Header.Get("X-Atf-Audience"), ProjectUID: r.Header.Get("X-Atf-Project"),
+			ActorType: ActorType(r.Header.Get("X-Atf-Actor-Type")), ActorID: r.Header.Get("X-Atf-Actor"),
+			TokenJTI: r.Header.Get("X-Atf-Token-Jti"),
+		}
+		cl.IssuedAt, _ = strconv.ParseInt(r.Header.Get("X-Atf-Issued-At"), 10, 64)
+		if err := Verify(secret, cl, r.Header.Get("X-Atf-Signature"), time.Now()); err != nil {
+			t.Errorf("verify: %v", err)
+			http.Error(w, "bad signature", http.StatusUnauthorized)
+			return
+		}
+		if r.URL.Path == "/internal/v1/workflows/bad/sync" {
+			http.Error(w, "boom", http.StatusInternalServerError)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"instance_created": true})
+	}))
+	defer srv.Close()
+	client, err := NewClient(srv.URL, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cl := Claims{Audience: "agentteams-service", ActorType: ActorSystem, ActorID: "controller", IssuedAt: time.Now().Unix()}
+	if err := client.SyncWorkflow(context.Background(), cl, "p1", []byte(`{"project_id":"p1","status":"paused"}`)); err != nil {
+		t.Fatalf("sync: %v", err)
+	}
+	if gotPath != "/internal/v1/workflows/p1/sync" || gotBody == "" {
+		t.Fatalf("path/body = %q/%q", gotPath, gotBody)
+	}
+	if err := client.SyncWorkflow(context.Background(), cl, "bad", []byte(`{}`)); err == nil {
+		t.Fatal("non-2xx sync accepted")
 	}
 }

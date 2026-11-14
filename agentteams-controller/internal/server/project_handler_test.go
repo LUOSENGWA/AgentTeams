@@ -6844,3 +6844,41 @@ func TestWorkflowNextEmptyWhileLoopVetoHeld(t *testing.T) {
 		})
 	}
 }
+
+func TestWriteProjectMeta_DualWritesWorkflow(t *testing.T) {
+	store := ossfake.NewMemory()
+	key := "teams/alpha-team/shared/projects/p1/meta.json"
+	putProject(store, key, map[string]any{
+		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag", "team_id": "alpha-team",
+	})
+	h := newSnapshotTestHandler(t, store, team("alpha-team"))
+	var (
+		calls  int
+		gotUID string
+		gotRaw []byte
+	)
+	h.SetWorkflowSync(func(_ context.Context, uid string, meta []byte) error {
+		calls++
+		gotUID = uid
+		gotRaw = append([]byte(nil), meta...)
+		return nil
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/pause", strings.NewReader(`{"reason":"dual"}`))
+	req.SetPathValue("id", "p1")
+	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
+	rec := httptest.NewRecorder()
+	h.PauseProject(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if calls != 1 || gotUID != "p1" {
+		t.Fatalf("dual-write calls=%d uid=%q", calls, gotUID)
+	}
+	var meta map[string]any
+	if err := json.Unmarshal(gotRaw, &meta); err != nil {
+		t.Fatalf("dual-write payload: %v", err)
+	}
+	if meta["status"] != "paused" {
+		t.Fatalf("dual-write status=%v", meta["status"])
+	}
+}

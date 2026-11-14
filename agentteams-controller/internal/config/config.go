@@ -73,6 +73,9 @@ type Config struct {
 	// TaskForgeTaskListCutover replaces the legacy GET /api/v1/tasks
 	// projection with the TaskForge list. Off by default.
 	TaskForgeTaskListCutover bool
+	// TaskForgeDualWrite mirrors every project meta write into the task
+	// module (W2). Off by default.
+	TaskForgeDualWrite bool
 
 	// Provider selection (driven by Helm values)
 	GatewayProvider string // "higress"     | "ai-gateway"
@@ -365,6 +368,7 @@ func LoadConfig() *Config {
 		TaskForgeToken:           os.Getenv("AGENTTEAMS_TASKFORGE_INTERNAL_TOKEN"),
 		TaskForgeEnabled:         taskForgeURL != "",
 		TaskForgeTaskListCutover: envBoolDefault("AGENTTEAMS_TASKFORGE_TASK_LIST_CUTOVER", false),
+		TaskForgeDualWrite:       envBoolDefault("AGENTTEAMS_TASKFORGE_DUAL_WRITE", false),
 
 		GatewayProvider: envOrDefault("AGENTTEAMS_GATEWAY_PROVIDER", "higress"),
 		StorageProvider: envOrDefault("AGENTTEAMS_STORAGE_PROVIDER", "minio"),
