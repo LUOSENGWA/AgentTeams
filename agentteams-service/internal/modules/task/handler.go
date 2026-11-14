@@ -38,6 +38,15 @@ func (h *Handler) RegisterAt(m *http.ServeMux, prefix string) {
 	m.HandleFunc("POST "+prefix+"/workflows/{uid}/sync", h.syncWorkflow)
 	m.HandleFunc("POST "+prefix+"/tasks/{id}/approvals", h.requestRestore)
 	m.HandleFunc("POST "+prefix+"/approvals/{id}/decide", h.decideApprovalHTTP)
+	m.HandleFunc("POST "+prefix+"/tasks", h.createTask)
+	m.HandleFunc("POST "+prefix+"/tasks/{id}/reassign", h.reassign)
+	m.HandleFunc("POST "+prefix+"/projects", h.createProject)
+	m.HandleFunc("GET "+prefix+"/projects", h.listProjects)
+	m.HandleFunc("GET "+prefix+"/projects/{uid}", h.getProject)
+	m.HandleFunc("POST "+prefix+"/projects/{uid}/pause", func(w http.ResponseWriter, r *http.Request) { h.projectAction(w, r, "pause") })
+	m.HandleFunc("POST "+prefix+"/projects/{uid}/resume", func(w http.ResponseWriter, r *http.Request) { h.projectAction(w, r, "resume") })
+	m.HandleFunc("POST "+prefix+"/projects/{uid}/complete", func(w http.ResponseWriter, r *http.Request) { h.projectAction(w, r, "complete") })
+	m.HandleFunc("POST "+prefix+"/projects/{uid}/cancel", func(w http.ResponseWriter, r *http.Request) { h.projectAction(w, r, "cancel") })
 	m.HandleFunc("GET "+prefix+"/tasks", h.list)
 	m.HandleFunc("GET "+prefix+"/tasks/{id}", h.get)
 	m.HandleFunc("GET "+prefix+"/tasks/{id}/timeline", h.timeline)
@@ -53,6 +62,7 @@ func (h *Handler) RegisterAt(m *http.ServeMux, prefix string) {
 }
 
 var actionRoutes = map[Action]bool{
+	ActionPrepare: true, ActionAssign: true, ActionStart: true,
 	ActionSubmit: true, ActionAccept: true, ActionReject: true,
 	ActionCancel: true, ActionBlock: true, ActionRestore: true,
 }
@@ -256,10 +266,12 @@ func writeTaskError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, errUnauthenticated):
 		status, code = http.StatusUnauthorized, "unauthenticated"
-	case errors.Is(err, ErrNotFound):
+	case errors.Is(err, ErrNotFound), errors.Is(err, ErrProjectNotFound):
 		status, code = http.StatusNotFound, "not_found"
 	case errors.Is(err, ErrVersionConflict):
 		status, code = http.StatusConflict, "version_conflict"
+	case errors.Is(err, ErrTerminalTask):
+		status, code = http.StatusConflict, "invalid_transition"
 	case errors.Is(err, ErrLeaseHeld):
 		status, code = http.StatusConflict, "lease_held"
 	case errors.Is(err, ErrLeaseExpired):
@@ -269,7 +281,9 @@ func writeTaskError(w http.ResponseWriter, err error) {
 	case errors.Is(err, ErrMissingSubmission), errors.Is(err, ErrMissingReason), errors.Is(err, ErrMissingHolder),
 		strings.Contains(err.Error(), "invalid If-Match"), strings.Contains(err.Error(), "invalid request body"),
 		strings.Contains(err.Error(), "decision must"), strings.Contains(err.Error(), "kind must"),
-		strings.Contains(err.Error(), "node_key is required"):
+		strings.Contains(err.Error(), "node_key is required"),
+		strings.Contains(err.Error(), "task: create:"), strings.Contains(err.Error(), "task: project create:"),
+		strings.Contains(err.Error(), "project action must"), strings.Contains(err.Error(), "reassign requires"):
 		status, code = http.StatusBadRequest, "invalid_request"
 	default:
 		var te *TransitionError
