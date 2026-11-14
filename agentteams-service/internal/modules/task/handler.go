@@ -102,26 +102,29 @@ var actionRoutes = map[Action]bool{
 }
 
 type taskView struct {
-	ID              string    `json:"id"`
-	ProjectUID      string    `json:"project_uid"`
-	ExecutingTeamID string    `json:"executing_team_id,omitempty"`
-	Title           string    `json:"title"`
-	Description     string    `json:"description,omitempty"`
-	Status          string    `json:"status"`
-	Priority        int       `json:"priority"`
-	AssigneeType    string    `json:"assignee_type,omitempty"`
-	AssigneeID      string    `json:"assignee_id,omitempty"`
-	CreatorType     string    `json:"creator_type,omitempty"`
-	CreatorID       string    `json:"creator_id,omitempty"`
-	BlockedReason   string    `json:"blocked_reason,omitempty"`
-	SubmissionID    string    `json:"submission_id,omitempty"`
-	LeaseHolderType string    `json:"lease_holder_type,omitempty"`
-	LeaseHolderID   string    `json:"lease_holder_id,omitempty"`
-	LeaseUntil      time.Time `json:"lease_until,omitempty"`
-	Attempt         int64     `json:"attempt"`
-	Version         int64     `json:"version"`
-	CreatedAt       time.Time `json:"created_at"`
-	UpdatedAt       time.Time `json:"updated_at"`
+	ID                string    `json:"id"`
+	ProjectUID        string    `json:"project_uid"`
+	ExecutingTeamID   string    `json:"executing_team_id,omitempty"`
+	Title             string    `json:"title"`
+	Description       string    `json:"description,omitempty"`
+	Status            string    `json:"status"`
+	Priority          int       `json:"priority"`
+	AssigneeType      string    `json:"assignee_type,omitempty"`
+	AssigneeID        string    `json:"assignee_id,omitempty"`
+	CreatorType       string    `json:"creator_type,omitempty"`
+	CreatorID         string    `json:"creator_id,omitempty"`
+	BlockedReason     string    `json:"blocked_reason,omitempty"`
+	SubmissionID      string    `json:"submission_id,omitempty"`
+	CancelReason      string    `json:"cancel_reason,omitempty"`
+	ReplacementTaskID string    `json:"replacement_task_id,omitempty"`
+	CancelledAt       time.Time `json:"cancelled_at,omitempty"`
+	LeaseHolderType   string    `json:"lease_holder_type,omitempty"`
+	LeaseHolderID     string    `json:"lease_holder_id,omitempty"`
+	LeaseUntil        time.Time `json:"lease_until,omitempty"`
+	Attempt           int64     `json:"attempt"`
+	Version           int64     `json:"version"`
+	CreatedAt         time.Time `json:"created_at"`
+	UpdatedAt         time.Time `json:"updated_at"`
 }
 
 func toView(t *Task) taskView {
@@ -130,7 +133,7 @@ func toView(t *Task) taskView {
 		Title: t.Title, Description: t.Description, Status: string(t.Status),
 		Priority: t.Priority, AssigneeType: t.AssigneeType, AssigneeID: t.AssigneeID,
 		CreatorType: t.CreatorType, CreatorID: t.CreatorID, BlockedReason: t.BlockedReason,
-		SubmissionID: t.SubmissionID, LeaseHolderType: t.LeaseHolderType,
+		SubmissionID: t.SubmissionID, CancelReason: t.CancelReason, ReplacementTaskID: t.ReplacementTaskID, CancelledAt: t.CancelledAt, LeaseHolderType: t.LeaseHolderType,
 		LeaseHolderID: t.LeaseHolderID, Attempt: t.Attempt, Version: t.Version,
 		CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt,
 	}
@@ -264,13 +267,14 @@ func (h *Handler) claim(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) transition(w http.ResponseWriter, r *http.Request, action Action) {
 	var body struct {
-		SubmissionID  string          `json:"submission_id"`
-		Reason        string          `json:"reason"`
-		ApprovalID    string          `json:"approval_id"`
-		ResultStatus  string          `json:"result_status"`
-		Result        json.RawMessage `json:"result"`
-		AcceptanceRef string          `json:"acceptance_ref"`
-		Unblock       *struct {
+		SubmissionID      string          `json:"submission_id"`
+		Reason            string          `json:"reason"`
+		ApprovalID        string          `json:"approval_id"`
+		ResultStatus      string          `json:"result_status"`
+		Result            json.RawMessage `json:"result"`
+		AcceptanceRef     string          `json:"acceptance_ref"`
+		ReplacementTaskID string          `json:"replacement_task_id"`
+		Unblock           *struct {
 			Kind    string `json:"kind"`
 			RefID   string `json:"ref_id"`
 			ReadyAt string `json:"ready_at"`
@@ -291,7 +295,7 @@ func (h *Handler) transition(w http.ResponseWriter, r *http.Request, action Acti
 		writeTaskError(w, err)
 		return
 	}
-	ops := TransitionOpts{ExpectedVersion: or, SubmissionID: body.SubmissionID, Reason: body.Reason, ApprovalID: body.ApprovalID, ResultStatus: body.ResultStatus, ResultJSON: body.Result, AcceptanceRef: body.AcceptanceRef, ProtocolEnforce: h.ProtocolEnforce}
+	ops := TransitionOpts{ExpectedVersion: or, SubmissionID: body.SubmissionID, Reason: body.Reason, ApprovalID: body.ApprovalID, ResultStatus: body.ResultStatus, ResultJSON: body.Result, AcceptanceRef: body.AcceptanceRef, ReplacementTaskID: body.ReplacementTaskID, ProtocolEnforce: h.ProtocolEnforce}
 	if body.Unblock != nil {
 		ops.UnblockKind, ops.UnblockRef, ops.UnblockAt = body.Unblock.Kind, body.Unblock.RefID, body.Unblock.ReadyAt
 	}
@@ -368,6 +372,10 @@ func writeTaskError(w http.ResponseWriter, err error) {
 		status, code = http.StatusBadRequest, "unknown_decision_class"
 	case errors.Is(err, ErrInvalidLeaseTTL):
 		status, code = http.StatusBadRequest, "invalid_lease_ttl"
+	case errors.Is(err, ErrCancelReasonRequired):
+		status, code = http.StatusBadRequest, "cancel_reason_required"
+	case errors.Is(err, ErrCancellationConflict):
+		status, code = http.StatusConflict, "cancellation_conflict"
 	case errors.Is(err, ErrIdempotencyConflict):
 		status, code = http.StatusConflict, "idempotency_conflict"
 	case errors.Is(err, ErrApprovalRejected), errors.Is(err, ErrApprovalExpired):
