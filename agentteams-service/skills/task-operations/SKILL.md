@@ -1,0 +1,183 @@
+# Task module operations
+
+Generated from agentteams-service/internal/kernel/operations/task-operations.json — do not edit.
+
+Regenerate with: go run ./cmd/gen-operations
+
+| Operation | Method | Path | Authz | Audit | Description |
+|---|---|---|---|---|---|
+| `approval.decide` | POST | `/api/v1/approvals/{id}:decide` | update/task | yes | Approve or reject |
+| `approval.get` | GET | `/api/v1/approvals/{id}` | get/task | no | Get one approval |
+| `approval.list` | GET | `/api/v1/approvals` | list/task | no | List approvals |
+| `event.list` | GET | `/api/v1/events` | list/task | no | Task event feed |
+| `import.get` | GET | `/api/v1/imports/{id}` | get/import | no | Get one import batch |
+| `import.legacy` | POST | `/api/v1/imports/legacy` | create/import | yes | Import one legacy project meta (dry-run supported) |
+| `import.list` | GET | `/api/v1/imports` | list/import | no | List import batches |
+| `import.rollback` | POST | `/api/v1/imports/{id}/rollback` | delete/import | yes | Roll back an import batch |
+| `loop.create` | POST | `/api/v1/loops` | create/loop | yes | Create a recurring loop |
+| `loop.get` | GET | `/api/v1/loops/{name}` | get/loop | no | Get a loop by id or name |
+| `loop.iterations` | GET | `/api/v1/loops/{id}/iterations` | list/loop | no | List loop iterations |
+| `loop.occurrences` | GET | `/api/v1/loops/{id}/occurrences` | list/loop | no | List loop occurrences |
+| `loop.pause` | POST | `/api/v1/loops/{id}/pause` | update/loop | yes | Pause a loop |
+| `loop.resume` | POST | `/api/v1/loops/{id}/resume` | update/loop | yes | Resume a loop |
+| `loop.trigger` | POST | `/api/v1/loops/{id}/trigger` | update/loop | yes | Create a manual occurrence |
+| `operation.catalog` | GET | `/api/v1/operations` | list/operation | no | The operation catalog itself |
+| `project.cancel` | POST | `/api/v1/projects/{id}/cancel` | update/project | yes | Cancel a project |
+| `project.complete` | POST | `/api/v1/projects/{id}/complete` | update/project | yes | Complete a project |
+| `project.create` | POST | `/api/v1/projects` | create/project | yes | Create a project |
+| `project.get` | GET | `/api/v1/projects/{id}` | get/project | no | Get one project |
+| `project.list` | GET | `/api/v1/projects` | list/project | no | List projects |
+| `project.pause` | POST | `/api/v1/projects/{id}/pause` | update/project | yes | Pause a project |
+| `project.resume` | POST | `/api/v1/projects/{id}/resume` | update/project | yes | Resume a project |
+| `task.accept` | POST | `/api/v1/tasks/{id}/accept` | update/task | yes | Accept submitted work |
+| `task.approvals.request` | POST | `/api/v1/tasks/{id}/approvals` | update/task | yes | Request a restore approval |
+| `task.artifacts` | GET | `/api/v1/tasks/{id}/artifacts` | get/task | no | List task artifacts |
+| `task.assign` | POST | `/api/v1/tasks/{id}/assign` | update/task | yes | Move a task to assigned |
+| `task.block` | POST | `/api/v1/tasks/{id}/block` | update/task | yes | Block a task with an optional unblock condition |
+| `task.cancel` | POST | `/api/v1/tasks/{id}/cancel` | update/task | yes | Cancel a task |
+| `task.checkpoints.create` | POST | `/api/v1/tasks/{id}/checkpoints` | update/task | yes | Create a manual checkpoint |
+| `task.checkpoints.list` | GET | `/api/v1/tasks/{id}/checkpoints` | get/checkpoint | no | List task checkpoints |
+| `task.checkpoints.restore` | POST | `/api/v1/tasks/{id}/checkpoints/{cid}:restore` | update/task | yes | Restore a checkpoint (dry_run supported) |
+| `task.claim` | POST | `/api/v1/tasks/{id}/claim` | update/task | yes | Claim a task lease |
+| `task.create` | POST | `/api/v1/tasks` | create/task | yes | Create a task in a project |
+| `task.get` | GET | `/api/v1/tasks/{id}` | get/task | no | Get one task |
+| `task.list` | GET | `/api/v1/tasks` | list/task | no | List tasks (project_uid required for non-admin) |
+| `task.prepare` | POST | `/api/v1/tasks/{id}/prepare` | update/task | yes | planned -> prepared |
+| `task.reassign` | POST | `/api/v1/tasks/{id}/reassign` | update/task | yes | Change the assignee with a version CAS |
+| `task.reject` | POST | `/api/v1/tasks/{id}/reject` | update/task | yes | Reject submitted work |
+| `task.restore` | POST | `/api/v1/tasks/{id}/restore` | delete/task | yes | Restore a blocked task (approval required) |
+| `task.start` | POST | `/api/v1/tasks/{id}/start` | update/task | yes | Move a task to in_progress |
+| `task.submit` | POST | `/api/v1/tasks/{id}/submit` | update/task | yes | Submit work with a submission id |
+| `task.timeline` | GET | `/api/v1/tasks/{id}/timeline` | get/task | no | Task event timeline |
+
+## Parameters
+
+### approval.decide
+
+- `decision` (body) (required) — approved|rejected
+- `comment` (body) — Comment
+
+### approval.list
+
+- `subject_type` (query) — Filter
+- `subject_id` (query) — Filter
+- `status` (query) — pending|approved|rejected
+
+### event.list
+
+- `project_uid` (query) — Project filter
+- `task_id` (query) — Task filter
+- `before` (query) — Unix seconds
+- `after` (query) — Unix seconds
+
+### import.legacy
+
+- `project_uid` (body) (required) — Mapped project uid
+- `meta` (body) (required) — Legacy meta JSON
+- `dry_run` (body) — Validate only
+
+### import.list
+
+- `limit` (query) — Page size
+
+### loop.create
+
+- `team_uid` (body) (required) — Team
+- `project_uid` (body) (required) — Project
+- `name` (body) (required) — Loop name
+- `trigger` (body) (required) — cron|interval|event|manual
+
+### loop.occurrences
+
+- `status` (query) — pending|skipped|wait_human
+
+### loop.pause
+
+- `source` (body) — Pause source
+
+### loop.resume
+
+- `source` (body) — Pause source to release
+
+### project.create
+
+- `project_key` (body) (required) — Project key
+- `name` (body) (required) — Display name
+- `owner_team_id` (body) — Owning team
+
+### project.list
+
+- `owner_scope` (query) — team|global
+- `owner_team_id` (query) — Team filter
+- `status` (query) — active|paused
+
+### project.pause
+
+- `source` (body) — Pause source
+
+### project.resume
+
+- `source` (body) — Pause source to release
+
+### task.block
+
+- `reason` (body) (required) — Block reason
+- `unblock.kind` (body) — dependency|approval|attention|time
+- `unblock.ref_id` (body) — Condition ref
+
+### task.cancel
+
+- `reason` (body) — Cancel reason
+
+### task.checkpoints.create
+
+- `kind` (body) — manual|imported
+- `name` (body) — Checkpoint name
+
+### task.checkpoints.restore
+
+- `dry_run` (body) — Preview only
+- `approval_id` (body) — Approval for blocked status change
+
+### task.claim
+
+- `holder_type` (body) — worker|manager|human
+- `holder_id` (body) (required) — Holder id
+- `ttl_seconds` (body) — Lease seconds
+
+### task.create
+
+- `project_uid` (body) (required) — Project uid
+- `title` (body) (required) — Task title
+- `description` (body) — Description
+- `priority` (body) — Priority 1-5
+
+### task.list
+
+- `project_uid` (query) — Filter by project
+- `status` (query) — Filter by state
+- `assignee_id` (query) — Filter by assignee
+- `limit` (query) — Page size
+
+### task.reassign
+
+- `assignee_type` (body) (required) — worker|human
+- `assignee_id` (body) (required) — Assignee id
+
+### task.reject
+
+- `reason` (body) (required) — Reject reason
+
+### task.restore
+
+- `approval_id` (body) (required) — Approved restore approval
+
+### task.submit
+
+- `submission_id` (body) (required) — Idempotent submission id
+- `summary` (body) — Result summary
+
+### task.timeline
+
+- `limit` (query) — Max events
+

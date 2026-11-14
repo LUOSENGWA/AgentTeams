@@ -1,0 +1,828 @@
+{
+  "version": "1.2.8",
+  "module": "task",
+  "operations": [
+    {
+      "name": "task.create",
+      "group": "tasks",
+      "method": "POST",
+      "path": "/api/v1/tasks",
+      "action": "create",
+      "kind": "task",
+      "audit": true,
+      "description": "Create a task in a project",
+      "params": [
+        {
+          "name": "project_uid",
+          "in": "body",
+          "required": true,
+          "description": "Project uid"
+        },
+        {
+          "name": "title",
+          "in": "body",
+          "required": true,
+          "description": "Task title"
+        },
+        {
+          "name": "description",
+          "in": "body",
+          "required": false,
+          "description": "Description"
+        },
+        {
+          "name": "priority",
+          "in": "body",
+          "required": false,
+          "description": "Priority 1-5"
+        }
+      ]
+    },
+    {
+      "name": "task.list",
+      "group": "tasks",
+      "method": "GET",
+      "path": "/api/v1/tasks",
+      "action": "list",
+      "kind": "task",
+      "audit": false,
+      "description": "List tasks (project_uid required for non-admin)",
+      "params": [
+        {
+          "name": "project_uid",
+          "in": "query",
+          "required": false,
+          "description": "Filter by project"
+        },
+        {
+          "name": "status",
+          "in": "query",
+          "required": false,
+          "description": "Filter by state"
+        },
+        {
+          "name": "assignee_id",
+          "in": "query",
+          "required": false,
+          "description": "Filter by assignee"
+        },
+        {
+          "name": "limit",
+          "in": "query",
+          "required": false,
+          "description": "Page size"
+        }
+      ]
+    },
+    {
+      "name": "task.get",
+      "group": "tasks",
+      "method": "GET",
+      "path": "/api/v1/tasks/{id}",
+      "action": "get",
+      "kind": "task",
+      "audit": false,
+      "description": "Get one task",
+      "params": []
+    },
+    {
+      "name": "task.timeline",
+      "group": "tasks",
+      "method": "GET",
+      "path": "/api/v1/tasks/{id}/timeline",
+      "action": "get",
+      "kind": "task",
+      "audit": false,
+      "description": "Task event timeline",
+      "params": [
+        {
+          "name": "limit",
+          "in": "query",
+          "required": false,
+          "description": "Max events"
+        }
+      ]
+    },
+    {
+      "name": "task.claim",
+      "group": "tasks",
+      "method": "POST",
+      "path": "/api/v1/tasks/{id}/claim",
+      "action": "update",
+      "kind": "task",
+      "audit": true,
+      "description": "Claim a task lease",
+      "params": [
+        {
+          "name": "holder_type",
+          "in": "body",
+          "required": false,
+          "description": "worker|manager|human"
+        },
+        {
+          "name": "holder_id",
+          "in": "body",
+          "required": true,
+          "description": "Holder id"
+        },
+        {
+          "name": "ttl_seconds",
+          "in": "body",
+          "required": false,
+          "description": "Lease seconds"
+        }
+      ]
+    },
+    {
+      "name": "task.prepare",
+      "group": "tasks",
+      "method": "POST",
+      "path": "/api/v1/tasks/{id}/prepare",
+      "action": "update",
+      "kind": "task",
+      "audit": true,
+      "description": "planned -> prepared",
+      "params": []
+    },
+    {
+      "name": "task.assign",
+      "group": "tasks",
+      "method": "POST",
+      "path": "/api/v1/tasks/{id}/assign",
+      "action": "update",
+      "kind": "task",
+      "audit": true,
+      "description": "Move a task to assigned",
+      "params": []
+    },
+    {
+      "name": "task.start",
+      "group": "tasks",
+      "method": "POST",
+      "path": "/api/v1/tasks/{id}/start",
+      "action": "update",
+      "kind": "task",
+      "audit": true,
+      "description": "Move a task to in_progress",
+      "params": []
+    },
+    {
+      "name": "task.submit",
+      "group": "tasks",
+      "method": "POST",
+      "path": "/api/v1/tasks/{id}/submit",
+      "action": "update",
+      "kind": "task",
+      "audit": true,
+      "description": "Submit work with a submission id",
+      "params": [
+        {
+          "name": "submission_id",
+          "in": "body",
+          "required": true,
+          "description": "Idempotent submission id"
+        },
+        {
+          "name": "summary",
+          "in": "body",
+          "required": false,
+          "description": "Result summary"
+        }
+      ]
+    },
+    {
+      "name": "task.accept",
+      "group": "tasks",
+      "method": "POST",
+      "path": "/api/v1/tasks/{id}/accept",
+      "action": "update",
+      "kind": "task",
+      "audit": true,
+      "description": "Accept submitted work",
+      "params": []
+    },
+    {
+      "name": "task.reject",
+      "group": "tasks",
+      "method": "POST",
+      "path": "/api/v1/tasks/{id}/reject",
+      "action": "update",
+      "kind": "task",
+      "audit": true,
+      "description": "Reject submitted work",
+      "params": [
+        {
+          "name": "reason",
+          "in": "body",
+          "required": true,
+          "description": "Reject reason"
+        }
+      ]
+    },
+    {
+      "name": "task.cancel",
+      "group": "tasks",
+      "method": "POST",
+      "path": "/api/v1/tasks/{id}/cancel",
+      "action": "update",
+      "kind": "task",
+      "audit": true,
+      "description": "Cancel a task",
+      "params": [
+        {
+          "name": "reason",
+          "in": "body",
+          "required": false,
+          "description": "Cancel reason"
+        }
+      ]
+    },
+    {
+      "name": "task.block",
+      "group": "tasks",
+      "method": "POST",
+      "path": "/api/v1/tasks/{id}/block",
+      "action": "update",
+      "kind": "task",
+      "audit": true,
+      "description": "Block a task with an optional unblock condition",
+      "params": [
+        {
+          "name": "reason",
+          "in": "body",
+          "required": true,
+          "description": "Block reason"
+        },
+        {
+          "name": "unblock.kind",
+          "in": "body",
+          "required": false,
+          "description": "dependency|approval|attention|time"
+        },
+        {
+          "name": "unblock.ref_id",
+          "in": "body",
+          "required": false,
+          "description": "Condition ref"
+        }
+      ]
+    },
+    {
+      "name": "task.restore",
+      "group": "tasks",
+      "method": "POST",
+      "path": "/api/v1/tasks/{id}/restore",
+      "action": "delete",
+      "kind": "task",
+      "audit": true,
+      "description": "Restore a blocked task (approval required)",
+      "params": [
+        {
+          "name": "approval_id",
+          "in": "body",
+          "required": true,
+          "description": "Approved restore approval"
+        }
+      ]
+    },
+    {
+      "name": "task.reassign",
+      "group": "tasks",
+      "method": "POST",
+      "path": "/api/v1/tasks/{id}/reassign",
+      "action": "update",
+      "kind": "task",
+      "audit": true,
+      "description": "Change the assignee with a version CAS",
+      "params": [
+        {
+          "name": "assignee_type",
+          "in": "body",
+          "required": true,
+          "description": "worker|human"
+        },
+        {
+          "name": "assignee_id",
+          "in": "body",
+          "required": true,
+          "description": "Assignee id"
+        }
+      ]
+    },
+    {
+      "name": "task.checkpoints.create",
+      "group": "tasks",
+      "method": "POST",
+      "path": "/api/v1/tasks/{id}/checkpoints",
+      "action": "update",
+      "kind": "task",
+      "audit": true,
+      "description": "Create a manual checkpoint",
+      "params": [
+        {
+          "name": "kind",
+          "in": "body",
+          "required": false,
+          "description": "manual|imported"
+        },
+        {
+          "name": "name",
+          "in": "body",
+          "required": false,
+          "description": "Checkpoint name"
+        }
+      ]
+    },
+    {
+      "name": "task.checkpoints.list",
+      "group": "tasks",
+      "method": "GET",
+      "path": "/api/v1/tasks/{id}/checkpoints",
+      "action": "get",
+      "kind": "checkpoint",
+      "audit": false,
+      "description": "List task checkpoints",
+      "params": []
+    },
+    {
+      "name": "task.checkpoints.restore",
+      "group": "tasks",
+      "method": "POST",
+      "path": "/api/v1/tasks/{id}/checkpoints/{cid}:restore",
+      "action": "update",
+      "kind": "task",
+      "audit": true,
+      "description": "Restore a checkpoint (dry_run supported)",
+      "params": [
+        {
+          "name": "dry_run",
+          "in": "body",
+          "required": false,
+          "description": "Preview only"
+        },
+        {
+          "name": "approval_id",
+          "in": "body",
+          "required": false,
+          "description": "Approval for blocked status change"
+        }
+      ]
+    },
+    {
+      "name": "task.artifacts",
+      "group": "tasks",
+      "method": "GET",
+      "path": "/api/v1/tasks/{id}/artifacts",
+      "action": "get",
+      "kind": "task",
+      "audit": false,
+      "description": "List task artifacts",
+      "params": []
+    },
+    {
+      "name": "task.approvals.request",
+      "group": "tasks",
+      "method": "POST",
+      "path": "/api/v1/tasks/{id}/approvals",
+      "action": "update",
+      "kind": "task",
+      "audit": true,
+      "description": "Request a restore approval",
+      "params": []
+    },
+    {
+      "name": "approval.list",
+      "group": "approvals",
+      "method": "GET",
+      "path": "/api/v1/approvals",
+      "action": "list",
+      "kind": "task",
+      "audit": false,
+      "description": "List approvals",
+      "params": [
+        {
+          "name": "subject_type",
+          "in": "query",
+          "required": false,
+          "description": "Filter"
+        },
+        {
+          "name": "subject_id",
+          "in": "query",
+          "required": false,
+          "description": "Filter"
+        },
+        {
+          "name": "status",
+          "in": "query",
+          "required": false,
+          "description": "pending|approved|rejected"
+        }
+      ]
+    },
+    {
+      "name": "approval.get",
+      "group": "approvals",
+      "method": "GET",
+      "path": "/api/v1/approvals/{id}",
+      "action": "get",
+      "kind": "task",
+      "audit": false,
+      "description": "Get one approval",
+      "params": []
+    },
+    {
+      "name": "approval.decide",
+      "group": "approvals",
+      "method": "POST",
+      "path": "/api/v1/approvals/{id}:decide",
+      "action": "update",
+      "kind": "task",
+      "audit": true,
+      "description": "Approve or reject",
+      "params": [
+        {
+          "name": "decision",
+          "in": "body",
+          "required": true,
+          "description": "approved|rejected"
+        },
+        {
+          "name": "comment",
+          "in": "body",
+          "required": false,
+          "description": "Comment"
+        }
+      ]
+    },
+    {
+      "name": "project.create",
+      "group": "projects",
+      "method": "POST",
+      "path": "/api/v1/projects",
+      "action": "create",
+      "kind": "project",
+      "audit": true,
+      "description": "Create a project",
+      "params": [
+        {
+          "name": "project_key",
+          "in": "body",
+          "required": true,
+          "description": "Project key"
+        },
+        {
+          "name": "name",
+          "in": "body",
+          "required": true,
+          "description": "Display name"
+        },
+        {
+          "name": "owner_team_id",
+          "in": "body",
+          "required": false,
+          "description": "Owning team"
+        }
+      ]
+    },
+    {
+      "name": "project.list",
+      "group": "projects",
+      "method": "GET",
+      "path": "/api/v1/projects",
+      "action": "list",
+      "kind": "project",
+      "audit": false,
+      "description": "List projects",
+      "params": [
+        {
+          "name": "owner_scope",
+          "in": "query",
+          "required": false,
+          "description": "team|global"
+        },
+        {
+          "name": "owner_team_id",
+          "in": "query",
+          "required": false,
+          "description": "Team filter"
+        },
+        {
+          "name": "status",
+          "in": "query",
+          "required": false,
+          "description": "active|paused"
+        }
+      ]
+    },
+    {
+      "name": "project.get",
+      "group": "projects",
+      "method": "GET",
+      "path": "/api/v1/projects/{id}",
+      "action": "get",
+      "kind": "project",
+      "audit": false,
+      "description": "Get one project",
+      "params": []
+    },
+    {
+      "name": "project.pause",
+      "group": "projects",
+      "method": "POST",
+      "path": "/api/v1/projects/{id}/pause",
+      "action": "update",
+      "kind": "project",
+      "audit": true,
+      "description": "Pause a project",
+      "params": [
+        {
+          "name": "source",
+          "in": "body",
+          "required": false,
+          "description": "Pause source"
+        }
+      ]
+    },
+    {
+      "name": "project.resume",
+      "group": "projects",
+      "method": "POST",
+      "path": "/api/v1/projects/{id}/resume",
+      "action": "update",
+      "kind": "project",
+      "audit": true,
+      "description": "Resume a project",
+      "params": [
+        {
+          "name": "source",
+          "in": "body",
+          "required": false,
+          "description": "Pause source to release"
+        }
+      ]
+    },
+    {
+      "name": "project.complete",
+      "group": "projects",
+      "method": "POST",
+      "path": "/api/v1/projects/{id}/complete",
+      "action": "update",
+      "kind": "project",
+      "audit": true,
+      "description": "Complete a project",
+      "params": []
+    },
+    {
+      "name": "project.cancel",
+      "group": "projects",
+      "method": "POST",
+      "path": "/api/v1/projects/{id}/cancel",
+      "action": "update",
+      "kind": "project",
+      "audit": true,
+      "description": "Cancel a project",
+      "params": []
+    },
+    {
+      "name": "loop.create",
+      "group": "loops",
+      "method": "POST",
+      "path": "/api/v1/loops",
+      "action": "create",
+      "kind": "loop",
+      "audit": true,
+      "description": "Create a recurring loop",
+      "params": [
+        {
+          "name": "team_uid",
+          "in": "body",
+          "required": true,
+          "description": "Team"
+        },
+        {
+          "name": "project_uid",
+          "in": "body",
+          "required": true,
+          "description": "Project"
+        },
+        {
+          "name": "name",
+          "in": "body",
+          "required": true,
+          "description": "Loop name"
+        },
+        {
+          "name": "trigger",
+          "in": "body",
+          "required": true,
+          "description": "cron|interval|event|manual"
+        }
+      ]
+    },
+    {
+      "name": "loop.get",
+      "group": "loops",
+      "method": "GET",
+      "path": "/api/v1/loops/{name}",
+      "action": "get",
+      "kind": "loop",
+      "audit": false,
+      "description": "Get a loop by id or name",
+      "params": []
+    },
+    {
+      "name": "loop.pause",
+      "group": "loops",
+      "method": "POST",
+      "path": "/api/v1/loops/{id}/pause",
+      "action": "update",
+      "kind": "loop",
+      "audit": true,
+      "description": "Pause a loop",
+      "params": [
+        {
+          "name": "source",
+          "in": "body",
+          "required": false,
+          "description": "Pause source"
+        }
+      ]
+    },
+    {
+      "name": "loop.resume",
+      "group": "loops",
+      "method": "POST",
+      "path": "/api/v1/loops/{id}/resume",
+      "action": "update",
+      "kind": "loop",
+      "audit": true,
+      "description": "Resume a loop",
+      "params": [
+        {
+          "name": "source",
+          "in": "body",
+          "required": false,
+          "description": "Pause source to release"
+        }
+      ]
+    },
+    {
+      "name": "loop.trigger",
+      "group": "loops",
+      "method": "POST",
+      "path": "/api/v1/loops/{id}/trigger",
+      "action": "update",
+      "kind": "loop",
+      "audit": true,
+      "description": "Create a manual occurrence",
+      "params": []
+    },
+    {
+      "name": "loop.occurrences",
+      "group": "loops",
+      "method": "GET",
+      "path": "/api/v1/loops/{id}/occurrences",
+      "action": "list",
+      "kind": "loop",
+      "audit": false,
+      "description": "List loop occurrences",
+      "params": [
+        {
+          "name": "status",
+          "in": "query",
+          "required": false,
+          "description": "pending|skipped|wait_human"
+        }
+      ]
+    },
+    {
+      "name": "loop.iterations",
+      "group": "loops",
+      "method": "GET",
+      "path": "/api/v1/loops/{id}/iterations",
+      "action": "list",
+      "kind": "loop",
+      "audit": false,
+      "description": "List loop iterations",
+      "params": []
+    },
+    {
+      "name": "event.list",
+      "group": "events",
+      "method": "GET",
+      "path": "/api/v1/events",
+      "action": "list",
+      "kind": "task",
+      "audit": false,
+      "description": "Task event feed",
+      "params": [
+        {
+          "name": "project_uid",
+          "in": "query",
+          "required": false,
+          "description": "Project filter"
+        },
+        {
+          "name": "task_id",
+          "in": "query",
+          "required": false,
+          "description": "Task filter"
+        },
+        {
+          "name": "before",
+          "in": "query",
+          "required": false,
+          "description": "Unix seconds"
+        },
+        {
+          "name": "after",
+          "in": "query",
+          "required": false,
+          "description": "Unix seconds"
+        }
+      ]
+    },
+    {
+      "name": "import.legacy",
+      "group": "imports",
+      "method": "POST",
+      "path": "/api/v1/imports/legacy",
+      "action": "create",
+      "kind": "import",
+      "audit": true,
+      "description": "Import one legacy project meta (dry-run supported)",
+      "params": [
+        {
+          "name": "project_uid",
+          "in": "body",
+          "required": true,
+          "description": "Mapped project uid"
+        },
+        {
+          "name": "meta",
+          "in": "body",
+          "required": true,
+          "description": "Legacy meta JSON"
+        },
+        {
+          "name": "dry_run",
+          "in": "body",
+          "required": false,
+          "description": "Validate only"
+        }
+      ]
+    },
+    {
+      "name": "import.list",
+      "group": "imports",
+      "method": "GET",
+      "path": "/api/v1/imports",
+      "action": "list",
+      "kind": "import",
+      "audit": false,
+      "description": "List import batches",
+      "params": [
+        {
+          "name": "limit",
+          "in": "query",
+          "required": false,
+          "description": "Page size"
+        }
+      ]
+    },
+    {
+      "name": "import.get",
+      "group": "imports",
+      "method": "GET",
+      "path": "/api/v1/imports/{id}",
+      "action": "get",
+      "kind": "import",
+      "audit": false,
+      "description": "Get one import batch",
+      "params": []
+    },
+    {
+      "name": "import.rollback",
+      "group": "imports",
+      "method": "POST",
+      "path": "/api/v1/imports/{id}/rollback",
+      "action": "delete",
+      "kind": "import",
+      "audit": true,
+      "description": "Roll back an import batch",
+      "params": []
+    },
+    {
+      "name": "operation.catalog",
+      "group": "operations",
+      "method": "GET",
+      "path": "/api/v1/operations",
+      "action": "list",
+      "kind": "operation",
+      "audit": false,
+      "description": "The operation catalog itself",
+      "params": []
+    }
+  ]
+}

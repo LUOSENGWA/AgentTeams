@@ -1,0 +1,37 @@
+package operations
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestCatalogLoads(t *testing.T) {
+	c, err := Load()
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if len(c.Operations) < 40 {
+		t.Fatalf("operations = %d", len(c.Operations))
+	}
+	first := string(c.SkillMarkdown())
+	if first != string(c.SkillMarkdown()) {
+		t.Fatal("render is not deterministic")
+	}
+}
+
+func TestGeneratedSkillIsUpToDate(t *testing.T) {
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join("..", "..", "..", "skills", "task-operations", "SKILL.md")
+	existing, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v (run: go run ./cmd/gen-operations)", path, err)
+	}
+	if !bytes.Equal(existing, c.SkillMarkdown()) {
+		t.Fatalf("%s is stale; run: go run ./cmd/gen-operations", path)
+	}
+}
