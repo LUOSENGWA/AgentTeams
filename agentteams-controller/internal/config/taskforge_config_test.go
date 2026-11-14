@@ -40,3 +40,19 @@ func TestLoadConfigTaskForgeValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadConfigTaskForgeTaskListCutover(t *testing.T) {
+	cfg := LoadConfig()
+	if cfg.TaskForgeTaskListCutover {
+		t.Fatal("task list cutover must default to false")
+	}
+	if cfg.TaskForgeEnabled {
+		t.Fatal("taskforge must be disabled without a URL")
+	}
+	t.Setenv("AGENTTEAMS_TASKFORGE_URL", "http://taskforge:8099")
+	t.Setenv("AGENTTEAMS_TASKFORGE_TASK_LIST_CUTOVER", "true")
+	cfg = LoadConfig()
+	if !cfg.TaskForgeEnabled || !cfg.TaskForgeTaskListCutover {
+		t.Fatalf("enabled/cutover = %v/%v, want true/true", cfg.TaskForgeEnabled, cfg.TaskForgeTaskListCutover)
+	}
+}
