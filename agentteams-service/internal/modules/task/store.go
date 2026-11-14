@@ -218,12 +218,13 @@ func (s *Store) Transition(ctx context.Context, id string, action Action, a Acto
 		var next State
 		switch action {
 		case ActionRestore:
-			approved, err := hasApprovedRestore(ctx, tx, id, o.ApprovalID)
-			if err != nil {
-				return err
-			}
+			approvalErr := checkRestoreApproval(ctx, tx, id, o.ApprovalID)
+			approved := approvalErr == nil
 			next, err = Restore(t.Status, approved)
 			if err != nil {
+				if errors.Is(err, ErrApprovalRequired) && errors.Is(approvalErr, ErrApprovalRejected) {
+					return ErrApprovalRejected
+				}
 				return fmt.Errorf("task: transition %q: %w", id, err)
 			}
 		default:
@@ -242,6 +243,15 @@ func (s *Store) Transition(ctx context.Context, id string, action Action, a Acto
 		}
 		now := s.now()
 		before := t.Status
+		if action == ActionAccept {
+			var pending int
+			if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM task_dependencies WHERE task_id = ? AND state <> 'satisfied'", id).Scan(&pending); err != nil {
+				return fmt.Errorf("task: accept dependency gate: %w", err)
+			}
+			if pending > 0 {
+				return ErrDependencyNotSatisfied
+			}
+		}
 		res, err := tx.ExecContext(ctx, `UPDATE tasks SET status = ?, version = version + 1, updated_at = ?, submission_id = COALESCE(?, submission_id), blocked_reason = COALESCE(?, blocked_reason), lease_id = NULL, lease_holder_type = NULL, lease_holder_id = NULL, lease_until = NULL WHERE id = ? AND version = ?`,
 			string(next), now, nullStr(o.SubmissionID), nullStr(o.Reason), id, t.Version)
 		if err != nil {
@@ -329,16 +339,30 @@ func insertEvent(ctx context.Context, tx *sql.Tx, t *Task, from, to State, kind 
 	return nil
 }
 
-func hasApprovedRestore(ctx context.Context, tx *sql.Tx, taskID, approvalID string) (bool, error) {
+// checkRestoreApproval classifies the approval for a restore: missing/pending
+// -> approval_required, rejected/expired -> approval_rejected.
+func checkRestoreApproval(ctx context.Context, tx *sql.Tx, taskID, approvalID string) error {
 	if strings.TrimSpace(approvalID) == "" {
-		return false, nil
+		return ErrApprovalRequired
 	}
-	var n int
-	err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM approvals WHERE approval_id = ? AND subject_type = 'task' AND subject_id = ? AND action = 'restore' AND status = 'approved'`, approvalID, taskID).Scan(&n)
+	a, err := getApprovalTx(ctx, tx, approvalID)
+	if errors.Is(err, ErrNotFound) {
+		return ErrApprovalRequired
+	}
 	if err != nil {
-		return false, fmt.Errorf("task: check approval: %w", err)
+		return err
 	}
-	return n == 1, nil
+	if a.SubjectType != "task" || a.SubjectID != taskID || a.Action != "restore" {
+		return ErrApprovalRequired
+	}
+	switch a.Status {
+	case "approved":
+		return nil
+	case "pending":
+		return ErrApprovalRequired
+	default:
+		return ErrApprovalRejected
+	}
 }
 
 func auditRecord(ctx context.Context, tx *sql.Tx, t *Task, a Actor, action string, now time.Time) error {

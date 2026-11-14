@@ -110,7 +110,7 @@ func TestL1UnblockApproval(t *testing.T) {
 	if stats, err := sc.ScanOnce(ctx); err != nil || stats.Unblocked != 0 {
 		t.Fatalf("pending approval scan = %+v %v", stats, err)
 	}
-	if _, err := s.DecideApproval(ctx, appr.ApprovalID, "approver", "approved", "ok"); err != nil {
+	if _, err := s.DecideApproval(ctx, appr.ApprovalID, task.Actor{Type: "human", ID: "approver"}, "approved", "ok", 0); err != nil {
 		t.Fatalf("decide: %v", err)
 	}
 	if stats, err := sc.ScanOnce(ctx); err != nil || stats.Unblocked != 1 {

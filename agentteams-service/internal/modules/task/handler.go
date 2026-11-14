@@ -78,6 +78,7 @@ func (h *Handler) RegisterAt(m *http.ServeMux, prefix string) {
 	m.HandleFunc("GET "+prefix+"/tasks/{id}/timeline", h.timeline)
 	m.HandleFunc("GET "+prefix+"/tasks/{id}/checkpoints", h.checkpoints)
 	m.HandleFunc("GET "+prefix+"/tasks/{id}/artifacts", h.artifacts)
+	m.HandleFunc("POST "+prefix+"/tasks/{id}/artifacts", h.idempotent(h.registerArtifact))
 	m.HandleFunc("POST "+prefix+"/tasks/{id}/claim", h.claim)
 	for action := range actionRoutes {
 		a := action
@@ -342,6 +343,12 @@ func writeTaskError(w http.ResponseWriter, err error) {
 		status, code = http.StatusBadRequest, "invalid_acl"
 	case errors.Is(err, ErrIdempotencyConflict):
 		status, code = http.StatusConflict, "idempotency_conflict"
+	case errors.Is(err, ErrApprovalRejected), errors.Is(err, ErrApprovalExpired):
+		status, code = http.StatusConflict, "approval_rejected"
+	case errors.Is(err, ErrDependencyNotSatisfied):
+		status, code = http.StatusConflict, "dependency_not_satisfied"
+	case errors.Is(err, ErrArtifactInvalid):
+		status, code = http.StatusUnprocessableEntity, "artifact_invalid"
 	case errors.Is(err, ErrConditionNotManual):
 		status, code = http.StatusConflict, "condition_not_manual"
 	case errors.Is(err, ErrNotBlocked), errors.Is(err, ErrConditionNotMet):
@@ -552,12 +559,22 @@ func (h *Handler) listCheckpoints(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) requestRestore(w http.ResponseWriter, r *http.Request) {
-	a, err := h.Store.RequestTaskRestore(r.Context(), r.PathValue("id"), actorOf(r).ID)
+	taskID := r.PathValue("id")
+	if err := h.authorizeTask(r.Context(), r, taskID, true); err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	var body struct {
+		Action string `json:"action"`
+		Reason string `json:"reason"`
+	}
+	_ = decodeBody(r, &body)
+	a, err := h.Store.RequestApproval(r.Context(), "task", taskID, body.Action, actorOf(r), body.Reason)
 	if err != nil {
 		writeTaskError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"approval_id": a.ApprovalID, "status": a.Status, "action": a.Action})
+	writeJSON(w, http.StatusOK, toApprovalView(a))
 }
 
 func (h *Handler) decideApprovalHTTP(w http.ResponseWriter, r *http.Request) {
@@ -568,23 +585,26 @@ func (h *Handler) decideApprovalByID(w http.ResponseWriter, r *http.Request, id 
 	var body struct {
 		Decision string `json:"decision"`
 		Comment  string `json:"comment"`
+		Reason   string `json:"reason"`
 	}
 	if err := decodeBody(r, &body); err != nil {
 		writeTaskError(w, err)
 		return
 	}
-	switch body.Decision {
-	case "approved", "rejected":
-	default:
-		writeTaskError(w, errors.New("task: decision must be approved|rejected"))
-		return
+	if body.Comment == "" {
+		body.Comment = body.Reason
 	}
-	a, err := h.Store.DecideApproval(r.Context(), id, actorOf(r).ID, body.Decision, body.Comment)
+	version, err := parseIfMatch(r)
 	if err != nil {
 		writeTaskError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"approval_id": a.ApprovalID, "status": a.Status, "version": a.Version})
+	a, err := h.Store.DecideApproval(r.Context(), id, actorOf(r), body.Decision, body.Comment, version)
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toApprovalView(a))
 }
 
 // unblock serves POST /tasks/{id}/unblock: a human resolves an attention
@@ -618,4 +638,27 @@ func (h *Handler) unblock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, t)
+}
+
+// registerArtifact serves POST /tasks/{id}/artifacts.
+func (h *Handler) registerArtifact(w http.ResponseWriter, r *http.Request) {
+	taskID := r.PathValue("id")
+	if err := h.authorizeTask(r.Context(), r, taskID, true); err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	var in ArtifactInput
+	if err := decodeBody(r, &in); err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	a, err := h.Store.RegisterArtifact(r.Context(), taskID, in, actorOf(r))
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"artifact_id": a.ArtifactID, "name": a.Name, "object_key": a.ObjectKey,
+		"size": a.Size, "sha256": a.Sha256, "version": a.Version, "created_at": a.CreatedAt,
+	})
 }

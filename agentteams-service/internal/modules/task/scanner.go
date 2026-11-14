@@ -19,6 +19,8 @@ type ScanStats struct {
 	Fragmentation int `json:"fragmentation"`
 	// CheckpointsPruned counts checkpoints removed by the retention policy.
 	CheckpointsPruned int `json:"checkpoints_pruned"`
+	// ApprovalsExpired counts pending approvals rejected by timeout.
+	ApprovalsExpired int `json:"approvals_expired"`
 }
 
 // Scanner is the T6 recovery scanner: it periodically looks for stuck
@@ -93,6 +95,11 @@ func (s *Scanner) ScanOnce(ctx context.Context) (ScanStats, error) {
 	if err := s.scanCheckpoints(ctx, now, &stats); err != nil {
 		return stats, err
 	}
+	expired, err := s.Store.ExpireApprovals(ctx, now)
+	if err != nil {
+		return stats, err
+	}
+	stats.ApprovalsExpired = expired
 	return stats, nil
 }
 

@@ -19,11 +19,37 @@ func toLoopView(l *Loop) map[string]any {
 }
 
 func toApprovalView(a *Approval) map[string]any {
-	return map[string]any{
+	v := map[string]any{
 		"approval_id": a.ApprovalID, "subject_type": a.SubjectType, "subject_id": a.SubjectID,
 		"action": a.Action, "requested_by": a.RequestedBy, "status": a.Status,
 		"comment": a.Comment, "version": a.Version, "created_at": a.CreatedAt,
+		"required_role": a.RequiredRole, "quorum": a.Quorum, "approver_type": a.ApproverType,
 	}
+	if a.Reason != "" {
+		v["reason"] = a.Reason
+	}
+	if a.ApproverUID != "" {
+		v["approver_uid"] = a.ApproverUID
+	}
+	if a.Decision != "" {
+		v["decision"] = a.Decision
+	}
+	if a.ResolvedRole != "" {
+		v["resolved_role"] = a.ResolvedRole
+	}
+	if a.ResolvedVia != "" {
+		v["resolved_via"] = a.ResolvedVia
+	}
+	if a.ResolvedActor != "" {
+		v["resolved_actor"] = a.ResolvedActor
+	}
+	if !a.ExpiresAt.IsZero() {
+		v["expires_at"] = a.ExpiresAt
+	}
+	if !a.DecidedAt.IsZero() {
+		v["decided_at"] = a.DecidedAt
+	}
+	return v
 }
 
 // listLoops serves GET /loops.
