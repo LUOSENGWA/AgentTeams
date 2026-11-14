@@ -382,3 +382,27 @@ func TestTaskForgeGatewayE2E_OperationsCatalog(t *testing.T) {
 		t.Fatalf("path = %q", path)
 	}
 }
+
+func TestTaskForgeGatewayE2E_ProjectACL(t *testing.T) {
+	stub, ts := newTaskForgeE2E(t, true, true)
+	resp, body := e2eDo(t, ts, http.MethodGet, "/api/v1/projects/p1/acl", nil, map[string]string{"token": "1"})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("get acl = %d %s", resp.StatusCode, body)
+	}
+	stub.mu.Lock()
+	path := stub.path
+	stub.mu.Unlock()
+	if path != "/internal/v1/projects/p1/acl" {
+		t.Fatalf("get acl path = %q", path)
+	}
+	resp, body = e2eDo(t, ts, http.MethodPut, "/api/v1/projects/p1/acl", strings.NewReader(`{"members":[{"principal_uid":"m1","role":"viewer"}],"teams":[]}`), map[string]string{"token": "1"})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("put acl = %d %s", resp.StatusCode, body)
+	}
+	stub.mu.Lock()
+	path = stub.path
+	stub.mu.Unlock()
+	if path != "/internal/v1/projects/p1/acl" {
+		t.Fatalf("put acl path = %q", path)
+	}
+}

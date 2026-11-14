@@ -87,6 +87,8 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 		reg("GET /api/v1/projects", authpkg.ActionList, "project", nil)
 		reg("POST /api/v1/projects", authpkg.ActionCreate, "project", nil)
 		reg("GET /api/v1/projects/{id}", authpkg.ActionGet, "project", id)
+		reg("GET /api/v1/projects/{id}/acl", authpkg.ActionGet, "project", id)
+		reg("PUT /api/v1/projects/{id}/acl", authpkg.ActionUpdate, "project", id)
 		reg("POST /api/v1/projects/{id}/pause", authpkg.ActionUpdate, "project", id)
 		reg("POST /api/v1/projects/{id}/resume", authpkg.ActionUpdate, "project", id)
 		reg("POST /api/v1/projects/{id}/complete", authpkg.ActionUpdate, "project", id)

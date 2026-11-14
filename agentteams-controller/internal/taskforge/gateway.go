@@ -72,6 +72,8 @@ func (g *Gateway) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/projects", g.forward("GET", "/internal/v1/projects"))
 	mux.HandleFunc("POST /api/v1/projects", g.forward("POST", "/internal/v1/projects"))
 	mux.HandleFunc("GET /api/v1/projects/{id}", g.forward("GET", "/internal/v1/projects/%s"))
+	mux.HandleFunc("GET /api/v1/projects/{id}/acl", g.forward("GET", "/internal/v1/projects/%s/acl"))
+	mux.HandleFunc("PUT /api/v1/projects/{id}/acl", g.forward("PUT", "/internal/v1/projects/%s/acl"))
 	mux.HandleFunc("POST /api/v1/projects/{id}/pause", g.forward("POST", "/internal/v1/projects/%s/pause"))
 	mux.HandleFunc("POST /api/v1/projects/{id}/resume", g.forward("POST", "/internal/v1/projects/%s/resume"))
 	mux.HandleFunc("POST /api/v1/projects/{id}/complete", g.forward("POST", "/internal/v1/projects/%s/complete"))
