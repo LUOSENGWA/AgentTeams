@@ -1,0 +1,252 @@
+package task
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/audit"
+)
+
+// Project is the business root of a task tree (work.projects).
+type Project struct {
+	UID          string
+	Key          string
+	OwnerScope   string
+	OwnerTeamID  string
+	Name         string
+	Status       string
+	PauseSources []string
+	Version      int64
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+}
+
+// ErrProjectNotFound marks a missing project row.
+var ErrProjectNotFound = errors.New("task: project not found")
+
+// ErrTerminalTask marks a mutation on a terminal task.
+var ErrTerminalTask = errors.New("task: task is terminal")
+
+const projectColumns = "project_uid, project_key, owner_scope, owner_team_id, name, status, pause_sources_json, version, created_at, updated_at"
+
+// CreateProject inserts an active project.
+func (s *Store) CreateProject(ctx context.Context, p *Project, a Actor) (*Project, error) {
+	if p == nil || strings.TrimSpace(p.UID) == "" || strings.TrimSpace(p.Key) == "" || strings.TrimSpace(p.Name) == "" {
+		return nil, errors.New("task: project create: uid, key and name are required")
+	}
+	if p.OwnerScope == "" {
+		p.OwnerScope = "team"
+	}
+	p.Status, p.Version = "active", 1
+	now := s.now()
+	p.CreatedAt, p.UpdatedAt = now, now
+	err := s.withTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO projects (project_uid, project_key, owner_scope, owner_team_id, name, status, pause_sources_json, version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+			p.UID, p.Key, p.OwnerScope, nullStr(p.OwnerTeamID), p.Name, p.Status, nil, now, now)
+		if err != nil {
+			return fmt.Errorf("task: create project %q: %w", p.UID, err)
+		}
+		return recordProjectAudit(ctx, tx, p.UID, a, "project.create", now)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+// GetProject reads one project.
+func (s *Store) GetProject(ctx context.Context, uid string) (*Project, error) {
+	var p Project
+	var raw []byte
+	err := s.DB.QueryRowContext(ctx, "SELECT "+projectColumns+" FROM projects WHERE project_uid = ?", uid).
+		Scan(&p.UID, &p.Key, &p.OwnerScope, &p.OwnerTeamID, &p.Name, &p.Status, &raw, &p.Version, &p.CreatedAt, &p.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrProjectNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("task: get project: %w", err)
+	}
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &p.PauseSources)
+	}
+	return &p, nil
+}
+
+// ListProjects lists projects (optional owner/status filters).
+func (s *Store) ListProjects(ctx context.Context, ownerScope, ownerTeamID, status string, limit int) ([]*Project, error) {
+	q := "SELECT " + projectColumns + " FROM projects WHERE 1=1"
+	args := []any{}
+	if ownerScope != "" {
+		q += " AND owner_scope = ?"
+		args = append(args, ownerScope)
+	}
+	if ownerTeamID != "" {
+		q += " AND owner_team_id = ?"
+		args = append(args, ownerTeamID)
+	}
+	if status != "" {
+		q += " AND status = ?"
+		args = append(args, status)
+	}
+	q += " ORDER BY updated_at DESC"
+	if limit <= 0 || limit > 200 {
+		limit = 100
+	}
+	q += " LIMIT ?"
+	args = append(args, limit)
+	rows, err := s.DB.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, fmt.Errorf("task: list projects: %w", err)
+	}
+	defer rows.Close()
+	var out []*Project
+	for rows.Next() {
+		var p Project
+		var raw []byte
+		if err := rows.Scan(&p.UID, &p.Key, &p.OwnerScope, &p.OwnerTeamID, &p.Name, &p.Status, &raw, &p.Version, &p.CreatedAt, &p.UpdatedAt); err != nil {
+			return nil, err
+		}
+		if len(raw) > 0 {
+			_ = json.Unmarshal(raw, &p.PauseSources)
+		}
+		out = append(out, &p)
+	}
+	return out, rows.Err()
+}
+
+// ProjectAction applies pause/resume/complete/cancel with version CAS.
+func (s *Store) ProjectAction(ctx context.Context, uid, action, source string, expectedVersion int64, a Actor) (*Project, error) {
+	if source == "" {
+		source = "user"
+	}
+	now := s.now()
+	var out *Project
+	err := s.withTx(ctx, func(tx *sql.Tx) error {
+		var p Project
+		var raw []byte
+		err := tx.QueryRowContext(ctx, "SELECT "+projectColumns+" FROM projects WHERE project_uid = ? FOR UPDATE", uid).
+			Scan(&p.UID, &p.Key, &p.OwnerScope, &p.OwnerTeamID, &p.Name, &p.Status, &raw, &p.Version, &p.CreatedAt, &p.UpdatedAt)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrProjectNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("task: project action read: %w", err)
+		}
+		if expectedVersion > 0 && p.Version != expectedVersion {
+			return ErrVersionConflict
+		}
+		if len(raw) > 0 {
+			_ = json.Unmarshal(raw, &p.PauseSources)
+		}
+		sources := p.PauseSources
+		status := p.Status
+		switch action {
+		case "pause":
+			status = "paused"
+			found := false
+			for _, x := range sources {
+				if x == source {
+					found = true
+				}
+			}
+			if !found {
+				sources = append(sources, source)
+			}
+		case "resume":
+			next := make([]string, 0, len(sources))
+			for _, x := range sources {
+				if x != source {
+					next = append(next, x)
+				}
+			}
+			sources = next
+			if len(sources) > 0 {
+				status = "paused"
+			} else {
+				status = "active"
+			}
+		case "complete":
+			status = "completed"
+		case "cancel":
+			status = "cancelled"
+		default:
+			return errors.New("task: project action must be pause|resume|complete|cancel")
+		}
+		var rawOut any
+		if len(sources) > 0 {
+			enc, _ := json.Marshal(sources)
+			rawOut = string(enc)
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE projects SET status = ?, pause_sources_json = ?, version = version + 1, updated_at = ? WHERE project_uid = ? AND version = ?`,
+			status, rawOut, now, uid, p.Version)
+		if err != nil {
+			return fmt.Errorf("task: project action update: %w", err)
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrVersionConflict
+		}
+		if err := recordProjectAudit(ctx, tx, uid, a, "project."+action, now); err != nil {
+			return err
+		}
+		p.Status, p.PauseSources, p.Version, p.UpdatedAt = status, sources, p.Version+1, now
+		out = &p
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// ReassignTask updates the assignee with version CAS; the state does not change.
+func (s *Store) ReassignTask(ctx context.Context, id, assigneeType, assigneeID string, expectedVersion int64, a Actor) (*Task, error) {
+	if assigneeType == "" || assigneeID == "" {
+		return nil, errors.New("task: reassign requires assignee_type and assignee_id")
+	}
+	t, err := s.Get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if expectedVersion > 0 && t.Version != expectedVersion {
+		return nil, ErrVersionConflict
+	}
+	if IsTerminal(t.Status) {
+		return nil, ErrTerminalTask
+	}
+	now := s.now()
+	err = s.withTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE tasks SET assignee_type = ?, assignee_id = ?, version = version + 1, updated_at = ? WHERE id = ? AND version = ?`,
+			assigneeType, assigneeID, now, id, t.Version)
+		if err != nil {
+			return fmt.Errorf("task: reassign: %w", err)
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrVersionConflict
+		}
+		t.AssigneeType, t.AssigneeID = assigneeType, assigneeID
+		if err := insertEvent(ctx, tx, t, t.Status, t.Status, "task.reassigned", ActionAssign, a, "", now); err != nil {
+			return err
+		}
+		return auditRecord(ctx, tx, t, a, "task.reassign", now)
+	})
+	if err != nil {
+		return nil, err
+	}
+	t.Version, t.UpdatedAt = t.Version+1, now
+	return t, nil
+}
+
+// recordProjectAudit writes one project action audit row in tx.
+func recordProjectAudit(ctx context.Context, tx *sql.Tx, uid string, a Actor, action string, now time.Time) error {
+	return audit.Record(ctx, tx, audit.Event{
+		RequestID: a.RequestID, ActorType: a.Type, ActorID: a.ID,
+		OnBehalfOfType: a.OnBehalfOfType, OnBehalfOfID: a.OnBehalfOfID,
+		ProjectUID: uid, Action: action, Decision: "allow",
+		TokenJTI: a.TokenJTI, Client: a.Client,
+	}, now)
+}

@@ -1,0 +1,161 @@
+package task
+
+import (
+	"net/http"
+	"strconv"
+	"strings"
+)
+
+type projectView struct {
+	UID          string   `json:"project_uid"`
+	Key          string   `json:"project_key"`
+	OwnerScope   string   `json:"owner_scope"`
+	OwnerTeamID  string   `json:"owner_team_id,omitempty"`
+	Name         string   `json:"name"`
+	Status       string   `json:"status"`
+	PauseSources []string `json:"pause_sources,omitempty"`
+	Version      int64    `json:"version"`
+	CreatedAt    string   `json:"created_at"`
+	UpdatedAt    string   `json:"updated_at"`
+}
+
+func toProjectView(p *Project) projectView {
+	return projectView{
+		UID: p.UID, Key: p.Key, OwnerScope: p.OwnerScope, OwnerTeamID: p.OwnerTeamID,
+		Name: p.Name, Status: p.Status, PauseSources: p.PauseSources, Version: p.Version,
+		CreatedAt: p.CreatedAt.Format(timeFormat), UpdatedAt: p.UpdatedAt.Format(timeFormat),
+	}
+}
+
+const timeFormat = "2006-01-02T15:04:05.999999Z07:00"
+
+// createTask serves POST /tasks.
+func (h *Handler) createTask(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ID              string `json:"id"`
+		ProjectUID      string `json:"project_uid"`
+		ExecutingTeamID string `json:"executing_team_id"`
+		Title           string `json:"title"`
+		Description     string `json:"description"`
+		Priority        int    `json:"priority"`
+		AssigneeType    string `json:"assignee_type"`
+		AssigneeID      string `json:"assignee_id"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	if body.ID == "" {
+		body.ID = NewID()
+	}
+	a := actorOf(r)
+	t, err := h.Store.Create(r.Context(), &Task{
+		ID: body.ID, ProjectUID: body.ProjectUID, ExecutingTeamID: body.ExecutingTeamID,
+		Title: body.Title, Description: body.Description, Priority: body.Priority,
+		AssigneeType: body.AssigneeType, AssigneeID: body.AssigneeID,
+		CreatorType: a.Type, CreatorID: a.ID,
+	}, a)
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, toView(t))
+}
+
+// reassign serves POST /tasks/{id}/reassign.
+func (h *Handler) reassign(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		AssigneeType string `json:"assignee_type"`
+		AssigneeID   string `json:"assignee_id"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	or, err := parseIfMatch(r)
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	t, err := h.Store.ReassignTask(r.Context(), r.PathValue("id"), body.AssigneeType, body.AssigneeID, or, actorOf(r))
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toView(t))
+}
+
+// createProject serves POST /projects.
+func (h *Handler) createProject(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		UID         string `json:"project_uid"`
+		Key         string `json:"project_key"`
+		OwnerScope  string `json:"owner_scope"`
+		OwnerTeamID string `json:"owner_team_id"`
+		Name        string `json:"name"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	if body.UID == "" {
+		body.UID = NewID()
+	}
+	p, err := h.Store.CreateProject(r.Context(), &Project{
+		UID: body.UID, Key: body.Key, OwnerScope: body.OwnerScope, OwnerTeamID: body.OwnerTeamID, Name: body.Name,
+	}, actorOf(r))
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, toProjectView(p))
+}
+
+// listProjects serves GET /projects.
+func (h *Handler) listProjects(w http.ResponseWriter, r *http.Request) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	list, err := h.Store.ListProjects(r.Context(), r.URL.Query().Get("owner_scope"), r.URL.Query().Get("owner_team_id"), r.URL.Query().Get("status"), limit)
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	out := make([]projectView, 0, len(list))
+	for _, p := range list {
+		out = append(out, toProjectView(p))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"projects": out})
+}
+
+// getProject serves GET /projects/{uid}.
+func (h *Handler) getProject(w http.ResponseWriter, r *http.Request) {
+	p, err := h.Store.GetProject(r.Context(), r.PathValue("uid"))
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toProjectView(p))
+}
+
+// projectAction serves POST /projects/{uid}/{action}.
+func (h *Handler) projectAction(w http.ResponseWriter, r *http.Request, action string) {
+	var body struct {
+		Source string `json:"source"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		if err := decodeBody(r, &body); err != nil {
+			writeTaskError(w, err)
+			return
+		}
+	}
+	or, err := parseIfMatch(r)
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	p, err := h.Store.ProjectAction(r.Context(), r.PathValue("uid"), action, strings.TrimSpace(body.Source), or, actorOf(r))
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toProjectView(p))
+}
