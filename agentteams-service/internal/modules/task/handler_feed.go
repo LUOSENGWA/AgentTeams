@@ -1,0 +1,97 @@
+package task
+
+import (
+	"net/http"
+	"strconv"
+	"strings"
+)
+
+func toLoopView(l *Loop) map[string]any {
+	return map[string]any{
+		"id": l.ID, "team_uid": l.TeamUID, "project_uid": l.ProjectUID,
+		"name": l.Name, "goal": l.Goal, "trigger": l.Trigger, "status": l.Status,
+		"pause_sources": l.PauseSources, "max_iterations": l.MaxIterations,
+		"current_iteration": l.CurrentIteration, "max_human_touch": l.MaxHumanTouch,
+		"human_touch_used": l.HumanTouchUsed, "min_interval_seconds": l.MinIntervalSec,
+		"max_interval_seconds": l.MaxIntervalSec, "version": l.Version,
+		"created_at": l.CreatedAt, "updated_at": l.UpdatedAt,
+	}
+}
+
+func toApprovalView(a *Approval) map[string]any {
+	return map[string]any{
+		"approval_id": a.ApprovalID, "subject_type": a.SubjectType, "subject_id": a.SubjectID,
+		"action": a.Action, "requested_by": a.RequestedBy, "status": a.Status,
+		"comment": a.Comment, "version": a.Version, "created_at": a.CreatedAt,
+	}
+}
+
+// listLoops serves GET /loops.
+func (h *Handler) listLoops(w http.ResponseWriter, r *http.Request) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	list, err := h.Store.ListLoops(r.Context(), r.URL.Query().Get("project_uid"), r.URL.Query().Get("team_uid"), r.URL.Query().Get("status"), limit)
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	out := make([]map[string]any, 0, len(list))
+	for _, l := range list {
+		out = append(out, toLoopView(l))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"loops": out})
+}
+
+// getLoop serves GET /loops/{name}.
+func (h *Handler) getLoop(w http.ResponseWriter, r *http.Request) {
+	l, err := h.Store.GetLoop(r.Context(), r.PathValue("name"))
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toLoopView(l))
+}
+
+// listEvents serves GET /events.
+func (h *Handler) listEvents(w http.ResponseWriter, r *http.Request) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	before, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64)
+	after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+	list, err := h.Store.EventFeed(r.Context(), r.URL.Query().Get("project_uid"), r.URL.Query().Get("task_id"), before, after, limit)
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"events": list})
+}
+
+// listApprovalsHTTP serves GET /approvals.
+func (h *Handler) listApprovalsHTTP(w http.ResponseWriter, r *http.Request) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	list, err := h.Store.ListApprovals(r.Context(), r.URL.Query().Get("subject_type"), r.URL.Query().Get("subject_id"), r.URL.Query().Get("status"), limit)
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	out := make([]map[string]any, 0, len(list))
+	for _, a := range list {
+		out = append(out, toApprovalView(a))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"approvals": out})
+}
+
+// getApprovalHTTP serves GET /approvals/{id}.
+func (h *Handler) getApprovalHTTP(w http.ResponseWriter, r *http.Request) {
+	a, err := h.Store.GetApproval(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toApprovalView(a))
+}
+
+// decideApprovalPath serves POST /approvals/{id} where the gateway appends
+// the ":decide" suffix to the id (canonical path per 21/26).
+func (h *Handler) decideApprovalPath(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSuffix(r.PathValue("id"), ":decide")
+	h.decideApprovalByID(w, r, id)
+}
