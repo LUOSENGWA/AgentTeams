@@ -649,3 +649,50 @@ func (s *Store) Claim(ctx context.Context, id, holderType, holderID string, ttl 
 	}
 	return result, nil
 }
+
+// Renew extends the lease of the current holder from the renew time. The
+// lease must be live and held by the caller (upstream claim-lease.json:
+// renew extends from renew time, never beyond ttl, and fails after expiry).
+func (s *Store) Renew(ctx context.Context, id, holderType, holderID string, ttl time.Duration) (*Task, error) {
+	if ttl < MinClaimTTL || ttl > MaxClaimTTL {
+		return nil, ErrInvalidLeaseTTL
+	}
+	var result *Task
+	err := s.withTx(ctx, func(tx *sql.Tx) error {
+		now := s.now()
+		row := tx.QueryRowContext(ctx, "SELECT "+taskColumns+" FROM tasks WHERE id = ? FOR UPDATE", id)
+		t, err := scanTask(row)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("task: renew %q: %w", id, ErrNotFound)
+		}
+		if err != nil {
+			return fmt.Errorf("task: renew %q: %w", id, err)
+		}
+		if t.Status != StateInProgress {
+			return fmt.Errorf("task: renew %q: %w", id, ErrLeaseHeld)
+		}
+		if t.LeaseHolderType != holderType || t.LeaseHolderID != holderID {
+			return fmt.Errorf("task: renew %q: %w", id, ErrLeaseHeld)
+		}
+		if !t.LeaseUntil.After(now) {
+			return fmt.Errorf("task: renew %q: %w", id, ErrLeaseExpired)
+		}
+		until := now.Add(ttl)
+		if _, err := tx.ExecContext(ctx, "UPDATE tasks SET lease_until = ?, version = version + 1, updated_at = ? WHERE id = ?", until, now, id); err != nil {
+			return fmt.Errorf("task: renew %q: %w", id, err)
+		}
+		t.LeaseUntil, t.Version, t.UpdatedAt = until, t.Version+1, now
+		if err := insertEvent(ctx, tx, t, t.Status, t.Status, "task.lease_renewed", Action("renew"), Actor{Type: holderType, ID: holderID}, "", now); err != nil {
+			return err
+		}
+		if err := auditRecord(ctx, tx, t, Actor{Type: holderType, ID: holderID}, "task.renew", now); err != nil {
+			return err
+		}
+		result = t
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
