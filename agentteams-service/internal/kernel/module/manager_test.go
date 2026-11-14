@@ -163,3 +163,50 @@ func TestManagerInstallRealBundle(t *testing.T) {
 		t.Fatalf("current = %q %v", cur, err)
 	}
 }
+
+type fakeRecorder struct{ calls []string }
+
+func (f *fakeRecorder) Record(_ context.Context, module, version, status, previous, sha, manifestHash string) error {
+	f.calls = append(f.calls, module+" "+version+" "+status+" "+previous)
+	return nil
+}
+
+func TestManagerRecordsStates(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	rec := &fakeRecorder{}
+	m := &Manager{Root: filepath.Join(root, "modules"), Recorder: rec}
+	dir1, man1 := writeTestBundle(t, root, "pc", "1.0.0", map[string]string{"a.txt": "one"})
+	if _, err := m.Install(ctx, dir1, man1); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Activate(ctx, "pc", "1.0.0", nil); err != nil {
+		t.Fatal(err)
+	}
+	dir2, man2 := writeTestBundle(t, root, "pc", "1.1.0", map[string]string{"a.txt": "two"})
+	if _, err := m.Install(ctx, dir2, man2); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Activate(ctx, "pc", "1.1.0", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Rollback(ctx, "pc"); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"pc 1.0.0 staged ",
+		"pc 1.0.0 active ",
+		"pc 1.1.0 staged ",
+		"pc 1.1.0 active 1.0.0",
+		"pc 1.0.0 active 1.1.0",
+		"pc 1.1.0 rolled_back 1.0.0",
+	}
+	if len(rec.calls) != len(want) {
+		t.Fatalf("calls = %v", rec.calls)
+	}
+	for i := range want {
+		if rec.calls[i] != want[i] {
+			t.Fatalf("call %d = %q, want %q", i, rec.calls[i], want[i])
+		}
+	}
+}
