@@ -28,6 +28,12 @@ func (h *Handler) RegisterAt(m *http.ServeMux, prefix string) {
 	m.HandleFunc("GET "+prefix+"/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
+	m.HandleFunc("POST "+prefix+"/workflows/templates", h.upsertTemplate)
+	m.HandleFunc("GET "+prefix+"/workflows/templates", h.listTemplates)
+	m.HandleFunc("POST "+prefix+"/workflows/{uid}/approvals", h.decideApproval)
+	m.HandleFunc("GET "+prefix+"/workflows/{uid}/approvals", h.listApprovals)
+	m.HandleFunc("POST "+prefix+"/workflows/{uid}/checkpoints", h.createCheckpoint)
+	m.HandleFunc("GET "+prefix+"/workflows/{uid}/checkpoints", h.listCheckpoints)
 	m.HandleFunc("GET "+prefix+"/workflows/{uid}", h.getWorkflow)
 	m.HandleFunc("POST "+prefix+"/workflows/{uid}/sync", h.syncWorkflow)
 	m.HandleFunc("GET "+prefix+"/tasks", h.list)
@@ -259,7 +265,9 @@ func writeTaskError(w http.ResponseWriter, err error) {
 	case errors.Is(err, ErrApprovalRequired):
 		status, code = http.StatusConflict, "approval_required"
 	case errors.Is(err, ErrMissingSubmission), errors.Is(err, ErrMissingReason), errors.Is(err, ErrMissingHolder),
-		strings.Contains(err.Error(), "invalid If-Match"), strings.Contains(err.Error(), "invalid request body"):
+		strings.Contains(err.Error(), "invalid If-Match"), strings.Contains(err.Error(), "invalid request body"),
+		strings.Contains(err.Error(), "decision must"), strings.Contains(err.Error(), "kind must"),
+		strings.Contains(err.Error(), "node_key is required"):
 		status, code = http.StatusBadRequest, "invalid_request"
 	default:
 		var te *TransitionError
@@ -319,4 +327,130 @@ func (h *Handler) syncWorkflow(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+func (h *Handler) upsertTemplate(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		TemplateID string          `json:"template_id"`
+		Key        string          `json:"key"`
+		Name       string          `json:"name"`
+		Scope      string          `json:"scope"`
+		Definition json.RawMessage `json:"definition"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	t, err := h.Store.UpsertWorkflowTemplate(r.Context(), body.TemplateID, body.Key, body.Name, body.Scope, body.Definition, actorOf(r))
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"template_id": t.ID, "key": t.Key, "name": t.Name, "scope": t.Scope, "version": t.Version})
+}
+
+func (h *Handler) listTemplates(w http.ResponseWriter, r *http.Request) {
+	list, err := h.Store.ListWorkflowTemplates(r.Context())
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	out := make([]map[string]any, 0, len(list))
+	for _, t := range list {
+		out = append(out, map[string]any{"template_id": t.ID, "key": t.Key, "name": t.Name, "scope": t.Scope, "version": t.Version})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"templates": out})
+}
+
+func (h *Handler) workflowInstance(w http.ResponseWriter, r *http.Request) (string, bool) {
+	view, err := h.Store.GetProjectWorkflow(r.Context(), r.PathValue("uid"))
+	if err != nil {
+		writeTaskError(w, err)
+		return "", false
+	}
+	return view.InstanceID, true
+}
+
+func (h *Handler) decideApproval(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		NodeKey  string `json:"node_key"`
+		Decision string `json:"decision"`
+		Comment  string `json:"comment"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	switch body.Decision {
+	case "approved", "rejected", "changes_requested":
+	default:
+		writeTaskError(w, errors.New("task: decision must be approved|rejected|changes_requested"))
+		return
+	}
+	instanceID, ok := h.workflowInstance(w, r)
+	if !ok {
+		return
+	}
+	a, err := h.Store.DecideWorkflowApproval(r.Context(), r.PathValue("uid"), instanceID, body.NodeKey, actorOf(r).ID, body.Decision, body.Comment)
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"approval_id": a.ApprovalID, "node_key": a.NodeKey, "decision": a.Decision})
+}
+
+func (h *Handler) listApprovals(w http.ResponseWriter, r *http.Request) {
+	instanceID, ok := h.workflowInstance(w, r)
+	if !ok {
+		return
+	}
+	list, err := h.Store.ListWorkflowApprovals(r.Context(), instanceID)
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	out := make([]map[string]any, 0, len(list))
+	for _, a := range list {
+		out = append(out, map[string]any{"approval_id": a.ApprovalID, "node_key": a.NodeKey, "decision": a.Decision, "comment": a.Comment, "decided_at": a.DecidedAt})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"approvals": out})
+}
+
+func (h *Handler) createCheckpoint(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Kind  string          `json:"kind"`
+		Name  string          `json:"name"`
+		State json.RawMessage `json:"state"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	instanceID, ok := h.workflowInstance(w, r)
+	if !ok {
+		return
+	}
+	cp, err := h.Store.CreateWorkflowCheckpoint(r.Context(), r.PathValue("uid"), instanceID, body.Kind, body.Name, body.State)
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"checkpoint_id": cp.CheckpointID, "seq": cp.Seq, "kind": cp.Kind, "state_hash": cp.StateHash})
+}
+
+func (h *Handler) listCheckpoints(w http.ResponseWriter, r *http.Request) {
+	instanceID, ok := h.workflowInstance(w, r)
+	if !ok {
+		return
+	}
+	list, err := h.Store.ListWorkflowCheckpoints(r.Context(), instanceID)
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	out := make([]map[string]any, 0, len(list))
+	for _, cp := range list {
+		out = append(out, map[string]any{"checkpoint_id": cp.CheckpointID, "seq": cp.Seq, "kind": cp.Kind, "name": cp.Name, "state_hash": cp.StateHash})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"checkpoints": out})
 }
