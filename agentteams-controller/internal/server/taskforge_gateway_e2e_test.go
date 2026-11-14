@@ -199,6 +199,12 @@ func TestTaskForgeGatewayE2E_ForwardingAndClaims(t *testing.T) {
 		{http.MethodGet, "/api/v1/tasks/t1/attention", "/internal/v1/tasks/t1/attention"},
 		{http.MethodPost, "/api/v1/tasks/t1/reviews", "/internal/v1/tasks/t1/reviews"},
 		{http.MethodGet, "/api/v1/tasks/t1/reviews", "/internal/v1/tasks/t1/reviews"},
+		{http.MethodPost, "/api/v1/tasks/t1/block", "/internal/v1/tasks/t1/block"},
+		{http.MethodPost, "/api/v1/tasks/t1/unblock", "/internal/v1/tasks/t1/unblock"},
+		{http.MethodPost, "/api/v1/tasks/t1/approvals", "/internal/v1/tasks/t1/approvals"},
+		{http.MethodPost, "/api/v1/tasks/t1/checkpoints", "/internal/v1/tasks/t1/checkpoints"},
+		{http.MethodGet, "/api/v1/tasks/t1/checkpoints/01ARZ3NDEKTSV4RRFFQ69G5FAV", "/internal/v1/tasks/t1/checkpoints/01ARZ3NDEKTSV4RRFFQ69G5FAV"},
+		{http.MethodPost, "/api/v1/tasks/t1/checkpoints/01ARZ3NDEKTSV4RRFFQ69G5FAV:restore", "/internal/v1/tasks/t1/checkpoints/01ARZ3NDEKTSV4RRFFQ69G5FAV"},
 	} {
 		resp, body := e2eDo(t, ts, tc.method, tc.path, nil, map[string]string{"token": "1"})
 		if resp.StatusCode != http.StatusCreated {
