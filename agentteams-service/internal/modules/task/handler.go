@@ -36,6 +36,8 @@ func (h *Handler) RegisterAt(m *http.ServeMux, prefix string) {
 	m.HandleFunc("GET "+prefix+"/workflows/{uid}/checkpoints", h.listCheckpoints)
 	m.HandleFunc("GET "+prefix+"/workflows/{uid}", h.getWorkflow)
 	m.HandleFunc("POST "+prefix+"/workflows/{uid}/sync", h.syncWorkflow)
+	m.HandleFunc("POST "+prefix+"/tasks/{id}/approvals", h.requestRestore)
+	m.HandleFunc("POST "+prefix+"/approvals/{id}/decide", h.decideApprovalHTTP)
 	m.HandleFunc("GET "+prefix+"/tasks", h.list)
 	m.HandleFunc("GET "+prefix+"/tasks/{id}", h.get)
 	m.HandleFunc("GET "+prefix+"/tasks/{id}/timeline", h.timeline)
@@ -453,4 +455,36 @@ func (h *Handler) listCheckpoints(w http.ResponseWriter, r *http.Request) {
 		out = append(out, map[string]any{"checkpoint_id": cp.CheckpointID, "seq": cp.Seq, "kind": cp.Kind, "name": cp.Name, "state_hash": cp.StateHash})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"checkpoints": out})
+}
+
+func (h *Handler) requestRestore(w http.ResponseWriter, r *http.Request) {
+	a, err := h.Store.RequestTaskRestore(r.Context(), r.PathValue("id"), actorOf(r).ID)
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"approval_id": a.ApprovalID, "status": a.Status, "action": a.Action})
+}
+
+func (h *Handler) decideApprovalHTTP(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Decision string `json:"decision"`
+		Comment  string `json:"comment"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	switch body.Decision {
+	case "approved", "rejected":
+	default:
+		writeTaskError(w, errors.New("task: decision must be approved|rejected"))
+		return
+	}
+	a, err := h.Store.DecideApproval(r.Context(), r.PathValue("id"), actorOf(r).ID, body.Decision, body.Comment)
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"approval_id": a.ApprovalID, "status": a.Status, "version": a.Version})
 }
