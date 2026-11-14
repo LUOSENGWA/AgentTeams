@@ -894,6 +894,50 @@
           "description": "team_uid + access_mode rw/ro + workspace_scope"
         }
       ]
+    },
+    {
+      "name": "notification.route.upsert",
+      "group": "notifications",
+      "method": "POST",
+      "path": "/internal/v1/notifications/routes",
+      "action": "update",
+      "kind": "notification",
+      "audit": false,
+      "description": "Create or update a notification route (scope + channel + target)",
+      "params": []
+    },
+    {
+      "name": "notification.routes.list",
+      "group": "notifications",
+      "method": "GET",
+      "path": "/internal/v1/notifications/routes",
+      "action": "list",
+      "kind": "notification",
+      "audit": false,
+      "description": "List notification routes",
+      "params": []
+    },
+    {
+      "name": "notification.deliveries.list",
+      "group": "notifications",
+      "method": "GET",
+      "path": "/internal/v1/notifications/deliveries",
+      "action": "list",
+      "kind": "notification",
+      "audit": false,
+      "description": "List notification deliveries for a channel adapter",
+      "params": []
+    },
+    {
+      "name": "notification.delivery.ack",
+      "group": "notifications",
+      "method": "POST",
+      "path": "/internal/v1/notifications/deliveries/{id}/ack",
+      "action": "update",
+      "kind": "notification",
+      "audit": false,
+      "description": "Acknowledge a queued notification delivery",
+      "params": []
     }
   ]
 }

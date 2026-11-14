@@ -55,6 +55,8 @@ const (
 	EnvModulesDir           = EnvPrefix + "_MODULES_DIR"
 	EnvModulesTrustedKey    = EnvPrefix + "_MODULES_TRUSTED_KEY"
 	EnvModulesChannels      = EnvPrefix + "_MODULES_CHANNELS"
+	EnvNotifyChannel        = EnvPrefix + "_NOTIFY_DEFAULT_CHANNEL"
+	EnvNotifyTarget         = EnvPrefix + "_NOTIFY_DEFAULT_TARGET"
 	EnvLogLevel             = EnvPrefix + "_LOG_LEVEL"
 	EnvShutdownTimeout      = EnvPrefix + "_SHUTDOWN_TIMEOUT"
 )
@@ -147,6 +149,10 @@ type Config struct {
 	ModulesTrustedKey string
 	// ModulesChannels restricts installable module channels (empty = all).
 	ModulesChannels []string
+	// NotifyDefaultChannel/Target route outbox events with no explicit route
+	// (empty channel = durable queue for an external adapter).
+	NotifyDefaultChannel string
+	NotifyDefaultTarget  string
 	// ModulesChannelsRaw is the comma-separated flag/env input.
 	ModulesChannelsRaw string
 	// LogLevel is one of debug, info, warn, error.
@@ -196,6 +202,8 @@ func Load(args []string) (*Config, error) {
 	fs.StringVar(&cfg.ModulesDir, "modules-dir", cfg.ModulesDir, "module install root (env "+EnvModulesDir+")")
 	fs.StringVar(&cfg.ModulesTrustedKey, "modules-trusted-key", cfg.ModulesTrustedKey, "ed25519 public key for bundle signatures (env "+EnvModulesTrustedKey+")")
 	fs.StringVar(&cfg.ModulesChannelsRaw, "modules-channels", cfg.ModulesChannelsRaw, "allowed module channels, comma separated (env "+EnvModulesChannels+")")
+	fs.StringVar(&cfg.NotifyDefaultChannel, "notify-default-channel", cfg.NotifyDefaultChannel, "default notification channel: webhook|log|queue (env "+EnvNotifyChannel+")")
+	fs.StringVar(&cfg.NotifyDefaultTarget, "notify-default-target", cfg.NotifyDefaultTarget, "default notification target (env "+EnvNotifyTarget+")")
 	fs.StringVar(&cfg.LogLevel, "log-level", cfg.LogLevel, "log level: debug|info|warn|error (env "+EnvLogLevel+")")
 	fs.DurationVar(&cfg.ShutdownTimeout, "shutdown-timeout", cfg.ShutdownTimeout, "graceful shutdown deadline (env "+EnvShutdownTimeout+")")
 
@@ -302,6 +310,12 @@ func Load(args []string) (*Config, error) {
 	}
 	if v, ok := envIfNotSet(explicit, "modules-channels", EnvModulesChannels); ok {
 		cfg.ModulesChannelsRaw = v
+	}
+	if v, ok := envIfNotSet(explicit, "notify-default-channel", EnvNotifyChannel); ok {
+		cfg.NotifyDefaultChannel = v
+	}
+	if v, ok := envIfNotSet(explicit, "notify-default-target", EnvNotifyTarget); ok {
+		cfg.NotifyDefaultTarget = v
 	}
 	for _, ch := range strings.Split(cfg.ModulesChannelsRaw, ",") {
 		if ch = strings.TrimSpace(ch); ch != "" {

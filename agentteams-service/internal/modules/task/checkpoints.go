@@ -66,9 +66,22 @@ func insertTaskOutbox(ctx context.Context, tx *sql.Tx, t *Task, kind string, pay
 	payload["task_id"] = t.ID
 	payload["status"] = string(t.Status)
 	payload["version"] = t.Version
+	return insertTaskOutboxRow(ctx, tx, t.ProjectUID, t.ID, kind, payload, now)
+}
+
+// insertTaskOutboxRow is the generic transaction-closure outbox writer (no
+// task struct required, e.g. approval events).
+func insertTaskOutboxRow(ctx context.Context, tx *sql.Tx, projectUID, taskID, kind string, payload map[string]any, now time.Time) error {
+	if payload == nil {
+		payload = map[string]any{}
+	}
 	raw, _ := json.Marshal(payload)
+	var tid any
+	if taskID != "" {
+		tid = taskID
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO task_outbox (id, project_uid, task_id, event_kind, payload_json, status, attempts, available_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?)`,
-		NewID(), t.ProjectUID, t.ID, kind, string(raw), now, now, now); err != nil {
+		NewID(), projectUID, tid, kind, string(raw), now, now, now); err != nil {
 		return fmt.Errorf("task: insert outbox: %w", err)
 	}
 	return nil
