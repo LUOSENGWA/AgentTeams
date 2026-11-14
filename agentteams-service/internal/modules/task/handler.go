@@ -47,6 +47,8 @@ func (h *Handler) RegisterAt(m *http.ServeMux, prefix string) {
 	m.HandleFunc("POST "+prefix+"/tasks", h.idempotent(h.createTask))
 	m.HandleFunc("POST "+prefix+"/tasks/{id}/reassign", h.idempotent(h.reassign))
 	m.HandleFunc("POST "+prefix+"/tasks/{id}/renew", h.renewLease)
+	m.HandleFunc("POST "+prefix+"/tasks/{id}/attention", h.requestAttention)
+	m.HandleFunc("GET "+prefix+"/tasks/{id}/attention", h.listAttention)
 	m.HandleFunc("POST "+prefix+"/tasks/{id}/reviews", h.reviewTask)
 	m.HandleFunc("GET "+prefix+"/tasks/{id}/reviews", h.getReview)
 	m.HandleFunc("GET "+prefix+"/projects/{uid}/acl", h.getProjectACL)
@@ -118,6 +120,7 @@ type taskView struct {
 	CancelReason      string    `json:"cancel_reason,omitempty"`
 	ReplacementTaskID string    `json:"replacement_task_id,omitempty"`
 	CancelledAt       time.Time `json:"cancelled_at,omitempty"`
+	DecisionStatus    string    `json:"decision_status"`
 	LeaseHolderType   string    `json:"lease_holder_type,omitempty"`
 	LeaseHolderID     string    `json:"lease_holder_id,omitempty"`
 	LeaseUntil        time.Time `json:"lease_until,omitempty"`
@@ -133,7 +136,7 @@ func toView(t *Task) taskView {
 		Title: t.Title, Description: t.Description, Status: string(t.Status),
 		Priority: t.Priority, AssigneeType: t.AssigneeType, AssigneeID: t.AssigneeID,
 		CreatorType: t.CreatorType, CreatorID: t.CreatorID, BlockedReason: t.BlockedReason,
-		SubmissionID: t.SubmissionID, CancelReason: t.CancelReason, ReplacementTaskID: t.ReplacementTaskID, CancelledAt: t.CancelledAt, LeaseHolderType: t.LeaseHolderType,
+		SubmissionID: t.SubmissionID, CancelReason: t.CancelReason, ReplacementTaskID: t.ReplacementTaskID, CancelledAt: t.CancelledAt, DecisionStatus: t.DecisionStatus, LeaseHolderType: t.LeaseHolderType,
 		LeaseHolderID: t.LeaseHolderID, Attempt: t.Attempt, Version: t.Version,
 		CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt,
 	}
@@ -376,6 +379,16 @@ func writeTaskError(w http.ResponseWriter, err error) {
 		status, code = http.StatusBadRequest, "cancel_reason_required"
 	case errors.Is(err, ErrCancellationConflict):
 		status, code = http.StatusConflict, "cancellation_conflict"
+	case errors.Is(err, ErrAttentionKindInvalid):
+		status, code = http.StatusBadRequest, "attention_kind_invalid"
+	case errors.Is(err, ErrAttentionOptionsInvalid):
+		status, code = http.StatusBadRequest, "invalid_request"
+	case errors.Is(err, ErrAttentionNotFound):
+		status, code = http.StatusNotFound, "attention_not_found"
+	case errors.Is(err, ErrFrozenUnfreezeRequiresApproval), errors.Is(err, ErrTaskFrozen):
+		status, code = http.StatusConflict, "frozen_unfreeze_requires_approval"
+	case errors.Is(err, ErrApprovalRequiresHuman):
+		status, code = http.StatusForbidden, "approval_requires_human"
 	case errors.Is(err, ErrIdempotencyConflict):
 		status, code = http.StatusConflict, "idempotency_conflict"
 	case errors.Is(err, ErrApprovalRejected), errors.Is(err, ErrApprovalExpired):
@@ -774,4 +787,71 @@ func (h *Handler) renewLease(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, toView(t))
+}
+
+// requestAttention serves POST /tasks/{id}/attention (upstream request_attention).
+func (h *Handler) requestAttention(w http.ResponseWriter, r *http.Request) {
+	taskID := r.PathValue("id")
+	if err := h.authorizeTask(r.Context(), r, taskID, true); err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	var req AttentionRequest
+	if err := decodeBody(r, &req); err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	res, err := h.Store.RequestAttention(r.Context(), taskID, req, actorOf(r), h.ProtocolEnforce)
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"attention": attentionView(res.Record),
+		"task":      toView(res.Task),
+		"reused":    res.Reused,
+	})
+}
+
+// listAttention serves GET /tasks/{id}/attention.
+func (h *Handler) listAttention(w http.ResponseWriter, r *http.Request) {
+	taskID := r.PathValue("id")
+	if err := h.authorizeTask(r.Context(), r, taskID, false); err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	records, err := h.Store.ListAttention(r.Context(), taskID)
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	out := make([]map[string]any, 0, len(records))
+	for _, rec := range records {
+		out = append(out, attentionView(rec))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"attention": out})
+}
+
+func attentionView(a *AttentionRecord) map[string]any {
+	if a == nil {
+		return nil
+	}
+	v := map[string]any{
+		"attention_id": a.AttentionID, "task_id": a.TaskID, "kind": a.Kind,
+		"question": a.Question, "attempt": a.Attempt, "resolved": a.Resolved,
+		"stall_count": a.StallCount, "created_at": a.CreatedAt, "updated_at": a.UpdatedAt,
+	}
+	if len(a.Options) > 0 {
+		v["options"] = a.Options
+	}
+	if a.Suggested != "" {
+		v["suggested"] = a.Suggested
+	}
+	if !a.TimeoutAt.IsZero() {
+		v["timeout_at"] = a.TimeoutAt
+	}
+	if a.Resolved {
+		v["resolved_via"], v["resolved_by"], v["resolved_actor"], v["resolved_role"], v["resolved_at"] = a.ResolvedVia, a.ResolvedBy, a.ResolvedActor, a.ResolvedRole, a.ResolvedAt
+	}
+	return v
 }

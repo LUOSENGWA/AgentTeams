@@ -62,6 +62,7 @@ type Task struct {
 	CancelReason      string
 	ReplacementTaskID string
 	CancelledAt       time.Time
+	DecisionStatus    string
 	ResultStatus      string
 	ResultJSON        json.RawMessage
 	ResultDigest      string
@@ -132,7 +133,7 @@ func (s *Store) now() time.Time {
 	return time.Now().UTC()
 }
 
-const taskColumns = "id, project_uid, executing_team_id, title, description, status, priority, assignee_type, assignee_id, creator_type, creator_id, blocked_reason, submission_id, attempt, version, COALESCE(decision_class,''), COALESCE(submitted_by_type,''), COALESCE(submitted_by_id,''), submitted_at, COALESCE(result_status,''), COALESCE(result_json,'null'), COALESCE(result_digest,''), COALESCE(cancel_reason,''), COALESCE(replacement_task_id,''), cancelled_at, created_at, updated_at, lease_id, lease_holder_type, lease_holder_id, lease_until"
+const taskColumns = "id, project_uid, executing_team_id, title, description, status, priority, assignee_type, assignee_id, creator_type, creator_id, blocked_reason, submission_id, attempt, version, COALESCE(decision_class,''), COALESCE(submitted_by_type,''), COALESCE(submitted_by_id,''), submitted_at, COALESCE(result_status,''), COALESCE(result_json,'null'), COALESCE(result_digest,''), COALESCE(cancel_reason,''), COALESCE(replacement_task_id,''), cancelled_at, COALESCE(decision_status,''), created_at, updated_at, lease_id, lease_holder_type, lease_holder_id, lease_until"
 
 // Create inserts a planned task and its first event in one transaction.
 func (s *Store) Create(ctx context.Context, t *Task, a Actor) (*Task, error) {
@@ -236,6 +237,11 @@ func (s *Store) Transition(ctx context.Context, id string, action Action, a Acto
 		}
 		if err != nil {
 			return fmt.Errorf("task: transition %q: %w", id, err)
+		}
+		// Frozen is absorbing: only the attention approval close may release
+		// it (upstream attention.json); every other transition is refused.
+		if t.DecisionStatus == "frozen" {
+			return fmt.Errorf("task: transition %q: %w", id, ErrTaskFrozen)
 		}
 		// Duplicate submission returns the original result without a new event.
 		if action == ActionSubmit && t.Status == StateSubmitted && t.SubmissionID != "" && t.SubmissionID == o.SubmissionID {
@@ -479,10 +485,10 @@ func scanTask(r rowScanner) (*Task, error) {
 	var leaseUntil, submittedAt sql.NullTime
 	var decisionClass, submittedByType, submittedByID, resultStatus, resultDigest sql.NullString
 	var resultJSON []byte
-	var cancelReason, replacementTaskID sql.NullString
+	var cancelReason, replacementTaskID, decisionStatus sql.NullString
 	var cancelledAt sql.NullTime
 	var status string
-	err := r.Scan(&t.ID, &t.ProjectUID, &execTeam, &t.Title, &desc, &status, &t.Priority, &at, &aid, &ct, &cid, &blocked, &submission, &t.Attempt, &t.Version, &decisionClass, &submittedByType, &submittedByID, &submittedAt, &resultStatus, &resultJSON, &resultDigest, &cancelReason, &replacementTaskID, &cancelledAt, &t.CreatedAt, &t.UpdatedAt, &leaseID, &leaseHT, &leaseHI, &leaseUntil)
+	err := r.Scan(&t.ID, &t.ProjectUID, &execTeam, &t.Title, &desc, &status, &t.Priority, &at, &aid, &ct, &cid, &blocked, &submission, &t.Attempt, &t.Version, &decisionClass, &submittedByType, &submittedByID, &submittedAt, &resultStatus, &resultJSON, &resultDigest, &cancelReason, &replacementTaskID, &cancelledAt, &decisionStatus, &t.CreatedAt, &t.UpdatedAt, &leaseID, &leaseHT, &leaseHI, &leaseUntil)
 	if err != nil {
 		return nil, err
 	}
@@ -493,6 +499,10 @@ func scanTask(r rowScanner) (*Task, error) {
 	t.DecisionClass, t.SubmittedByType, t.SubmittedByID = decisionClass.String, submittedByType.String, submittedByID.String
 	t.ResultStatus, t.ResultDigest = resultStatus.String, resultDigest.String
 	t.CancelReason, t.ReplacementTaskID = cancelReason.String, replacementTaskID.String
+	t.DecisionStatus = decisionStatus.String
+	if t.DecisionStatus == "" {
+		t.DecisionStatus = "open"
+	}
 	if cancelledAt.Valid {
 		t.CancelledAt = cancelledAt.Time
 	}
