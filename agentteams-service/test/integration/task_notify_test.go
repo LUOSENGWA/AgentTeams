@@ -73,6 +73,14 @@ func TestNotifyPublisherDispatchDeliverRetry(t *testing.T) {
 	if err := s.DB.QueryRowContext(ctx, "SELECT status FROM task_outbox WHERE event_kind = 'task.submit'").Scan(&outboxStatus); err != nil || outboxStatus != "dispatched" {
 		t.Fatalf("outbox = %q %v", outboxStatus, err)
 	}
+	// The delivered signal uses the deterministic id_rule v1.2 event id.
+	var eventID string
+	if err := s.Ops.QueryRowContext(ctx, "SELECT event_id FROM notification_deliveries WHERE event_kind = 'task.submit' LIMIT 1").Scan(&eventID); err != nil {
+		t.Fatalf("delivery event id: %v", err)
+	}
+	if len(eventID) != 19 || eventID[:3] != "ev_" {
+		t.Fatalf("event id = %q, want ev_ + 16 hex", eventID)
+	}
 	// second attempt after backoff
 	now = base.Add(3 * time.Second)
 	if st, err = pub.PublishOnce(ctx); err != nil || st.Sent != 1 {

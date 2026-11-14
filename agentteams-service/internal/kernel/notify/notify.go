@@ -362,10 +362,10 @@ func (p *Publisher) PublishOnce(ctx context.Context) (Stats, error) {
 	return st, nil
 }
 
-func (p *Publisher) dispatch(ctx context.Context, store *Store, eventID, projectUID, taskID, kind string, payload []byte, now time.Time, st *Stats) error {
+func (p *Publisher) dispatch(ctx context.Context, store *Store, rowID, projectUID, taskID, kind string, payload []byte, now time.Time, st *Stats) error {
 	sig, ok := MapEvent(kind)
 	if !ok {
-		if _, err := p.Work.ExecContext(ctx, "UPDATE task_outbox SET status = 'dropped', attempts = attempts + 1, updated_at = ? WHERE id = ?", now, eventID); err != nil {
+		if _, err := p.Work.ExecContext(ctx, "UPDATE task_outbox SET status = 'dropped', attempts = attempts + 1, updated_at = ? WHERE id = ?", now, rowID); err != nil {
 			return err
 		}
 		st.Unknown++
@@ -375,6 +375,7 @@ func (p *Publisher) dispatch(ctx context.Context, store *Store, eventID, project
 	if taskID != "" {
 		_ = p.Work.QueryRowContext(ctx, "SELECT COALESCE(executing_team_id,'') FROM tasks WHERE id = ?", taskID).Scan(&teamUID)
 	}
+	eventID := outboxEventID(sig, teamUID, projectUID, taskID, payload)
 	routes, err := store.matchRoutes(ctx, projectUID, teamUID, kind)
 	if err != nil {
 		return err
@@ -398,7 +399,7 @@ func (p *Publisher) dispatch(ctx context.Context, store *Store, eventID, project
 			return err
 		}
 	}
-	if _, err := p.Work.ExecContext(ctx, "UPDATE task_outbox SET status = 'dispatched', attempts = attempts + 1, dispatched_at = ?, updated_at = ? WHERE id = ?", now, now, eventID); err != nil {
+	if _, err := p.Work.ExecContext(ctx, "UPDATE task_outbox SET status = 'dispatched', attempts = attempts + 1, dispatched_at = ?, updated_at = ? WHERE id = ?", now, now, rowID); err != nil {
 		return err
 	}
 	st.Dispatched++
