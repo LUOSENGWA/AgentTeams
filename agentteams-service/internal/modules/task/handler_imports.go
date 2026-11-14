@@ -7,6 +7,10 @@ import (
 
 // createLegacyImport serves POST /imports/legacy.
 func (h *Handler) createLegacyImport(w http.ResponseWriter, r *http.Request) {
+	if h.ACL != nil && !CallerFromRequest(r).IsAdmin() {
+		writeTaskError(w, ErrForbidden)
+		return
+	}
 	var body struct {
 		Source     string         `json:"source"`
 		Scope      string         `json:"scope"`
@@ -55,6 +59,10 @@ func (h *Handler) getLegacyImport(w http.ResponseWriter, r *http.Request) {
 
 // rollbackLegacyImport serves POST /imports/{id}/rollback.
 func (h *Handler) rollbackLegacyImport(w http.ResponseWriter, r *http.Request) {
+	if h.ACL != nil && !CallerFromRequest(r).IsAdmin() {
+		writeTaskError(w, ErrForbidden)
+		return
+	}
 	id := r.PathValue("id")
 	if err := h.Store.RollbackImportBatch(r.Context(), id, actorOf(r)); err != nil {
 		writeTaskError(w, err)

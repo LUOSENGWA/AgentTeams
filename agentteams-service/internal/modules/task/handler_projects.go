@@ -48,6 +48,10 @@ func (h *Handler) createTask(w http.ResponseWriter, r *http.Request) {
 	if body.ID == "" {
 		body.ID = NewID()
 	}
+	if err := h.authorizeProject(r.Context(), r, body.ProjectUID, true); err != nil {
+		writeTaskError(w, err)
+		return
+	}
 	a := actorOf(r)
 	t, err := h.Store.Create(r.Context(), &Task{
 		ID: body.ID, ProjectUID: body.ProjectUID, ExecutingTeamID: body.ExecutingTeamID,
@@ -77,6 +81,10 @@ func (h *Handler) reassign(w http.ResponseWriter, r *http.Request) {
 		writeTaskError(w, err)
 		return
 	}
+	if err := h.authorizeTask(r.Context(), r, r.PathValue("id"), true); err != nil {
+		writeTaskError(w, err)
+		return
+	}
 	t, err := h.Store.ReassignTask(r.Context(), r.PathValue("id"), body.AssigneeType, body.AssigneeID, or, actorOf(r))
 	if err != nil {
 		writeTaskError(w, err)
@@ -101,6 +109,12 @@ func (h *Handler) createProject(w http.ResponseWriter, r *http.Request) {
 	if body.UID == "" {
 		body.UID = NewID()
 	}
+	if h.ACL != nil {
+		if err := h.ACL.AuthorizeCreateProject(CallerFromRequest(r), body.OwnerTeamID); err != nil {
+			writeTaskError(w, err)
+			return
+		}
+	}
 	p, err := h.Store.CreateProject(r.Context(), &Project{
 		UID: body.UID, Key: body.Key, OwnerScope: body.OwnerScope, OwnerTeamID: body.OwnerTeamID, Name: body.Name,
 	}, actorOf(r))
@@ -114,7 +128,20 @@ func (h *Handler) createProject(w http.ResponseWriter, r *http.Request) {
 // listProjects serves GET /projects.
 func (h *Handler) listProjects(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	list, err := h.Store.ListProjects(r.Context(), r.URL.Query().Get("owner_scope"), r.URL.Query().Get("owner_team_id"), r.URL.Query().Get("status"), limit)
+	caller := CallerFromRequest(r)
+	ownerTeam := r.URL.Query().Get("owner_team_id")
+	if h.ACL != nil && !caller.IsAdmin() {
+		if caller.TeamUID == "" {
+			writeTaskError(w, ErrForbidden)
+			return
+		}
+		if ownerTeam != "" && ownerTeam != caller.TeamUID {
+			writeTaskError(w, ErrForbidden)
+			return
+		}
+		ownerTeam = caller.TeamUID
+	}
+	list, err := h.Store.ListProjects(r.Context(), r.URL.Query().Get("owner_scope"), ownerTeam, r.URL.Query().Get("status"), limit)
 	if err != nil {
 		writeTaskError(w, err)
 		return
@@ -149,6 +176,10 @@ func (h *Handler) projectAction(w http.ResponseWriter, r *http.Request, action s
 	}
 	or, err := parseIfMatch(r)
 	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	if err := h.authorizeProject(r.Context(), r, r.PathValue("uid"), true); err != nil {
 		writeTaskError(w, err)
 		return
 	}
