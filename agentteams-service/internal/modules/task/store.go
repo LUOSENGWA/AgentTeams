@@ -22,6 +22,12 @@ var (
 	ErrMissingSubmission = errors.New("task: submit requires a submission id")
 	// ErrMissingReason marks a block without a reason.
 	ErrMissingReason = errors.New("task: block requires a reason")
+	// ErrCancelReasonRequired marks a cancel without a reason (upstream
+	// cancel_task always carries a durable, audited reason).
+	ErrCancelReasonRequired = errors.New("task: cancel requires a reason")
+	// ErrCancellationConflict marks a retry that does not match the
+	// committed cancellation (upstream cancellation_conflict).
+	ErrCancellationConflict = errors.New("task: cancellation conflicts with existing cancellation")
 	// ErrLeaseHeld marks a claim on a live lease held by another holder.
 	ErrLeaseHeld = errors.New("task: lease held by another holder")
 	// ErrLeaseExpired marks a submit from an expired lease.
@@ -30,34 +36,37 @@ var (
 
 // Task is the business row read and written by the store.
 type Task struct {
-	ID              string
-	ProjectUID      string
-	ExecutingTeamID string
-	Title           string
-	Description     string
-	Status          State
-	Priority        int
-	AssigneeType    string
-	AssigneeID      string
-	CreatorType     string
-	CreatorID       string
-	BlockedReason   string
-	SubmissionID    string
-	LeaseID         string
-	LeaseHolderType string
-	LeaseHolderID   string
-	LeaseUntil      time.Time
-	Attempt         int64
-	Version         int64
-	DecisionClass   string
-	SubmittedByType string
-	SubmittedByID   string
-	SubmittedAt     time.Time
-	ResultStatus    string
-	ResultJSON      json.RawMessage
-	ResultDigest    string
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
+	ID                string
+	ProjectUID        string
+	ExecutingTeamID   string
+	Title             string
+	Description       string
+	Status            State
+	Priority          int
+	AssigneeType      string
+	AssigneeID        string
+	CreatorType       string
+	CreatorID         string
+	BlockedReason     string
+	SubmissionID      string
+	LeaseID           string
+	LeaseHolderType   string
+	LeaseHolderID     string
+	LeaseUntil        time.Time
+	Attempt           int64
+	Version           int64
+	DecisionClass     string
+	SubmittedByType   string
+	SubmittedByID     string
+	SubmittedAt       time.Time
+	CancelReason      string
+	ReplacementTaskID string
+	CancelledAt       time.Time
+	ResultStatus      string
+	ResultJSON        json.RawMessage
+	ResultDigest      string
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
 }
 
 // Actor carries the caller identity written to events and audit rows.
@@ -91,7 +100,11 @@ type TransitionOpts struct {
 	ResultStatus  string
 	ResultJSON    json.RawMessage
 	AcceptanceRef string
-	// ProtocolEnforce toggles the upstream W2 review/decision gates.
+	// ReplacementTaskID is the optional replacement for a cancelled task
+	// (upstream cancel_task replacementTaskId).
+	ReplacementTaskID string
+	// ProtocolEnforce toggles the upstream W2 review/decision gates and
+	// submission-identity fences on cancellation.
 	ProtocolEnforce bool
 	// UnblockKind/UnblockRef/UnblockAt are recorded when a task is blocked
 	// with an L1 unblock condition (dependency|approval|attention|time).
@@ -119,7 +132,7 @@ func (s *Store) now() time.Time {
 	return time.Now().UTC()
 }
 
-const taskColumns = "id, project_uid, executing_team_id, title, description, status, priority, assignee_type, assignee_id, creator_type, creator_id, blocked_reason, submission_id, attempt, version, COALESCE(decision_class,''), COALESCE(submitted_by_type,''), COALESCE(submitted_by_id,''), submitted_at, COALESCE(result_status,''), COALESCE(result_json,'null'), COALESCE(result_digest,''), created_at, updated_at, lease_id, lease_holder_type, lease_holder_id, lease_until"
+const taskColumns = "id, project_uid, executing_team_id, title, description, status, priority, assignee_type, assignee_id, creator_type, creator_id, blocked_reason, submission_id, attempt, version, COALESCE(decision_class,''), COALESCE(submitted_by_type,''), COALESCE(submitted_by_id,''), submitted_at, COALESCE(result_status,''), COALESCE(result_json,'null'), COALESCE(result_digest,''), COALESCE(cancel_reason,''), COALESCE(replacement_task_id,''), cancelled_at, created_at, updated_at, lease_id, lease_holder_type, lease_holder_id, lease_until"
 
 // Create inserts a planned task and its first event in one transaction.
 func (s *Store) Create(ctx context.Context, t *Task, a Actor) (*Task, error) {
@@ -229,6 +242,16 @@ func (s *Store) Transition(ctx context.Context, id string, action Action, a Acto
 			result = t
 			return nil
 		}
+		// Committed-cancellation retry: the exact same reason + replacement
+		// is an idempotent success; anything else is a conflict (upstream
+		// cancellation_conflict).
+		if action == ActionCancel && t.Status == StateCancelled {
+			if strings.TrimSpace(o.Reason) == t.CancelReason && strings.TrimSpace(o.ReplacementTaskID) == t.ReplacementTaskID {
+				result = t
+				return nil
+			}
+			return ErrCancellationConflict
+		}
 		if o.ExpectedVersion != 0 && t.Version != o.ExpectedVersion {
 			return fmt.Errorf("task: transition %q: %w", id, ErrVersionConflict)
 		}
@@ -249,6 +272,24 @@ func (s *Store) Transition(ctx context.Context, id string, action Action, a Acto
 		if action == ActionAccept {
 			if err := s.protocolAcceptGate(ctx, t, o); err != nil {
 				return err
+			}
+		}
+		if action == ActionCancel {
+			o.Reason = strings.TrimSpace(o.Reason)
+			if o.Reason == "" {
+				return ErrCancelReasonRequired
+			}
+			o.ReplacementTaskID = strings.TrimSpace(o.ReplacementTaskID)
+			if len(o.ReplacementTaskID) > 64 || strings.ContainsAny(o.ReplacementTaskID, " \t\n") {
+				return fmt.Errorf("task: cancel: invalid replacement_task_id")
+			}
+			if o.ProtocolEnforce && t.SubmissionID != "" {
+				if o.SubmissionID == "" {
+					return ErrSubmissionIdentityRequired
+				}
+				if o.SubmissionID != t.SubmissionID {
+					return ErrSubmissionIdentityMismatch
+				}
 			}
 		}
 		switch action {
@@ -287,8 +328,12 @@ func (s *Store) Transition(ctx context.Context, id string, action Action, a Acto
 				return ErrDependencyNotSatisfied
 			}
 		}
+		blockedReasonArg := nullStr(o.Reason)
+		if action == ActionCancel {
+			blockedReasonArg = nil
+		}
 		res, err := tx.ExecContext(ctx, `UPDATE tasks SET status = ?, version = version + 1, updated_at = ?, submission_id = COALESCE(?, submission_id), blocked_reason = COALESCE(?, blocked_reason), lease_id = NULL, lease_holder_type = NULL, lease_holder_id = NULL, lease_until = NULL WHERE id = ? AND version = ?`,
-			string(next), now, nullStr(o.SubmissionID), nullStr(o.Reason), id, t.Version)
+			string(next), now, nullStr(o.SubmissionID), blockedReasonArg, id, t.Version)
 		if err != nil {
 			return fmt.Errorf("task: transition %q update: %w", id, err)
 		}
@@ -298,6 +343,15 @@ func (s *Store) Transition(ctx context.Context, id string, action Action, a Acto
 		}
 		if n == 0 {
 			return fmt.Errorf("task: transition %q: %w", id, ErrVersionConflict)
+		}
+		if action == ActionCancel {
+			if _, err := tx.ExecContext(ctx, "UPDATE tasks SET cancel_reason = ?, replacement_task_id = ?, cancelled_at = ? WHERE id = ?", o.Reason, nullStr(o.ReplacementTaskID), now, id); err != nil {
+				return fmt.Errorf("task: transition %q cancel fields: %w", id, err)
+			}
+			t.CancelReason, t.ReplacementTaskID, t.CancelledAt = o.Reason, o.ReplacementTaskID, now
+			if err := s.propagateCancellation(ctx, tx, t, a, now); err != nil {
+				return err
+			}
 		}
 		if action == ActionSubmit {
 			if _, err := tx.ExecContext(ctx, "UPDATE tasks SET result_status = ?, result_json = ?, result_digest = ?, submitted_by_type = ?, submitted_by_id = ?, submitted_at = ? WHERE id = ?",
@@ -425,8 +479,10 @@ func scanTask(r rowScanner) (*Task, error) {
 	var leaseUntil, submittedAt sql.NullTime
 	var decisionClass, submittedByType, submittedByID, resultStatus, resultDigest sql.NullString
 	var resultJSON []byte
+	var cancelReason, replacementTaskID sql.NullString
+	var cancelledAt sql.NullTime
 	var status string
-	err := r.Scan(&t.ID, &t.ProjectUID, &execTeam, &t.Title, &desc, &status, &t.Priority, &at, &aid, &ct, &cid, &blocked, &submission, &t.Attempt, &t.Version, &decisionClass, &submittedByType, &submittedByID, &submittedAt, &resultStatus, &resultJSON, &resultDigest, &t.CreatedAt, &t.UpdatedAt, &leaseID, &leaseHT, &leaseHI, &leaseUntil)
+	err := r.Scan(&t.ID, &t.ProjectUID, &execTeam, &t.Title, &desc, &status, &t.Priority, &at, &aid, &ct, &cid, &blocked, &submission, &t.Attempt, &t.Version, &decisionClass, &submittedByType, &submittedByID, &submittedAt, &resultStatus, &resultJSON, &resultDigest, &cancelReason, &replacementTaskID, &cancelledAt, &t.CreatedAt, &t.UpdatedAt, &leaseID, &leaseHT, &leaseHI, &leaseUntil)
 	if err != nil {
 		return nil, err
 	}
@@ -436,6 +492,10 @@ func scanTask(r rowScanner) (*Task, error) {
 	t.BlockedReason, t.SubmissionID = blocked.String, submission.String
 	t.DecisionClass, t.SubmittedByType, t.SubmittedByID = decisionClass.String, submittedByType.String, submittedByID.String
 	t.ResultStatus, t.ResultDigest = resultStatus.String, resultDigest.String
+	t.CancelReason, t.ReplacementTaskID = cancelReason.String, replacementTaskID.String
+	if cancelledAt.Valid {
+		t.CancelledAt = cancelledAt.Time
+	}
 	if len(resultJSON) > 0 && string(resultJSON) != "null" {
 		t.ResultJSON = append(json.RawMessage(nil), resultJSON...)
 	}
@@ -695,4 +755,62 @@ func (s *Store) Renew(ctx context.Context, id, holderType, holderID string, ttl 
 		return nil, err
 	}
 	return result, nil
+}
+
+// propagateCancellation marks tasks that depend on a now-cancelled task:
+// not-yet-started dependents become blocked (terminal, needs_reconcile),
+// already-started dependents stay in their state but are flagged
+// needs_reconcile; the dependency edges become blocked (upstream 1634).
+func (s *Store) propagateCancellation(ctx context.Context, tx *sql.Tx, cancelled *Task, a Actor, now time.Time) error {
+	rows, err := tx.QueryContext(ctx, `SELECT t.id, t.status FROM tasks t JOIN task_dependencies d ON d.task_id = t.id WHERE d.depends_on_task_id = ? AND d.state = 'pending' FOR UPDATE`, cancelled.ID)
+	if err != nil {
+		return fmt.Errorf("task: cancel dependents: %w", err)
+	}
+	type dep struct {
+		id     string
+		status State
+	}
+	var deps []dep
+	for rows.Next() {
+		var d dep
+		var st string
+		if err := rows.Scan(&d.id, &st); err != nil {
+			rows.Close()
+			return fmt.Errorf("task: cancel dependents scan: %w", err)
+		}
+		d.status = State(st)
+		deps = append(deps, d)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	for _, d := range deps {
+		next := d.status
+		blockedReason := any(nil)
+		needsReconcile := 1
+		switch d.status {
+		case StatePlanned, StatePrepared:
+			next = StateBlocked
+			blockedReason = "dependency cancelled"
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET status = ?, blocked_reason = COALESCE(?, blocked_reason), needs_reconcile = ?, version = version + 1, updated_at = ?, lease_id = NULL, lease_holder_type = NULL, lease_holder_id = NULL, lease_until = NULL WHERE id = ?`, string(next), blockedReason, needsReconcile, now, d.id); err != nil {
+			return fmt.Errorf("task: cancel dependent %s: %w", d.id, err)
+		}
+		depTask, err := scanTask(tx.QueryRowContext(ctx, "SELECT "+taskColumns+" FROM tasks WHERE id = ?", d.id))
+		if err != nil {
+			return fmt.Errorf("task: cancel dependent reload: %w", err)
+		}
+		if err := insertEvent(ctx, tx, depTask, d.status, next, "task.dependency_cancelled", ActionCancel, a, "", now); err != nil {
+			return err
+		}
+		if err := insertTaskOutbox(ctx, tx, depTask, "task.dependency_cancelled", map[string]any{"action": "cancel", "dependency_task_id": cancelled.ID}, now); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE task_dependencies SET state = 'blocked', updated_at = ? WHERE depends_on_task_id = ? AND state = 'pending'`, now, cancelled.ID); err != nil {
+		return fmt.Errorf("task: cancel dependency edges: %w", err)
+	}
+	return nil
 }
