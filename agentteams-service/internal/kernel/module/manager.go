@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"syscall"
@@ -50,6 +51,11 @@ type Manager struct {
 	// Recorder, when set, persists install/activate/rollback state to
 	// ops.module_versions.
 	Recorder Recorder
+	// KernelVersion overrides the requires[agentteams-service] target.
+	KernelVersion string
+	// AllowedChannels enforces the alpha/beta/stable allowlist (empty =
+	// all channels allowed).
+	AllowedChannels []string
 }
 
 func (m *Manager) now() time.Time {
@@ -123,6 +129,19 @@ func (m *Manager) Install(ctx context.Context, bundleDir, manifestPath string) (
 			return nil, err
 		}
 	}
+	if err := man.CheckPlatform(runtime.GOOS, runtime.GOARCH); err != nil {
+		return nil, err
+	}
+	kernelVersion := m.KernelVersion
+	if kernelVersion == "" {
+		kernelVersion = KernelVersion
+	}
+	if err := CheckRequires(man.Requires, kernelVersion); err != nil {
+		return nil, err
+	}
+	if err := man.CheckChannel(m.AllowedChannels); err != nil {
+		return nil, err
+	}
 	if err := man.Verify(bundleDir); err != nil {
 		return nil, err
 	}
@@ -155,6 +174,10 @@ func (m *Manager) Install(ctx context.Context, bundleDir, manifestPath string) (
 			}
 		}
 		if err := man.Verify(tmp); err != nil {
+			_ = os.RemoveAll(tmp)
+			return err
+		}
+		if err := man.RunMigrations(ctx, tmp); err != nil {
 			_ = os.RemoveAll(tmp)
 			return err
 		}

@@ -234,7 +234,10 @@ func run(args []string) int {
 		if cfg.InternalToken == "" {
 			lg.Warn("modules enabled without internal token; module endpoints not mounted")
 		} else {
-			mgr := &module.Manager{Root: cfg.ModulesDir}
+			mgr := &module.Manager{Root: cfg.ModulesDir, AllowedChannels: cfg.ModulesChannels}
+			if pools.Ops != nil {
+				mgr.Recorder = &module.SQLRecorder{DB: pools.Ops}
+			}
 			if cfg.ModulesTrustedKey != "" {
 				key, err := module.LoadPublicKey(cfg.ModulesTrustedKey)
 				if err != nil {
