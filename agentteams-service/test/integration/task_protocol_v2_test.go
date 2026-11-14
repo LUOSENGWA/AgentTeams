@@ -1,0 +1,71 @@
+//go:build integration
+
+package integration
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/task"
+)
+
+func TestProtocolV2ReviewAndResultFences(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newTaskStore(t)
+	const project = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+	if _, err := s.CreateProject(ctx, &task.Project{UID: project, Key: "pv2", Name: "PV2", OwnerScope: "team", OwnerTeamID: "01ARZ3NDEKTSV4RRFFQ69G5FAA"}, task.Actor{Type: "system", ID: "admin"}); err != nil {
+		t.Fatal(err)
+	}
+	h := &task.Handler{Store: s, ProtocolEnforce: true}
+	mux := http.NewServeMux()
+	h.Register(mux)
+	ts := httptest.NewServer(mux)
+	t.Cleanup(ts.Close)
+	hdr := func(actor string) map[string]string {
+		return map[string]string{"X-Atf-Actor-Type": "worker", "X-Atf-Actor": actor, "Content-Type": "application/json"}
+	}
+	code, body := httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks", `{"project_uid":"`+project+`","title":"PV2 task","decision_class":"r1"}`, nil)
+	if code != http.StatusCreated {
+		t.Fatalf("create = %d %v", code, body)
+	}
+	id, _ := body["id"].(string)
+	if code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id+"/start", "", hdr("w1")); code != http.StatusOK {
+		t.Fatalf("start = %d %v", code, body)
+	}
+	submit := `{"submission_id":"sub1","result_status":"SUCCESS","result":{"status":"SUCCESS","summary":"done"}}`
+	if code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id+"/submit", submit, hdr("w1")); code != http.StatusOK {
+		t.Fatalf("submit = %d %v", code, body)
+	}
+	accept := `{"submission_id":"sub1","result_status":"SUCCESS"}`
+	if code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id+"/accept", accept, hdr("critic1")); code != http.StatusConflict {
+		t.Fatalf("accept without review = %d %v", code, body)
+	}
+	if e, _ := body["error"].(map[string]any); e["code"] != "review_missing" {
+		t.Fatalf("review gate code = %v", body)
+	}
+	if code, _ = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id+"/reviews", `{"verdict":"pass"}`, hdr("w1")); code != http.StatusForbidden {
+		t.Fatalf("self review = %d", code)
+	}
+	if code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id+"/reviews", `{"verdict":"pass"}`, hdr("critic1")); code != http.StatusOK {
+		t.Fatalf("review = %d %v", code, body)
+	}
+	if code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id+"/accept", accept, hdr("critic1")); code != http.StatusConflict {
+		t.Fatalf("r1 approval gate = %d %v", code, body)
+	}
+	if e, _ := body["error"].(map[string]any); e["code"] != "approval_required" {
+		t.Fatalf("approval gate code = %v", body)
+	}
+	// result status fence
+	if code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id+"/accept", `{"submission_id":"sub1","result_status":"BLOCKED"}`, hdr("critic1")); code != http.StatusConflict {
+		t.Fatalf("status fence = %d %v", code, body)
+	}
+	// seed the approved r1 acceptance approval, then accept
+	if _, err := s.DB.ExecContext(ctx, "INSERT INTO approvals (approval_id, subject_type, subject_id, action, requested_by_uid, status, version, created_at) VALUES ('appr1', 'task', ?, 'accept', 'h1', 'approved', 1, NOW(6))", id); err != nil {
+		t.Fatal(err)
+	}
+	if code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id+"/accept", accept, hdr("critic1")); code != http.StatusOK {
+		t.Fatalf("accept = %d %v", code, body)
+	}
+}

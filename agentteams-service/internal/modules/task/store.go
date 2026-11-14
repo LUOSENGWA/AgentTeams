@@ -49,6 +49,13 @@ type Task struct {
 	LeaseUntil      time.Time
 	Attempt         int64
 	Version         int64
+	DecisionClass   string
+	SubmittedByType string
+	SubmittedByID   string
+	SubmittedAt     time.Time
+	ResultStatus    string
+	ResultJSON      json.RawMessage
+	ResultDigest    string
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
 }
@@ -79,6 +86,13 @@ type TransitionOpts struct {
 	Reason          string
 	ApprovalID      string
 	IdempotencyKey  string
+	// ResultStatus/ResultJSON/AcceptanceRef carry the submission/acceptance
+	// payloads (upstream W2 result fences).
+	ResultStatus  string
+	ResultJSON    json.RawMessage
+	AcceptanceRef string
+	// ProtocolEnforce toggles the upstream W2 review/decision gates.
+	ProtocolEnforce bool
 	// UnblockKind/UnblockRef/UnblockAt are recorded when a task is blocked
 	// with an L1 unblock condition (dependency|approval|attention|time).
 	UnblockKind string
@@ -105,21 +119,27 @@ func (s *Store) now() time.Time {
 	return time.Now().UTC()
 }
 
-const taskColumns = "id, project_uid, executing_team_id, title, description, status, priority, assignee_type, assignee_id, creator_type, creator_id, blocked_reason, submission_id, attempt, version, created_at, updated_at, lease_id, lease_holder_type, lease_holder_id, lease_until"
+const taskColumns = "id, project_uid, executing_team_id, title, description, status, priority, assignee_type, assignee_id, creator_type, creator_id, blocked_reason, submission_id, attempt, version, COALESCE(decision_class,''), COALESCE(submitted_by_type,''), COALESCE(submitted_by_id,''), submitted_at, COALESCE(result_status,''), COALESCE(result_json,'null'), COALESCE(result_digest,''), created_at, updated_at, lease_id, lease_holder_type, lease_holder_id, lease_until"
 
 // Create inserts a planned task and its first event in one transaction.
 func (s *Store) Create(ctx context.Context, t *Task, a Actor) (*Task, error) {
 	if t == nil || strings.TrimSpace(t.ID) == "" || strings.TrimSpace(t.ProjectUID) == "" || strings.TrimSpace(t.Title) == "" {
 		return nil, errors.New("task: create: id, project_uid and title are required")
 	}
+	if err := validateDecisionClass(t.DecisionClass); err != nil {
+		return nil, err
+	}
+	if t.DecisionClass == "" {
+		t.DecisionClass = DefaultDecisionClass
+	}
 	now := s.now()
 	t.Status = StatePlanned
 	t.Version = 1
 	t.CreatedAt, t.UpdatedAt = now, now
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO tasks (id, project_uid, executing_team_id, title, description, status, priority, assignee_type, assignee_id, creator_type, creator_id, version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+		_, err := tx.ExecContext(ctx, `INSERT INTO tasks (id, project_uid, executing_team_id, title, description, status, priority, assignee_type, assignee_id, creator_type, creator_id, decision_class, version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
 			t.ID, t.ProjectUID, nullStr(t.ExecutingTeamID), t.Title, nullStr(t.Description), string(t.Status), t.Priority,
-			nullStr(t.AssigneeType), nullStr(t.AssigneeID), nullStr(t.CreatorType), nullStr(t.CreatorID), now, now)
+			nullStr(t.AssigneeType), nullStr(t.AssigneeID), nullStr(t.CreatorType), nullStr(t.CreatorID), t.DecisionClass, now, now)
 		if err != nil {
 			return fmt.Errorf("task: create %q: %w", t.ID, err)
 		}
@@ -216,6 +236,21 @@ func (s *Store) Transition(ctx context.Context, id string, action Action, a Acto
 			return fmt.Errorf("task: transition %q: %w", id, ErrLeaseExpired)
 		}
 		var next State
+		if action == ActionSubmit {
+			if o.ResultStatus, err = ValidateResultStatus(o.ResultStatus); err != nil {
+				return err
+			}
+			if len(o.ResultJSON) == 0 {
+				o.ResultJSON = json.RawMessage(`{}`)
+			}
+			t.ResultStatus, t.ResultJSON, t.ResultDigest = o.ResultStatus, o.ResultJSON, ResultDigest(o.ResultJSON)
+			t.SubmittedByType, t.SubmittedByID, t.SubmittedAt = a.Type, a.ID, s.now()
+		}
+		if action == ActionAccept {
+			if err := s.protocolAcceptGate(ctx, t, o); err != nil {
+				return err
+			}
+		}
 		switch action {
 		case ActionRestore:
 			approvalErr := checkRestoreApproval(ctx, tx, id, o.ApprovalID)
@@ -263,6 +298,12 @@ func (s *Store) Transition(ctx context.Context, id string, action Action, a Acto
 		}
 		if n == 0 {
 			return fmt.Errorf("task: transition %q: %w", id, ErrVersionConflict)
+		}
+		if action == ActionSubmit {
+			if _, err := tx.ExecContext(ctx, "UPDATE tasks SET result_status = ?, result_json = ?, result_digest = ?, submitted_by_type = ?, submitted_by_id = ?, submitted_at = ? WHERE id = ?",
+				t.ResultStatus, []byte(t.ResultJSON), t.ResultDigest, nullStr(t.SubmittedByType), nullStr(t.SubmittedByID), t.SubmittedAt, id); err != nil {
+				return fmt.Errorf("task: transition %q result fence: %w", id, err)
+			}
 		}
 		if action == ActionAccept {
 			if _, err := tx.ExecContext(ctx, `UPDATE task_dependencies SET state = 'satisfied', updated_at = ? WHERE depends_on_task_id = ? AND state = 'pending'`, now, id); err != nil {
@@ -381,9 +422,11 @@ func scanTask(r rowScanner) (*Task, error) {
 	var t Task
 	var execTeam, desc, at, aid, ct, cid, blocked, submission sql.NullString
 	var leaseID, leaseHT, leaseHI sql.NullString
-	var leaseUntil sql.NullTime
+	var leaseUntil, submittedAt sql.NullTime
+	var decisionClass, submittedByType, submittedByID, resultStatus, resultDigest sql.NullString
+	var resultJSON []byte
 	var status string
-	err := r.Scan(&t.ID, &t.ProjectUID, &execTeam, &t.Title, &desc, &status, &t.Priority, &at, &aid, &ct, &cid, &blocked, &submission, &t.Attempt, &t.Version, &t.CreatedAt, &t.UpdatedAt, &leaseID, &leaseHT, &leaseHI, &leaseUntil)
+	err := r.Scan(&t.ID, &t.ProjectUID, &execTeam, &t.Title, &desc, &status, &t.Priority, &at, &aid, &ct, &cid, &blocked, &submission, &t.Attempt, &t.Version, &decisionClass, &submittedByType, &submittedByID, &submittedAt, &resultStatus, &resultJSON, &resultDigest, &t.CreatedAt, &t.UpdatedAt, &leaseID, &leaseHT, &leaseHI, &leaseUntil)
 	if err != nil {
 		return nil, err
 	}
@@ -391,6 +434,14 @@ func scanTask(r rowScanner) (*Task, error) {
 	t.AssigneeType, t.AssigneeID = at.String, aid.String
 	t.CreatorType, t.CreatorID = ct.String, cid.String
 	t.BlockedReason, t.SubmissionID = blocked.String, submission.String
+	t.DecisionClass, t.SubmittedByType, t.SubmittedByID = decisionClass.String, submittedByType.String, submittedByID.String
+	t.ResultStatus, t.ResultDigest = resultStatus.String, resultDigest.String
+	if len(resultJSON) > 0 && string(resultJSON) != "null" {
+		t.ResultJSON = append(json.RawMessage(nil), resultJSON...)
+	}
+	if submittedAt.Valid {
+		t.SubmittedAt = submittedAt.Time
+	}
 	t.LeaseID, t.LeaseHolderType, t.LeaseHolderID = leaseID.String, leaseHT.String, leaseHI.String
 	if leaseUntil.Valid {
 		t.LeaseUntil = leaseUntil.Time

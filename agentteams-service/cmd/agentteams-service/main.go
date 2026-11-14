@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -209,7 +210,7 @@ func run(args []string) int {
 					Env: []string{
 						"MODULE_ID=taskforge", "MODULE_SOCKET=" + socket, "MODULE_INTERNAL_TOKEN=" + token,
 						"TASKFORGE_WORK_DSN=" + cfg.WorkDSN, "TASKFORGE_OPS_DSN=" + cfg.OpsDSN,
-						"TASKFORGE_LOG_LEVEL=" + cfg.LogLevel,
+						"TASKFORGE_LOG_LEVEL=" + cfg.LogLevel, "TASKFORGE_PROTOCOL_ENFORCE=" + strconv.FormatBool(cfg.ProtocolEnforce),
 					},
 					ReadyTimeout: time.Minute, MaxRestarts: 3,
 				}
@@ -224,7 +225,7 @@ func run(args []string) int {
 				internalMux.HandleFunc("GET /internal/v1/modules", sup.StatusHandler())
 				lg.Info("taskforge supervised (UDS)", "socket", socket)
 			} else {
-				taskHandler := &task.Handler{Store: taskStore, Log: lg.With("component", "task"), ACL: task.NewACLEvaluator(taskStore)}
+				taskHandler := &task.Handler{Store: taskStore, Log: lg.With("component", "task"), ACL: task.NewACLEvaluator(taskStore), ProtocolEnforce: cfg.ProtocolEnforce}
 				taskHandler.RegisterAt(internalMux, "/internal/v1")
 			}
 			if pools.Ops != nil {

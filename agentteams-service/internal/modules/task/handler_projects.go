@@ -40,6 +40,7 @@ func (h *Handler) createTask(w http.ResponseWriter, r *http.Request) {
 		Priority        int    `json:"priority"`
 		AssigneeType    string `json:"assignee_type"`
 		AssigneeID      string `json:"assignee_id"`
+		DecisionClass   string `json:"decision_class"`
 	}
 	if err := decodeBody(r, &body); err != nil {
 		writeTaskError(w, err)
@@ -56,7 +57,7 @@ func (h *Handler) createTask(w http.ResponseWriter, r *http.Request) {
 	t, err := h.Store.Create(r.Context(), &Task{
 		ID: body.ID, ProjectUID: body.ProjectUID, ExecutingTeamID: body.ExecutingTeamID,
 		Title: body.Title, Description: body.Description, Priority: body.Priority,
-		AssigneeType: body.AssigneeType, AssigneeID: body.AssigneeID,
+		AssigneeType: body.AssigneeType, AssigneeID: body.AssigneeID, DecisionClass: body.DecisionClass,
 		CreatorType: a.Type, CreatorID: a.ID,
 	}, a)
 	if err != nil {

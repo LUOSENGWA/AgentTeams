@@ -1,0 +1,184 @@
+package task
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// Upstream TeamHarness W2 protocol errors (error-codes.json).
+var (
+	ErrReviewMissing              = errors.New("task: review record is required before accepting")
+	ErrReviewNotPassed            = errors.New("task: review verdict is not pass")
+	ErrSelfReview                 = errors.New("task: reviewer must differ from submitted_by")
+	ErrSubmissionIdentityRequired = errors.New("task: submission_id is required")
+	ErrSubmissionIdentityMismatch = errors.New("task: submission_id does not match the current submission")
+	ErrSubmissionConflict         = errors.New("task: submit_task conflicts with existing submission")
+	ErrResultStatusMismatch       = errors.New("task: result_status does not match the submitted result")
+	ErrResultDigestMismatch       = errors.New("task: persisted result digest does not match its result")
+	ErrMissingDecisionClass       = errors.New("task: decision_class is required (r1..r6)")
+	ErrUnknownDecisionClass       = errors.New("task: decision_class must be one of r1..r6")
+)
+
+var decisionClasses = map[string]bool{"r1": true, "r2": true, "r3": true, "r4": true, "r5": true, "r6": true}
+
+// DefaultDecisionClass is the upstream rule: an absent class reads as r4.
+const DefaultDecisionClass = "r4"
+
+func validateDecisionClass(v string) error {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return nil
+	}
+	if !decisionClasses[v] {
+		return ErrUnknownDecisionClass
+	}
+	return nil
+}
+
+func decisionClassOf(t *Task) string {
+	if t.DecisionClass == "" {
+		return DefaultDecisionClass
+	}
+	return t.DecisionClass
+}
+
+var allowedResultStatuses = map[string]bool{"SUCCESS": true, "SUCCESS_WITH_NOTES": true, "REVISION_NEEDED": true, "BLOCKED": true}
+
+// ValidateResultStatus defaults to SUCCESS and rejects unknown values.
+func ValidateResultStatus(v string) (string, error) {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		v = "SUCCESS"
+	}
+	if !allowedResultStatuses[v] {
+		return "", fmt.Errorf("%w: %s", ErrResultStatusMismatch, v)
+	}
+	return v, nil
+}
+
+// ResultDigest is the stable sha256 of the canonical result JSON. It is
+// canonicalized (unmarshal+marshal) because MySQL normalizes JSON column
+// bytes, so a digest over raw request bytes would not survive a round trip.
+func ResultDigest(raw json.RawMessage) string {
+	canonical := raw
+	var v any
+	if err := json.Unmarshal(raw, &v); err == nil {
+		if b, err := json.Marshal(v); err == nil {
+			canonical = b
+		}
+	}
+	sum := sha256.Sum256(canonical)
+	return hex.EncodeToString(sum[:])
+}
+
+// TaskReview is one work.task_reviews row.
+type TaskReview struct {
+	ReviewID   string
+	TaskID     string
+	ProjectUID string
+	Verdict    string
+	Reviewer   string
+	Note       string
+	CreatedAt  time.Time
+}
+
+// SetReview records the reviewer verdict for a submitted task (upstream
+// review_task): only submitted tasks, verdict pass|fail, reviewer must differ
+// from the submitter.
+func (s *Store) SetReview(ctx context.Context, taskID, verdict, note string, a Actor) (*TaskReview, error) {
+	verdict = strings.ToLower(strings.TrimSpace(verdict))
+	if verdict != "pass" && verdict != "fail" {
+		return nil, errors.New("task: verdict must be pass|fail")
+	}
+	t, err := s.Get(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	if t.Status != StateSubmitted {
+		return nil, fmt.Errorf("task: review %q: invalid transition (status %s)", taskID, t.Status)
+	}
+	if t.SubmittedByID != "" && (a.ID == t.SubmittedByID || a.OnBehalfOfID == t.SubmittedByID) {
+		return nil, ErrSelfReview
+	}
+	reviewer := a.Type + ":" + a.ID
+	if reviewer == ":" {
+		reviewer = NewID()
+	}
+	r := &TaskReview{ReviewID: NewID(), TaskID: taskID, ProjectUID: t.ProjectUID, Verdict: verdict, Reviewer: reviewer, Note: note, CreatedAt: s.now()}
+	err = s.withTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO task_reviews (review_id, task_id, project_uid, verdict, reviewer, reviewer_source, reviewer_team, note, scorecard_json, created_at) VALUES (?, ?, ?, ?, ?, 'runtime', NULL, ?, NULL, ?) ON DUPLICATE KEY UPDATE verdict = VALUES(verdict), reviewer = VALUES(reviewer), reviewer_source = VALUES(reviewer_source), note = VALUES(note), created_at = VALUES(created_at)",
+			r.ReviewID, taskID, nullStr(t.ProjectUID), verdict, reviewer, nullStr(note), r.CreatedAt); err != nil {
+			return fmt.Errorf("task: set review: %w", err)
+		}
+		if err := insertEvent(ctx, tx, t, t.Status, t.Status, "task.reviewed", Action("review"), a, "", r.CreatedAt); err != nil {
+			return err
+		}
+		return auditRecord(ctx, tx, t, a, "task.review", r.CreatedAt)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
+// GetReview reads the task review (nil when none).
+func (s *Store) GetReview(ctx context.Context, taskID string) (*TaskReview, error) {
+	var r TaskReview
+	err := s.DB.QueryRowContext(ctx, "SELECT review_id, task_id, COALESCE(project_uid,''), verdict, reviewer, COALESCE(note,''), created_at FROM task_reviews WHERE task_id = ?", taskID).
+		Scan(&r.ReviewID, &r.TaskID, &r.ProjectUID, &r.Verdict, &r.Reviewer, &r.Note, &r.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &r, nil
+}
+
+// protocolAcceptGate enforces the upstream W2 positive-acceptance gates.
+func (s *Store) protocolAcceptGate(ctx context.Context, t *Task, o TransitionOpts) error {
+	if !o.ProtocolEnforce {
+		return nil
+	}
+	r, err := s.GetReview(ctx, t.ID)
+	if err != nil {
+		return err
+	}
+	if r == nil {
+		return ErrReviewMissing
+	}
+	if r.Verdict != "pass" {
+		return ErrReviewNotPassed
+	}
+	if decisionClassOf(t) == "r1" {
+		var n int
+		if err := s.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM approvals WHERE subject_type = 'task' AND subject_id = ? AND action = 'accept' AND status = 'approved'", t.ID).Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 {
+			return ErrApprovalRequired
+		}
+	}
+	if strings.TrimSpace(o.SubmissionID) == "" {
+		return ErrSubmissionIdentityRequired
+	}
+	if t.SubmissionID != "" && o.SubmissionID != t.SubmissionID {
+		return ErrSubmissionIdentityMismatch
+	}
+	if o.ResultStatus != "" && t.ResultStatus != "" && o.ResultStatus != t.ResultStatus {
+		return ErrResultStatusMismatch
+	}
+	if t.ResultDigest != "" {
+		if len(t.ResultJSON) > 0 && ResultDigest(t.ResultJSON) != t.ResultDigest {
+			return ErrResultDigestMismatch
+		}
+	}
+	return nil
+}
