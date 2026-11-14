@@ -193,6 +193,25 @@ func TestTaskForgeGatewayE2E_ForwardingAndClaims(t *testing.T) {
 		t.Fatalf("forwarded headers = %v", hdr)
 	}
 
+	for _, tc := range []struct{ method, path, upstream string }{
+		{http.MethodPost, "/api/v1/tasks/t1/renew", "/internal/v1/tasks/t1/renew"},
+		{http.MethodPost, "/api/v1/tasks/t1/attention", "/internal/v1/tasks/t1/attention"},
+		{http.MethodGet, "/api/v1/tasks/t1/attention", "/internal/v1/tasks/t1/attention"},
+		{http.MethodPost, "/api/v1/tasks/t1/reviews", "/internal/v1/tasks/t1/reviews"},
+		{http.MethodGet, "/api/v1/tasks/t1/reviews", "/internal/v1/tasks/t1/reviews"},
+	} {
+		resp, body := e2eDo(t, ts, tc.method, tc.path, nil, map[string]string{"token": "1"})
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("%s status = %d body=%s", tc.path, resp.StatusCode, body)
+		}
+		stub.mu.Lock()
+		gotPath, gotMethod := stub.path, stub.method
+		stub.mu.Unlock()
+		if gotPath != tc.upstream || gotMethod != tc.method {
+			t.Fatalf("%s upstream = %s %s", tc.path, gotMethod, gotPath)
+		}
+	}
+
 	resp, _ = e2eDo(t, ts, http.MethodGet, "/api/v1/tasks/t1/timeline?limit=2", nil, map[string]string{"token": "1"})
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("timeline status = %d", resp.StatusCode)
