@@ -54,6 +54,7 @@ const (
 	EnvModulesEnabled       = EnvPrefix + "_MODULES_ENABLED"
 	EnvModulesDir           = EnvPrefix + "_MODULES_DIR"
 	EnvModulesTrustedKey    = EnvPrefix + "_MODULES_TRUSTED_KEY"
+	EnvModulesChannels      = EnvPrefix + "_MODULES_CHANNELS"
 	EnvLogLevel             = EnvPrefix + "_LOG_LEVEL"
 	EnvShutdownTimeout      = EnvPrefix + "_SHUTDOWN_TIMEOUT"
 )
@@ -144,6 +145,10 @@ type Config struct {
 	// ModulesTrustedKey is an optional base64 ed25519 public key path; when
 	// set, bundles must carry a valid bundle.sig.
 	ModulesTrustedKey string
+	// ModulesChannels restricts installable module channels (empty = all).
+	ModulesChannels []string
+	// ModulesChannelsRaw is the comma-separated flag/env input.
+	ModulesChannelsRaw string
 	// LogLevel is one of debug, info, warn, error.
 	LogLevel string
 	// ShutdownTimeout bounds graceful shutdown (HTTP drain + module stop + DB close).
@@ -190,6 +195,7 @@ func Load(args []string) (*Config, error) {
 	fs.BoolVar(&cfg.ModulesEnabled, "modules-enabled", cfg.ModulesEnabled, "expose the kernel module manager (env "+EnvModulesEnabled+")")
 	fs.StringVar(&cfg.ModulesDir, "modules-dir", cfg.ModulesDir, "module install root (env "+EnvModulesDir+")")
 	fs.StringVar(&cfg.ModulesTrustedKey, "modules-trusted-key", cfg.ModulesTrustedKey, "ed25519 public key for bundle signatures (env "+EnvModulesTrustedKey+")")
+	fs.StringVar(&cfg.ModulesChannelsRaw, "modules-channels", cfg.ModulesChannelsRaw, "allowed module channels, comma separated (env "+EnvModulesChannels+")")
 	fs.StringVar(&cfg.LogLevel, "log-level", cfg.LogLevel, "log level: debug|info|warn|error (env "+EnvLogLevel+")")
 	fs.DurationVar(&cfg.ShutdownTimeout, "shutdown-timeout", cfg.ShutdownTimeout, "graceful shutdown deadline (env "+EnvShutdownTimeout+")")
 
@@ -293,6 +299,14 @@ func Load(args []string) (*Config, error) {
 	}
 	if v, ok := envIfNotSet(explicit, "modules-trusted-key", EnvModulesTrustedKey); ok {
 		cfg.ModulesTrustedKey = v
+	}
+	if v, ok := envIfNotSet(explicit, "modules-channels", EnvModulesChannels); ok {
+		cfg.ModulesChannelsRaw = v
+	}
+	for _, ch := range strings.Split(cfg.ModulesChannelsRaw, ",") {
+		if ch = strings.TrimSpace(ch); ch != "" {
+			cfg.ModulesChannels = append(cfg.ModulesChannels, ch)
+		}
 	}
 	if v, ok := envIfNotSet(explicit, "log-level", EnvLogLevel); ok {
 		cfg.LogLevel = v
