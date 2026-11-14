@@ -579,7 +579,20 @@ func (s *Store) Artifacts(ctx context.Context, id string) ([]Artifact, error) {
 // Claim takes the task lease and moves the task to in_progress. A live lease
 // held by another holder returns ErrLeaseHeld; an expired lease may be
 // stolen. The same holder re-claiming a live lease is a no-op.
+const (
+	// Claim TTL contract (upstream claim-lease.json): 60s..3600s, default 300s.
+	MinClaimTTL     = 60 * time.Second
+	MaxClaimTTL     = 3600 * time.Second
+	DefaultClaimTTL = 300 * time.Second
+)
+
+// ErrInvalidLeaseTTL marks a claim TTL outside the contract bounds.
+var ErrInvalidLeaseTTL = errors.New("task: claim ttl must be between 60 and 3600 seconds")
+
 func (s *Store) Claim(ctx context.Context, id, holderType, holderID string, ttl time.Duration, expectedVersion int64, a Actor) (*Task, error) {
+	if ttl < MinClaimTTL || ttl > MaxClaimTTL {
+		return nil, ErrInvalidLeaseTTL
+	}
 	var result *Task
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
 		now := s.now()
