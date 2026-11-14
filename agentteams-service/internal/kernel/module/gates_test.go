@@ -107,7 +107,7 @@ func TestInstallGatesAndMigrations(t *testing.T) {
 		t.Fatalf("channel gate: %v", err)
 	}
 	m.AllowedChannels = nil
-	// migration command runs inside the staged version dir
+	// install only stages bytes; migrations run at activation time (55 §5)
 	dir, man = writeGateBundle(t, root, "pc", "1.0.3", func(b *BundleManifest) {
 		b.Migrations = &ModuleMigrations{Command: []string{"sh", "-c", "echo migrated > migration.txt"}}
 	})
@@ -115,15 +115,28 @@ func TestInstallGatesAndMigrations(t *testing.T) {
 	if err != nil {
 		t.Fatalf("install: %v", err)
 	}
+	if _, err := os.Stat(filepath.Join(inst.Path, "migration.txt")); !os.IsNotExist(err) {
+		t.Fatalf("install must not run migrations: %v", err)
+	}
+	if err := m.MigrateVersion(ctx, "pc", "1.0.3"); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
 	raw, err := os.ReadFile(filepath.Join(inst.Path, "migration.txt"))
 	if err != nil || string(raw) != "migrated\n" {
 		t.Fatalf("migration marker = %q, %v", raw, err)
 	}
-	// a failing migration aborts the install
+	if err := m.MigrateVersion(ctx, "pc", "1.0.3"); err != nil {
+		t.Fatalf("migrate retry: %v", err)
+	}
+	// a failing migration aborts activation, not installation
 	dir, man = writeGateBundle(t, root, "pc", "1.0.4", func(b *BundleManifest) {
 		b.Migrations = &ModuleMigrations{Command: []string{"sh", "-c", "exit 3"}}
 	})
-	if _, err := m.Install(ctx, dir, man); err == nil {
-		t.Fatalf("failing migration should abort")
+	inst, err = m.Install(ctx, dir, man)
+	if err != nil {
+		t.Fatalf("install 1.0.4: %v", err)
+	}
+	if err := m.MigrateVersion(ctx, "pc", inst.Version); err == nil {
+		t.Fatalf("failing migration should abort activation")
 	}
 }

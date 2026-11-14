@@ -16,7 +16,10 @@ import (
 // Handler serves /internal/v1/self/*.
 type Handler struct {
 	Manager *module.Manager
-	Log     *slog.Logger
+	// Upgrader runs the 55 §5 activation flow (lease/freeze/backup/migrate/
+	// health). When nil, Update falls back to install+activate (tests only).
+	Upgrader *module.Upgrader
+	Log      *slog.Logger
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -47,6 +50,21 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(body.BundleDir) == "" || strings.TrimSpace(body.ManifestPath) == "" {
 		writeErr(w, http.StatusBadRequest, "invalid_request", errors.New("bundle_dir and manifest_path are required"))
+		return
+	}
+	if h.Upgrader != nil {
+		res, err := h.Upgrader.Update(r.Context(), body.BundleDir, body.ManifestPath, body.Activate)
+		if err != nil {
+			if h.Log != nil {
+				h.Log.Warn("module update failed", "err", err)
+			}
+			writeErr(w, http.StatusConflict, "update_failed", err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"module": res.Module, "version": res.Version, "path": res.Path,
+			"installed": res.Installed, "activated": res.Activated, "migrated": res.Migrated,
+		})
 		return
 	}
 	inst, err := h.Manager.Install(r.Context(), body.BundleDir, body.ManifestPath)
