@@ -20,11 +20,11 @@ var ErrNotInstalled = errors.New("module: not installed")
 
 // Installed describes one installed module version.
 type Installed struct {
-	Module      string
-	Version     string
-	Path        string
-	Current     bool
-	InstalledAt time.Time
+	Module      string    `json:"module"`
+	Version     string    `json:"version"`
+	Path        string    `json:"path"`
+	Current     bool      `json:"current"`
+	InstalledAt time.Time `json:"installed_at"`
 }
 
 // installRecord is the per-version metadata written at install time.
