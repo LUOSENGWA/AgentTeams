@@ -32,6 +32,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/lease"
 	klog "github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/log"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/module"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/operations"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/outbox"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/uds"
 	cfgmod "github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/config"
@@ -218,6 +219,11 @@ func run(args []string) int {
 		verifier.Deny = claimsDenyAuditor(pools.Res, lg.With("component", "audit"))
 		guarded := task.BearerGuard(cfg.InternalToken, verifier.Middleware(internalMux))
 		api.Mount("/internal/v1/", guarded)
+	}
+
+	// Operation catalog (single source for HTTP/CLI/Skill).
+	if cfg.InternalToken != "" {
+		api.Mount("GET /internal/v1/operations", task.BearerGuard(cfg.InternalToken, http.HandlerFunc(operations.ServeHTTP)))
 	}
 
 	// Kernel module manager face (24/55): the controller triggers, the
