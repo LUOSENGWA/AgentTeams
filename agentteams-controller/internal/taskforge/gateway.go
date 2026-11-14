@@ -214,7 +214,7 @@ func skipForwardHeader(k string) bool {
 	// "P3p", "Te"), which is the form net/http stores them in.
 	switch k {
 	case "Connection", "Keep-Alive", "Transfer-Encoding", "Upgrade", "Trailer", "Te",
-		"Set-Cookie", "Location", "P3p", "Www-Authenticate", "Cache-Control",
+		"Content-Length", "Set-Cookie", "Location", "P3p", "Www-Authenticate", "Cache-Control",
 		"Content-Security-Policy", "X-Frame-Options":
 		return true
 	}
