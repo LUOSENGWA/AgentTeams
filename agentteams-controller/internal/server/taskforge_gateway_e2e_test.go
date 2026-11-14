@@ -96,7 +96,7 @@ func newStubTaskForge(t *testing.T) (*stubTaskForge, *httptest.Server) {
 	return s, up
 }
 
-func newTaskForgeE2E(t *testing.T, cutover bool) (*stubTaskForge, *httptest.Server) {
+func newTaskForgeE2E(t *testing.T, cutover, routesCutover bool) (*stubTaskForge, *httptest.Server) {
 	t.Helper()
 	stub, up := newStubTaskForge(t)
 	client, err := taskforge.NewClient(up.URL, e2eClaimsSecret)
@@ -116,6 +116,7 @@ func newTaskForgeE2E(t *testing.T, cutover bool) (*stubTaskForge, *httptest.Serv
 	srv := NewHTTPServer(":0", ServerDeps{
 		Client: k8s, Namespace: "default", KubeMode: "embedded",
 		AuthMw: mw, TaskForgeGateway: gw, TaskForgeTaskListCutover: cutover,
+		TaskForgeRoutesCutover:  routesCutover,
 		TaskForgeClaimsAudience: "agentteams-service",
 	})
 	ts := httptest.NewServer(srv.Mux)
@@ -148,7 +149,7 @@ func e2eDo(t *testing.T, ts *httptest.Server, method, path string, body io.Reade
 }
 
 func TestTaskForgeGatewayE2E_ForwardingAndClaims(t *testing.T) {
-	stub, ts := newTaskForgeE2E(t, true)
+	stub, ts := newTaskForgeE2E(t, true, false)
 
 	resp, body := e2eDo(t, ts, http.MethodGet, "/api/v1/taskforge/tasks?limit=5&evil=1&include=echo", nil, map[string]string{"token": "1", "X-Request-Id": "req-1"})
 	if resp.StatusCode != http.StatusCreated {
@@ -210,7 +211,7 @@ func TestTaskForgeGatewayE2E_ForwardingAndClaims(t *testing.T) {
 }
 
 func TestTaskForgeGatewayE2E_Guards(t *testing.T) {
-	stub, ts := newTaskForgeE2E(t, true)
+	stub, ts := newTaskForgeE2E(t, true, false)
 
 	// No bearer -> 401 before any upstream call.
 	calls := stub.calls.Load()
@@ -286,7 +287,7 @@ func TestTaskForgeGatewayE2E_Unhealthy(t *testing.T) {
 }
 
 func TestTaskForgeGatewayE2E_Status(t *testing.T) {
-	_, ts := newTaskForgeE2E(t, true)
+	_, ts := newTaskForgeE2E(t, true, false)
 	resp, body := e2eDo(t, ts, http.MethodGet, "/api/v1/runner-modules/taskforge/status", nil, map[string]string{"token": "1"})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d body=%s", resp.StatusCode, body)
@@ -301,3 +302,45 @@ func TestTaskForgeGatewayE2E_Status(t *testing.T) {
 }
 
 var _ = fmt.Sprintf
+
+func TestTaskForgeGatewayE2E_RoutesCutover(t *testing.T) {
+	stub, ts := newTaskForgeE2E(t, true, true)
+	resp, body := e2eDo(t, ts, http.MethodGet, "/api/v1/projects", nil, map[string]string{"token": "1"})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("list projects = %d body=%s", resp.StatusCode, body)
+	}
+	stub.mu.Lock()
+	path := stub.path
+	stub.mu.Unlock()
+	if path != "/internal/v1/projects" {
+		t.Fatalf("list projects path = %q", path)
+	}
+	resp, body = e2eDo(t, ts, http.MethodPost, "/api/v1/projects/p1/pause", strings.NewReader(`{"source":"user"}`), map[string]string{"token": "1"})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("pause = %d body=%s", resp.StatusCode, body)
+	}
+	stub.mu.Lock()
+	path = stub.path
+	stub.mu.Unlock()
+	if path != "/internal/v1/projects/p1/pause" {
+		t.Fatalf("pause path = %q", path)
+	}
+	if resp, body = e2eDo(t, ts, http.MethodPost, "/api/v1/tasks", strings.NewReader(`{"project_uid":"01ARZ3NDEKTSV4RRFFQ69G5FAV","title":"t"}`), map[string]string{"token": "1"}); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create task = %d body=%s", resp.StatusCode, body)
+	}
+	stub.mu.Lock()
+	path = stub.path
+	stub.mu.Unlock()
+	if path != "/internal/v1/tasks" {
+		t.Fatalf("create task path = %q", path)
+	}
+	if resp, body = e2eDo(t, ts, http.MethodPost, "/api/v1/tasks/t1/assign", strings.NewReader(`{"assignee_type":"worker","assignee_id":"w1"}`), map[string]string{"token": "1"}); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("assign = %d body=%s", resp.StatusCode, body)
+	}
+	stub.mu.Lock()
+	path = stub.path
+	stub.mu.Unlock()
+	if path != "/internal/v1/tasks/t1/assign" {
+		t.Fatalf("assign path = %q", path)
+	}
+}

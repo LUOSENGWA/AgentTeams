@@ -42,6 +42,7 @@ var resourceID = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 var queryWhitelist = map[string]bool{
 	"limit": true, "before": true, "after": true, "status": true, "include": true,
 	"project_uid": true, "subject_type": true, "subject_id": true,
+	"owner_scope": true, "owner_team_id": true, "kind": true,
 }
 
 func (g *Gateway) Handler() http.Handler {
@@ -64,6 +65,21 @@ func (g *Gateway) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/approvals", g.forward("GET", "/internal/v1/approvals"))
 	mux.HandleFunc("GET /api/v1/approvals/{id}", g.forward("GET", "/internal/v1/approvals/%s"))
 	mux.HandleFunc("POST /api/v1/approvals/{id}", g.decideApproval)
+	// T4b cutover routes: registered here so the double-mux path can reach
+	// the task module; the outer router only exposes them when the cutover
+	// flag is on.
+	mux.HandleFunc("GET /api/v1/projects", g.forward("GET", "/internal/v1/projects"))
+	mux.HandleFunc("POST /api/v1/projects", g.forward("POST", "/internal/v1/projects"))
+	mux.HandleFunc("GET /api/v1/projects/{id}", g.forward("GET", "/internal/v1/projects/%s"))
+	mux.HandleFunc("POST /api/v1/projects/{id}/pause", g.forward("POST", "/internal/v1/projects/%s/pause"))
+	mux.HandleFunc("POST /api/v1/projects/{id}/resume", g.forward("POST", "/internal/v1/projects/%s/resume"))
+	mux.HandleFunc("POST /api/v1/projects/{id}/complete", g.forward("POST", "/internal/v1/projects/%s/complete"))
+	mux.HandleFunc("POST /api/v1/projects/{id}/cancel", g.forward("POST", "/internal/v1/projects/%s/cancel"))
+	mux.HandleFunc("POST /api/v1/tasks", g.forward("POST", "/internal/v1/tasks"))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/prepare", g.forward("POST", "/internal/v1/tasks/%s/prepare"))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/assign", g.forward("POST", "/internal/v1/tasks/%s/assign"))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/start", g.forward("POST", "/internal/v1/tasks/%s/start"))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/reassign", g.forward("POST", "/internal/v1/tasks/%s/reassign"))
 	mux.HandleFunc("GET /api/v1/runner-modules/taskforge/status", g.status)
 	mux.HandleFunc("POST /api/v1/runner-modules/taskforge/update", g.forward("POST", "/internal/v1/self/update"))
 	return mux
