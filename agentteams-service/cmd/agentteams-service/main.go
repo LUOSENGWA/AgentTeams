@@ -12,13 +12,16 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -35,6 +38,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/notify"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/operations"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/outbox"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/supervisor"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/uds"
 	cfgmod "github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/config"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/resources"
@@ -195,8 +199,34 @@ func run(args []string) int {
 		if pools.Work != nil {
 			taskStore := task.NewStore(pools.Work)
 			taskStore.Ops = pools.Ops
-			taskHandler := &task.Handler{Store: taskStore, Log: lg.With("component", "task"), ACL: task.NewACLEvaluator(taskStore)}
-			taskHandler.RegisterAt(internalMux, "/internal/v1")
+			if cfg.TaskForgeSupervised {
+				token := bootToken()
+				sup := supervisor.New(lg.With("component", "supervisor"))
+				defer sup.Shutdown()
+				socket := filepath.Join(cfg.ModuleSocketDir, "taskforge.sock")
+				spec := supervisor.Spec{
+					ID: "taskforge", SocketPath: socket, Command: []string{cfg.TaskForgeBin},
+					Env: []string{
+						"MODULE_ID=taskforge", "MODULE_SOCKET=" + socket, "MODULE_INTERNAL_TOKEN=" + token,
+						"TASKFORGE_WORK_DSN=" + cfg.WorkDSN, "TASKFORGE_OPS_DSN=" + cfg.OpsDSN,
+						"TASKFORGE_LOG_LEVEL=" + cfg.LogLevel,
+					},
+					ReadyTimeout: time.Minute, MaxRestarts: 3,
+				}
+				if err := sup.Start(ctx, spec); err != nil {
+					lg.Error("taskforge supervised start failed; module routes return 503", "err", err)
+				}
+				inject := func(out *http.Request) {
+					task.InjectVerifiedHeaders(out)
+					out.Header.Set("X-Atf-Internal-Token", token)
+				}
+				internalMux.Handle("/internal/v1/", sup.Proxy("taskforge", inject))
+				internalMux.HandleFunc("GET /internal/v1/modules", sup.StatusHandler())
+				lg.Info("taskforge supervised (UDS)", "socket", socket)
+			} else {
+				taskHandler := &task.Handler{Store: taskStore, Log: lg.With("component", "task"), ACL: task.NewACLEvaluator(taskStore)}
+				taskHandler.RegisterAt(internalMux, "/internal/v1")
+			}
 			if pools.Ops != nil {
 				notifyHandler := &notify.Handler{Store: &notify.Store{DB: pools.Ops}, Log: lg.With("component", "notify")}
 				notifyHandler.RegisterAt(internalMux, "/internal/v1")
@@ -469,4 +499,13 @@ func claimsDenyAuditor(db *sql.DB, log *slog.Logger) func(context.Context, *http
 			log.Warn("claims deny audit: commit", "err", err)
 		}
 	}
+}
+
+// bootToken returns a per-boot random module internal token (design 60).
+func bootToken() string {
+	var b [32]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return hex.EncodeToString([]byte(time.Now().Format(time.RFC3339Nano)))
+	}
+	return hex.EncodeToString(b[:])
 }
