@@ -40,14 +40,12 @@ jq -n \
   --argjson proto 1 \
   '{
     module:$m, version:$v, channel:$c, git_commit:$g, built_at:$b,
+    # wheel-only bundle: runtime/migrations/health/routes are added by the
+    # production self-contained venv bundle (PowerContext UDS module, O2).
     protocol:$proto,
     platforms:["linux/amd64","linux/arm64"],
-    runtime:{type:"python-venv", entrypoint:["venv/bin/python","-m","powercontext_module"], args:["--socket","{socket}"]},
     requires:{"agentteams-service":">=0.1.0 <1.0.0", database:"oceanbase", schema:"mem"},
-    migrations:{command:["venv/bin/python","-m","powercontext_module.migrate"], dir:"migrations"},
-    health:{path:"/healthz", ready:"/readyz", timeout_seconds:30},
     capabilities:["scope","atomic-memory","topic-memory","retrieval","handoff"],
-    routes:["/internal/v1/mem/*"],
     files:[{name:$n,sha256:$s,size:$z}]
   }' \
   > "$OUT/powercontext-bundle.json"
