@@ -79,8 +79,8 @@ func TestMigrateWorkSchema(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatalf("iterate tables: %v", err)
 	}
-	if len(tables) != 28 {
-		t.Fatalf("work tables = %d, want 28: %v", len(tables), tables)
+	if len(tables) != 29 {
+		t.Fatalf("work tables = %d, want 29: %v", len(tables), tables)
 	}
 
 	var generated int
@@ -95,7 +95,7 @@ func TestMigrateWorkSchema(t *testing.T) {
 	if err := wdb.QueryRowContext(ctx, "SELECT COUNT(*) FROM schema_migrations").Scan(&recorded); err != nil {
 		t.Fatalf("count schema_migrations: %v", err)
 	}
-	if recorded != 29 {
-		t.Fatalf("schema_migrations rows = %d, want 29", recorded)
+	if recorded != 30 {
+		t.Fatalf("schema_migrations rows = %d, want 30", recorded)
 	}
 }

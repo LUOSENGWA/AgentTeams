@@ -125,6 +125,10 @@ func TestLegacyImportHTTP(t *testing.T) {
 	if code != http.StatusOK || body["status"] != "completed" {
 		t.Fatalf("batch = %d %v", code, body)
 	}
+	code, body = httpJSON(t, http.MethodGet, ts.URL+"/api/v1/imports/"+batchID+"/conflicts", "", nil)
+	if code != http.StatusOK {
+		t.Fatalf("conflicts = %d %v", code, body)
+	}
 	code, body = httpJSON(t, http.MethodGet, ts.URL+"/api/v1/imports", "", nil)
 	if code != http.StatusOK {
 		t.Fatalf("list = %d", code)

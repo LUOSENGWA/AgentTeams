@@ -54,6 +54,7 @@ func (h *Handler) RegisterAt(m *http.ServeMux, prefix string) {
 	m.HandleFunc("GET "+prefix+"/imports", h.listLegacyImports)
 	m.HandleFunc("GET "+prefix+"/imports/{id}", h.getLegacyImport)
 	m.HandleFunc("POST "+prefix+"/imports/{id}/rollback", h.rollbackLegacyImport)
+	m.HandleFunc("GET "+prefix+"/imports/{id}/conflicts", h.listLegacyImportConflicts)
 	m.HandleFunc("POST "+prefix+"/loops", h.createLoop)
 	m.HandleFunc("POST "+prefix+"/loops/{id}/pause", func(w http.ResponseWriter, r *http.Request) { h.loopAction(w, r, "pause") })
 	m.HandleFunc("POST "+prefix+"/loops/{id}/resume", func(w http.ResponseWriter, r *http.Request) { h.loopAction(w, r, "resume") })
