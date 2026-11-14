@@ -196,7 +196,8 @@ func run(args []string) int {
 			cfgHandler := &cfgmod.Handler{Store: cfgmod.NewStore(pools.Cfg)}
 			cfgHandler.RegisterAt(internalMux, "/internal/v1/config")
 		}
-		guarded := task.BearerGuard(cfg.InternalToken, task.ClaimsGuard(cfg.ClaimsSecret, nil, internalMux))
+		verifier := &task.ClaimsVerifier{Audience: cfg.ClaimsAudience, Secret: cfg.ClaimsSecret, Previous: cfg.ClaimsSecretPrevious}
+		guarded := task.BearerGuard(cfg.InternalToken, verifier.Middleware(internalMux))
 		api.Mount("/internal/v1/", guarded)
 	}
 

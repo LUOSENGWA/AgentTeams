@@ -40,6 +40,8 @@ const (
 	EnvWorkDSN              = EnvPrefix + "_WORK_DSN"
 	EnvCfgDSN               = EnvPrefix + "_CFG_DSN"
 	EnvClaimsSecret         = EnvPrefix + "_CLAIMS_SECRET"
+	EnvClaimsSecretPrevious = EnvPrefix + "_CLAIMS_SECRET_PREVIOUS"
+	EnvClaimsAudience       = EnvPrefix + "_CLAIMS_AUDIENCE"
 	EnvControllerURL        = EnvPrefix + "_CONTROLLER_URL"
 	EnvInternalToken        = EnvPrefix + "_INTERNAL_TOKEN"
 	EnvDefaultWorkerRuntime = EnvPrefix + "_DEFAULT_WORKER_RUNTIME"
@@ -96,6 +98,11 @@ type Config struct {
 	// ClaimsSecret verifies the controller's X-Atf-Signature claims on the
 	// internal task routes. Required when WorkDSN is set.
 	ClaimsSecret string
+	// ClaimsSecretPrevious is the overlapping key during rotation (optional).
+	ClaimsSecretPrevious string
+	// ClaimsAudience is the v1 audience this service accepts (default
+	// "agentteams-service"); legacy v0 claims carry no audience.
+	ClaimsAudience string
 	// ControllerURL is the base URL of agentteams-controller's internal
 	// API (token-review / provision / deprovision / execution).
 	// Required when Enabled.
@@ -141,6 +148,8 @@ func Load(args []string) (*Config, error) {
 	fs.StringVar(&cfg.WorkDSN, "work-dsn", cfg.WorkDSN, "MySQL DSN for the work schema (task module), optional (env "+EnvWorkDSN+")")
 	fs.StringVar(&cfg.CfgDSN, "cfg-dsn", cfg.CfgDSN, "MySQL DSN for the cfg schema (config module), optional (env "+EnvCfgDSN+")")
 	fs.StringVar(&cfg.ClaimsSecret, "claims-secret", cfg.ClaimsSecret, "HMAC secret for controller task claims, required with work-dsn (env "+EnvClaimsSecret+")")
+	fs.StringVar(&cfg.ClaimsSecretPrevious, "claims-secret-previous", cfg.ClaimsSecretPrevious, "previous HMAC secret during rotation (env "+EnvClaimsSecretPrevious+")")
+	fs.StringVar(&cfg.ClaimsAudience, "claims-audience", cfg.ClaimsAudience, "v1 claims audience, default agentteams-service (env "+EnvClaimsAudience+")")
 	fs.StringVar(&cfg.ControllerURL, "controller-url", cfg.ControllerURL, "controller internal API base URL, required when enabled (env "+EnvControllerURL+")")
 	fs.StringVar(&cfg.InternalToken, "internal-token", cfg.InternalToken, "service<->controller shared secret, required when enabled (env "+EnvInternalToken+")")
 	fs.StringVar(&cfg.DefaultWorkerRuntime, "default-worker-runtime", cfg.DefaultWorkerRuntime, "runtime applied when a create request omits it (env "+EnvDefaultWorkerRuntime+")")
@@ -190,6 +199,12 @@ func Load(args []string) (*Config, error) {
 	}
 	if v, ok := envIfNotSet(explicit, "claims-secret", EnvClaimsSecret); ok {
 		cfg.ClaimsSecret = v
+	}
+	if v, ok := envIfNotSet(explicit, "claims-secret-previous", EnvClaimsSecretPrevious); ok {
+		cfg.ClaimsSecretPrevious = v
+	}
+	if v, ok := envIfNotSet(explicit, "claims-audience", EnvClaimsAudience); ok {
+		cfg.ClaimsAudience = v
 	}
 	if v, ok := envIfNotSet(explicit, "controller-url", EnvControllerURL); ok {
 		cfg.ControllerURL = v
