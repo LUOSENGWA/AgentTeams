@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/big"
 	"net/http"
 	"strings"
 	"time"
@@ -299,6 +300,9 @@ type Publisher struct {
 	DefaultChannel string
 	DefaultTarget  string
 	MaxAttempts    int
+	// Jitter adds a uniform random delay in [0, d] to the computed retry
+	// backoff (upstream retry.json full jitter). Tests set it to zero.
+	Jitter func(time.Duration) time.Duration
 }
 
 // Stats is one publisher pass.
@@ -313,6 +317,8 @@ type Stats struct {
 const (
 	defaultQueueRoute   = "00000000000000000000000001"
 	deliveryMaxAttempts = 5
+	retryInitialDelay   = 2 * time.Second
+	retryMaxDelay       = 60 * time.Second
 )
 
 // PublishOnce acquires the taskforge:write lease, fans out pending task_outbox
@@ -447,16 +453,46 @@ func (p *Publisher) deliverDue(ctx context.Context, store *Store, now time.Time,
 			st.Dead++
 			continue
 		}
-		backoff := time.Duration(1<<uint(attempts)) * time.Second
-		if backoff > 5*time.Minute {
-			backoff = 5 * time.Minute
-		}
+		backoff := p.retryDelay(attempts)
 		if _, err := p.Ops.ExecContext(ctx, "UPDATE notification_deliveries SET status = 'pending', attempts = ?, last_error = ?, next_retry_at = ?, updated_at = ? WHERE delivery_id = ?", attempts, cut(sendErr.Error(), 1000), now.Add(backoff), now, d.DeliveryID); err != nil {
 			return err
 		}
 		st.Retried++
 	}
 	return nil
+}
+
+// retryDelay is the upstream retry.json policy: 2s initial, factor 2, cap
+// 60s, plus full jitter (uniform [0, backoff] added) when configured.
+func (p *Publisher) retryDelay(attempts int) time.Duration {
+	if attempts < 1 {
+		attempts = 1
+	}
+	backoff := retryInitialDelay
+	for i := 1; i < attempts && backoff < retryMaxDelay; i++ {
+		backoff *= 2
+	}
+	if backoff > retryMaxDelay {
+		backoff = retryMaxDelay
+	}
+	jitter := p.Jitter
+	if jitter == nil {
+		jitter = fullJitter
+	}
+	backoff += jitter(backoff)
+	return backoff
+}
+
+// fullJitter returns a uniform random delay in [0, d].
+func fullJitter(d time.Duration) time.Duration {
+	if d <= 0 {
+		return 0
+	}
+	n, err := rand.Int(rand.Reader, big.NewInt(int64(d)))
+	if err != nil {
+		return 0
+	}
+	return time.Duration(n.Int64())
 }
 
 func (p *Publisher) maxAttempts() int {
