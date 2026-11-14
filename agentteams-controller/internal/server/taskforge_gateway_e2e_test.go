@@ -205,6 +205,10 @@ func TestTaskForgeGatewayE2E_ForwardingAndClaims(t *testing.T) {
 		{http.MethodPost, "/api/v1/tasks/t1/checkpoints", "/internal/v1/tasks/t1/checkpoints"},
 		{http.MethodGet, "/api/v1/tasks/t1/checkpoints/01ARZ3NDEKTSV4RRFFQ69G5FAV", "/internal/v1/tasks/t1/checkpoints/01ARZ3NDEKTSV4RRFFQ69G5FAV"},
 		{http.MethodPost, "/api/v1/tasks/t1/checkpoints/01ARZ3NDEKTSV4RRFFQ69G5FAV:restore", "/internal/v1/tasks/t1/checkpoints/01ARZ3NDEKTSV4RRFFQ69G5FAV"},
+		{http.MethodGet, "/api/v1/config/providers", "/internal/v1/config/providers"},
+		{http.MethodPost, "/api/v1/config/providers", "/internal/v1/config/providers"},
+		{http.MethodGet, "/api/v1/config/runtime/surfaces", "/internal/v1/config/runtime/surfaces"},
+		{http.MethodPost, "/api/v1/config/features", "/internal/v1/config/features"},
 	} {
 		resp, body := e2eDo(t, ts, tc.method, tc.path, nil, map[string]string{"token": "1"})
 		if resp.StatusCode != http.StatusCreated {
