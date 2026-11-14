@@ -150,3 +150,47 @@ jobs:
           context: agentteams-service
           push: false
           tags: agentteams-service:ci
+
+  oceanbase:
+    name: OceanBase 4.4.2 acceptance (integration)
+    needs: unit
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: agentteams-service/go.mod
+          cache-dependency-path: agentteams-service/go.sum
+      - name: install mysql client
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mariadb-client
+      # OceanBase is the default business backend; MySQL 8 is only a dialect
+      # pre-check and seekdb is the single-host acceptance engine. The CE
+      # image needs a few minutes to boot, so wait on the SQL port.
+      - name: start OceanBase CE 4.4.2 (mini)
+        run: |
+          docker run -d --name ob -e MODE=mini -p 2881:2881 oceanbase/oceanbase-ce:4.4.2-lts
+      - name: wait for OceanBase
+        run: |
+          for i in $(seq 1 120); do
+            if mysqladmin --protocol=tcp -h127.0.0.1 -P2881 -uroot ping >/dev/null 2>&1; then
+              echo "OceanBase ready after $((i*2))s"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "OceanBase did not become ready" >&2
+          docker logs --tail 80 ob >&2 || true
+          exit 1
+      - name: create schemas
+        run: |
+          mysql --protocol=TCP -h127.0.0.1 -P2881 -uroot -e \
+            'CREATE DATABASE IF NOT EXISTS res; CREATE DATABASE IF NOT EXISTS ops; CREATE DATABASE IF NOT EXISTS work; CREATE DATABASE IF NOT EXISTS mem;'
+      - name: integration tests (OceanBase)
+        env:
+          AGENTTEAMS_TEST_RES_DSN: 'root@sys:@tcp(127.0.0.1:2881)/res?parseTime=true&loc=UTC'
+          AGENTTEAMS_TEST_OPS_DSN: 'root@sys:@tcp(127.0.0.1:2881)/ops?parseTime=true&loc=UTC'
+        run: go test -tags integration -count=1 ./test/integration/...
+
