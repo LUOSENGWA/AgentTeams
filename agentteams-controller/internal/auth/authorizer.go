@@ -68,7 +68,7 @@ func isTaskForgeKind(kind string) bool {
 	return false
 }
 
-// authorizeTaskForge is the T4 role gate. TaskForge remains authoritative for
+// authorizeTaskForge is the TaskForge role gate. TaskForge remains authoritative for
 // task/worker self-boundaries via signed claims; this layer only enforces the
 // controller-side role/team boundary.
 func (a *Authorizer) authorizeTaskForge(caller *CallerIdentity, req AuthzRequest) error {

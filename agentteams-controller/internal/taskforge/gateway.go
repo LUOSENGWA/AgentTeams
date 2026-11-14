@@ -145,7 +145,7 @@ func (g *Gateway) proxy(w http.ResponseWriter, r *http.Request, method, internal
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	for k, values := range resp.Header {
-		if isHopHeader(k) {
+		if skipForwardHeader(k) {
 			continue
 		}
 		for _, v := range values {
@@ -179,7 +179,7 @@ func (g *Gateway) status(w http.ResponseWriter, r *http.Request) {
 	healthy := g.Healthy(r.Context(), Claims{}) == nil
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"enabled": true, "healthy": healthy, "version": "unknown", "protocol": "v1",
+		"enabled": true, "healthy": healthy, "protocol": "v1",
 		"checked_at": g.now().UTC().Format(time.RFC3339),
 	})
 }
@@ -191,12 +191,23 @@ func (g *Gateway) now() time.Time {
 	return time.Now()
 }
 
-func isHopHeader(k string) bool {
-	switch http.CanonicalHeaderKey(k) {
-	case "Connection", "Keep-Alive", "Transfer-Encoding", "Upgrade", "Trailer", "TE":
+// skipForwardHeader reports whether an upstream response header must not be
+// copied to the caller-facing response. Besides the hop-by-hop headers it also
+// drops headers that would otherwise apply to the controller origin (cookies,
+// redirects, caching, framing and CORS policies): the gateway is a fixed-path
+// API surface, not a transparent proxy.
+func skipForwardHeader(k string) bool {
+	k = http.CanonicalHeaderKey(k)
+	// Keys are compared after Go's canonicalisation ("Www-Authenticate",
+	// "P3p", "Te"), which is the form net/http stores them in.
+	switch k {
+	case "Connection", "Keep-Alive", "Transfer-Encoding", "Upgrade", "Trailer", "Te",
+		"Set-Cookie", "Location", "P3p", "Www-Authenticate", "Cache-Control",
+		"Content-Security-Policy", "X-Frame-Options":
 		return true
 	}
-	return strings.HasPrefix(http.CanonicalHeaderKey(k), "Proxy-")
+	return strings.HasPrefix(k, "Proxy-") || strings.HasPrefix(k, "Access-Control-") ||
+		strings.HasPrefix(k, "Cross-Origin-")
 }
 
 func writeGatewayError(w http.ResponseWriter, status int, code, message string) {
