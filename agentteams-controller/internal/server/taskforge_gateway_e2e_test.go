@@ -1,0 +1,300 @@
+package server
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+
+	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskforge"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+)
+
+const e2eClaimsSecret = "0123456789abcdef"
+
+// stubTaskForge is a real HTTP upstream that records what the gateway sent
+// and can switch response behaviour by the whitelisted include query.
+type stubTaskForge struct {
+	healthy atomic.Bool
+	calls   atomic.Int32
+
+	mu      sync.Mutex
+	path    string
+	method  string
+	query   string
+	body    string
+	auth    string
+	sigOK   bool
+	headers http.Header
+}
+
+func newStubTaskForge(t *testing.T) (*stubTaskForge, *httptest.Server) {
+	t.Helper()
+	s := &stubTaskForge{}
+	s.healthy.Store(true)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/internal/v1/healthz" {
+			if !s.healthy.Load() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+			return
+		}
+		s.calls.Add(1)
+		raw, _ := io.ReadAll(r.Body)
+		issued, _ := strconv.ParseInt(r.Header.Get("X-Atf-Issued-At"), 10, 64)
+		cl := taskforge.Claims{
+			ActorType:  taskforge.ActorType(r.Header.Get("X-Atf-Actor-Type")),
+			ActorID:    r.Header.Get("X-Atf-Actor"),
+			OnBehalfOf: r.Header.Get("X-Atf-On-Behalf-Of"),
+			TeamID:     r.Header.Get("X-Atf-Team"),
+			RequestID:  r.Header.Get("X-Request-Id"),
+			TraceID:    r.Header.Get("X-Trace-Id"),
+			TokenJTI:   r.Header.Get("X-Atf-Token-Jti"),
+			IssuedAt:   issued,
+		}
+		sigOK := taskforge.Sign(e2eClaimsSecret, cl) == r.Header.Get("X-Atf-Signature")
+		s.mu.Lock()
+		s.path, s.method, s.query = r.URL.Path, r.Method, r.URL.RawQuery
+		s.body, s.auth, s.sigOK = string(raw), r.Header.Get("Authorization"), sigOK
+		s.headers = r.Header.Clone()
+		s.mu.Unlock()
+		if s.auth != "Bearer tf-token" || !sigOK {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Query().Get("include") {
+		case "big":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(make([]byte, 8<<20+1))
+		case "badjson":
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte("boom"))
+		case "headers":
+			w.Header().Set("Set-Cookie", "sid=secret")
+			w.Header().Set("Location", "http://evil.example/")
+			w.Header().Set("WWW-Authenticate", "Basic realm=x")
+			w.Header().Set("X-Custom", "kept")
+			w.WriteHeader(http.StatusCreated)
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]string{"path": s.path, "method": s.method})
+		}
+	}))
+	t.Cleanup(up.Close)
+	return s, up
+}
+
+func newTaskForgeE2E(t *testing.T, cutover bool) (*stubTaskForge, *httptest.Server) {
+	t.Helper()
+	stub, up := newStubTaskForge(t)
+	client, err := taskforge.NewClient(up.URL, e2eClaimsSecret)
+	if err != nil {
+		t.Fatalf("client: %v", err)
+	}
+	client.Token = "tf-token"
+	gw := taskforge.NewGateway(client)
+	k8s := fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).Build()
+	mw := authpkg.NewMiddleware(&internalStaticAuth{
+		token: "public-token",
+		id: &authpkg.CallerIdentity{
+			MatrixUserID: "@admin:matrix.local", Role: authpkg.RoleAdmin,
+			Username: "admin", Teams: []string{"team-a"}, Team: "team-a",
+		},
+	}, nil, authpkg.NewAuthorizer(), k8s, "default")
+	srv := NewHTTPServer(":0", ServerDeps{
+		Client: k8s, Namespace: "default", KubeMode: "embedded",
+		AuthMw: mw, TaskForgeGateway: gw, TaskForgeTaskListCutover: cutover,
+	})
+	ts := httptest.NewServer(srv.Mux)
+	t.Cleanup(ts.Close)
+	return stub, ts
+}
+
+func e2eDo(t *testing.T, ts *httptest.Server, method, path string, body io.Reader, headers map[string]string) (*http.Response, string) {
+	t.Helper()
+	req, err := http.NewRequest(method, ts.URL+path, body)
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+	for k, v := range headers {
+		if k == "token" {
+			continue
+		}
+		req.Header.Set(k, v)
+	}
+	if headers["token"] == "1" {
+		req.Header.Set("Authorization", "Bearer public-token")
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("do: %v", err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp, string(b)
+}
+
+func TestTaskForgeGatewayE2E_ForwardingAndClaims(t *testing.T) {
+	stub, ts := newTaskForgeE2E(t, true)
+
+	resp, body := e2eDo(t, ts, http.MethodGet, "/api/v1/taskforge/tasks?limit=5&evil=1&include=echo", nil, map[string]string{"token": "1", "X-Request-Id": "req-1"})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("status = %d body=%s", resp.StatusCode, body)
+	}
+	stub.mu.Lock()
+	path, method, query, sigOK, auth := stub.path, stub.method, stub.query, stub.sigOK, stub.auth
+	stub.mu.Unlock()
+	if path != "/internal/v1/tasks" || method != http.MethodGet {
+		t.Fatalf("upstream = %s %s", method, path)
+	}
+	if query != "include=echo&limit=5" {
+		t.Fatalf("query = %q (whitelist should drop evil=1 and keep order)", query)
+	}
+	if !sigOK || auth != "Bearer tf-token" {
+		t.Fatalf("claims/auth not verified: sigOK=%v auth=%q", sigOK, auth)
+	}
+	if got := resp.Header.Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("Cache-Control = %q", got)
+	}
+
+	resp, body = e2eDo(t, ts, http.MethodGet, "/api/v1/tasks", nil, map[string]string{"token": "1"})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("cutover list status = %d body=%s", resp.StatusCode, body)
+	}
+
+	resp, body = e2eDo(t, ts, http.MethodPost, "/api/v1/tasks/t1/claim", strings.NewReader(`{"reason":"x"}`), map[string]string{"token": "1", "Idempotency-Key": "idem-1", "If-Match": "3"})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("claim status = %d body=%s", resp.StatusCode, body)
+	}
+	stub.mu.Lock()
+	path, method, bodyGot, hdr := stub.path, stub.method, stub.body, stub.headers
+	stub.mu.Unlock()
+	if path != "/internal/v1/tasks/t1/claim" || method != http.MethodPost {
+		t.Fatalf("claim upstream = %s %s", method, path)
+	}
+	if bodyGot != `{"reason":"x"}` {
+		t.Fatalf("claim body = %q", bodyGot)
+	}
+	if hdr.Get("Idempotency-Key") != "idem-1" || hdr.Get("If-Match") != "3" {
+		t.Fatalf("forwarded headers = %v", hdr)
+	}
+
+	resp, _ = e2eDo(t, ts, http.MethodGet, "/api/v1/tasks/t1/timeline?limit=2", nil, map[string]string{"token": "1"})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("timeline status = %d", resp.StatusCode)
+	}
+
+	resp, _ = e2eDo(t, ts, http.MethodPost, "/api/v1/approvals/a1:decide", nil, map[string]string{"token": "1"})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("decide status = %d", resp.StatusCode)
+	}
+	stub.mu.Lock()
+	path = stub.path
+	stub.mu.Unlock()
+	if path != "/internal/v1/approvals/a1:decide" {
+		t.Fatalf("decide upstream = %s", path)
+	}
+}
+
+func TestTaskForgeGatewayE2E_Guards(t *testing.T) {
+	stub, ts := newTaskForgeE2E(t, true)
+
+	// No bearer -> 401 before any upstream call.
+	calls := stub.calls.Load()
+	resp, _ := e2eDo(t, ts, http.MethodGet, "/api/v1/taskforge/tasks", nil, nil)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("no token status = %d", resp.StatusCode)
+	}
+	if stub.calls.Load() != calls {
+		t.Fatalf("unauthorized request reached upstream")
+	}
+
+	// Invalid resource id -> 400, no upstream.
+	resp, _ = e2eDo(t, ts, http.MethodPost, "/api/v1/tasks/bad!id/claim", nil, map[string]string{"token": "1"})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("invalid id status = %d", resp.StatusCode)
+	}
+
+	// Request body over 1 MiB -> 413, no upstream.
+	bigBody := strings.NewReader(strings.Repeat("x", 1<<20+1))
+	resp, _ = e2eDo(t, ts, http.MethodPost, "/api/v1/tasks/t1/submit", bigBody, map[string]string{"token": "1"})
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized request status = %d", resp.StatusCode)
+	}
+
+	// Upstream response over 8 MiB -> 502 response_too_large.
+	resp, body := e2eDo(t, ts, http.MethodGet, "/api/v1/tasks?include=big", nil, map[string]string{"token": "1"})
+	if resp.StatusCode != http.StatusBadGateway || !strings.Contains(body, "taskforge_response_too_large") {
+		t.Fatalf("big response = %d %s", resp.StatusCode, body)
+	}
+
+	// Non-JSON upstream error -> 502 bad_gateway.
+	resp, body = e2eDo(t, ts, http.MethodGet, "/api/v1/tasks?include=badjson", nil, map[string]string{"token": "1"})
+	if resp.StatusCode != http.StatusBadGateway || !strings.Contains(body, "taskforge_bad_gateway") {
+		t.Fatalf("badjson = %d len=%d body=%q", resp.StatusCode, len(body), body)
+	}
+
+	// Header hygiene: cookies/redirects/auth challenges stripped, custom kept.
+	resp, _ = e2eDo(t, ts, http.MethodGet, "/api/v1/tasks?include=headers", nil, map[string]string{"token": "1"})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("headers case status = %d", resp.StatusCode)
+	}
+	for _, k := range []string{"Set-Cookie", "Location", "Www-Authenticate"} {
+		if v := resp.Header.Get(k); v != "" {
+			t.Fatalf("%s leaked: %q", k, v)
+		}
+	}
+	if resp.Header.Get("X-Custom") != "kept" {
+		t.Fatalf("X-Custom missing")
+	}
+}
+
+func TestTaskForgeGatewayE2E_Unhealthy(t *testing.T) {
+	stub, up := newStubTaskForge(t)
+	stub.healthy.Store(false)
+	client, err := taskforge.NewClient(up.URL, e2eClaimsSecret)
+	if err != nil {
+		t.Fatalf("client: %v", err)
+	}
+	gw := taskforge.NewGateway(client)
+	k8s := fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).Build()
+	mw := authpkg.NewMiddleware(&internalStaticAuth{token: "public-token", id: &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"}}, nil, authpkg.NewAuthorizer(), k8s, "default")
+	srv := NewHTTPServer(":0", ServerDeps{Client: k8s, Namespace: "default", KubeMode: "embedded", AuthMw: mw, TaskForgeGateway: gw, TaskForgeTaskListCutover: true})
+	ts := httptest.NewServer(srv.Mux)
+	t.Cleanup(ts.Close)
+
+	resp, body := e2eDo(t, ts, http.MethodGet, "/api/v1/taskforge/tasks", nil, map[string]string{"token": "1"})
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("unhealthy status = %d body=%s", resp.StatusCode, body)
+	}
+	if resp.Header.Get("Retry-After") != "5" {
+		t.Fatalf("Retry-After = %q", resp.Header.Get("Retry-After"))
+	}
+}
+
+func TestTaskForgeGatewayE2E_Status(t *testing.T) {
+	_, ts := newTaskForgeE2E(t, true)
+	resp, body := e2eDo(t, ts, http.MethodGet, "/api/v1/runner-modules/taskforge/status", nil, map[string]string{"token": "1"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d body=%s", resp.StatusCode, body)
+	}
+	var out map[string]any
+	if err := json.Unmarshal([]byte(body), &out); err != nil {
+		t.Fatalf("status body: %v", err)
+	}
+	if out["enabled"] != true || out["protocol"] != "v1" {
+		t.Fatalf("status body = %s", body)
+	}
+}
+
+var _ = fmt.Sprintf
