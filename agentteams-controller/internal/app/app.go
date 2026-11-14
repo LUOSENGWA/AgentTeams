@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/accessresolver"
@@ -686,6 +687,7 @@ func (a *App) initReconcilers(_ context.Context) error {
 
 func (a *App) initHTTPServer(_ context.Context) error {
 	var taskForgeGateway *taskforge.Gateway
+	var taskForgeClient *taskforge.Client
 	if a.cfg.TaskForgeURL != "" && a.cfg.TaskForgeClaimsSecret != "" {
 		client, err := taskforge.NewClient(a.cfg.TaskForgeURL, a.cfg.TaskForgeClaimsSecret)
 		if err != nil {
@@ -695,7 +697,16 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		if a.cfg.TaskForgeTimeout > 0 && client.HTTP != nil {
 			client.HTTP.Timeout = a.cfg.TaskForgeTimeout
 		}
+		taskForgeClient = client
 		taskForgeGateway = taskforge.NewGateway(client)
+	}
+	var workflowSync server.WorkflowSyncFunc
+	if a.cfg.TaskForgeDualWrite && taskForgeClient != nil {
+		audience := a.cfg.TaskForgeClaimsAudience
+		workflowSync = func(ctx context.Context, projectUID string, meta []byte) error {
+			cl := taskforge.Claims{ActorType: taskforge.ActorSystem, ActorID: "controller-dualwrite", Audience: audience, IssuedAt: time.Now().Unix()}
+			return taskForgeClient.SyncWorkflow(ctx, cl, projectUID, meta)
+		}
 	}
 
 	a.httpServer = server.NewHTTPServer(a.cfg.HTTPAddr, server.ServerDeps{
@@ -725,6 +736,7 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		TaskForgeGateway:         taskForgeGateway,
 		TaskForgeTaskListCutover: a.cfg.TaskForgeTaskListCutover,
 		TaskForgeClaimsAudience:  a.cfg.TaskForgeClaimsAudience,
+		WorkflowSync:             workflowSync,
 		WorkerEnvBuilder:         a.envBuilder,
 		GatewayURL:               a.cfg.WorkerEnv.AIGatewayURL,
 		DefaultWorkerRuntime:     a.cfg.DefaultWorkerRuntime,

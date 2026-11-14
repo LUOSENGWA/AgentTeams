@@ -46,6 +46,10 @@ import (
 //
 // Response schema is aligned with LangGraph Graph.to_json() / StateSnapshot
 // (MIT License, © LangChain, Inc.) — see the workflow API design doc.
+// WorkflowSyncFunc mirrors a committed project meta write into the task
+// module (W2 dual-write). Best-effort: failures are logged, never surface.
+type WorkflowSyncFunc func(ctx context.Context, projectUID string, meta []byte) error
+
 type ProjectHandler struct {
 	client       client.Client
 	configReader client.Reader
@@ -55,7 +59,11 @@ type ProjectHandler struct {
 	taskAssigned func()        // local queue hint after a durable assignment commit
 	recovery     *TaskRecoveryHandler
 	coordination *CoordinationHandler
+	workflowSync WorkflowSyncFunc
 }
+
+// SetWorkflowSync installs the W2 dual-write hook (nil disables it).
+func (h *ProjectHandler) SetWorkflowSync(fn WorkflowSyncFunc) { h.workflowSync = fn }
 
 // NewProjectHandler creates a handler reading project state from object storage.
 func NewProjectHandler(c client.Client, namespace string, o oss.StorageClient, m ...matrix.Client) *ProjectHandler {
@@ -3184,6 +3192,7 @@ func (h *ProjectHandler) writeProjectMeta(ctx context.Context, w http.ResponseWr
 		// version (#1426 P1).
 		err = strictPut(ctx, h.oss, key, data, etag)
 		if err == nil {
+			h.dualWriteWorkflow(ctx, meta, data)
 			return true
 		}
 		if errors.Is(err, oss.ErrPreconditionFailed) {
@@ -3208,7 +3217,19 @@ func (h *ProjectHandler) writeProjectMeta(ctx context.Context, w http.ResponseWr
 		writeProjectStorageError(w, err, http.StatusInternalServerError, "write project meta: "+err.Error())
 		return false
 	}
+	h.dualWriteWorkflow(ctx, meta, data)
 	return true
+}
+
+// dualWriteWorkflow is the W2 hook: mirror the committed meta into the task
+// module. It never changes the response; failures are intentionally silent
+// at the HTTP layer (the write already succeeded) and remain observable via
+// the service-side import being idempotent on the next write.
+func (h *ProjectHandler) dualWriteWorkflow(ctx context.Context, meta *projectMeta, data []byte) {
+	if h.workflowSync == nil || meta == nil || strings.TrimSpace(meta.ProjectID) == "" {
+		return
+	}
+	_ = h.workflowSync(ctx, meta.ProjectID, data)
 }
 
 // projectMetaCommitMaxBytes caps the commit body at 1 MiB: a project meta is

@@ -127,3 +127,23 @@ func (c *Client) Health(ctx context.Context, cl Claims) (HealthStatus, error) {
 	}
 	return out, nil
 }
+
+// SyncWorkflow mirrors a project meta write into the task module (W2).
+// It returns nil only on a 2xx response; the caller treats a failure as a
+// retryable/best-effort dual-write error and never blocks the meta write.
+func (c *Client) SyncWorkflow(ctx context.Context, cl Claims, projectUID string, payload []byte) error {
+	if strings.TrimSpace(projectUID) == "" {
+		return fmt.Errorf("taskforge: sync workflow requires a project uid")
+	}
+	resp, err := c.Do(ctx, cl, http.MethodPost, "/internal/v1/workflows/"+url.PathEscape(projectUID)+"/sync", nil, payload)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+		return nil
+	}
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	return fmt.Errorf("taskforge: sync workflow: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+}

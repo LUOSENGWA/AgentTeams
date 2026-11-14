@@ -73,8 +73,11 @@ type ServerDeps struct {
 	TaskForgeTaskListCutover bool
 	// TaskForgeClaimsAudience scopes v1 claims (empty = legacy v0).
 	TaskForgeClaimsAudience string
-	WorkerAgentDir          string // source of builtin agent templates (skill catalog)
-	PluginDir               string // bundled plugin packages (skill catalog plugin source); empty = no plugin entries
+	// WorkflowSync, when set, mirrors project meta writes into the task
+	// module (W2 dual-write).
+	WorkflowSync   WorkflowSyncFunc
+	WorkerAgentDir string // source of builtin agent templates (skill catalog)
+	PluginDir      string // bundled plugin packages (skill catalog plugin source); empty = no plugin entries
 }
 
 // HTTPServer serves the unified controller REST API.
@@ -359,6 +362,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("GET /api/v1/runtime/matrix/events/{key}/execution", mw.Authenticate(http.HandlerFunc(workerMatrix.GetExecution)))
 	mux.Handle("POST /api/v1/runtime/matrix/events/{key}/execution", mw.Authenticate(http.HandlerFunc(workerMatrix.UpdateExecution)))
 	projh.taskAssigned = s.coordination.wakeRunner
+	projh.SetWorkflowSync(deps.WorkflowSync)
 	if deps.APIReader != nil {
 		projh.configReader = deps.APIReader
 	}
