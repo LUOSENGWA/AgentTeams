@@ -17,17 +17,22 @@ type Handler struct {
 	Log   *slog.Logger
 }
 
-// Register mounts the task routes on mux (Go 1.22 method+path patterns).
-func (h *Handler) Register(m *http.ServeMux) {
-	m.HandleFunc("GET /api/v1/tasks", h.list)
-	m.HandleFunc("GET /api/v1/tasks/{id}", h.get)
-	m.HandleFunc("GET /api/v1/tasks/{id}/timeline", h.timeline)
-	m.HandleFunc("GET /api/v1/tasks/{id}/checkpoints", h.checkpoints)
-	m.HandleFunc("GET /api/v1/tasks/{id}/artifacts", h.artifacts)
-	m.HandleFunc("POST /api/v1/tasks/{id}/claim", h.claim)
+// Register mounts the task routes under /api/v1 (the controller-facing
+// shape).
+func (h *Handler) Register(m *http.ServeMux) { h.RegisterAt(m, "/api/v1") }
+
+// RegisterAt mounts the task routes under prefix (the service internal face
+// uses /internal/v1).
+func (h *Handler) RegisterAt(m *http.ServeMux, prefix string) {
+	m.HandleFunc("GET "+prefix+"/tasks", h.list)
+	m.HandleFunc("GET "+prefix+"/tasks/{id}", h.get)
+	m.HandleFunc("GET "+prefix+"/tasks/{id}/timeline", h.timeline)
+	m.HandleFunc("GET "+prefix+"/tasks/{id}/checkpoints", h.checkpoints)
+	m.HandleFunc("GET "+prefix+"/tasks/{id}/artifacts", h.artifacts)
+	m.HandleFunc("POST "+prefix+"/tasks/{id}/claim", h.claim)
 	for action := range actionRoutes {
 		a := action
-		m.HandleFunc("POST /api/v1/tasks/{id}/"+string(a), func(w http.ResponseWriter, r *http.Request) {
+		m.HandleFunc("POST "+prefix+"/tasks/{id}/"+string(a), func(w http.ResponseWriter, r *http.Request) {
 			h.transition(w, r, a)
 		})
 	}
@@ -235,6 +240,8 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 func writeTaskError(w http.ResponseWriter, err error) {
 	status, code := http.StatusInternalServerError, "internal"
 	switch {
+	case errors.Is(err, errUnauthenticated):
+		status, code = http.StatusUnauthorized, "unauthenticated"
 	case errors.Is(err, ErrNotFound):
 		status, code = http.StatusNotFound, "not_found"
 	case errors.Is(err, ErrVersionConflict):

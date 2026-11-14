@@ -34,6 +34,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/outbox"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/uds"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/resources"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/task"
 )
 
 func main() {
@@ -66,7 +67,7 @@ func run(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	pools, err := db.OpenAll(ctx, cfg.ResDSN, cfg.OpsDSN)
+	pools, err := db.OpenAll(ctx, cfg.ResDSN, cfg.OpsDSN, cfg.WorkDSN, cfg.CfgDSN)
 	if err != nil {
 		lg.Error("open database pools", "err", err)
 		return 1
@@ -178,6 +179,18 @@ func run(args []string) int {
 	// RFC3339 timestamp inside the ±5min replay window + request id.
 	api.Mount("POST /internal/v1/workers/status",
 		httpapi.InternalAuth(cfg.InternalToken, config.ReplayWindow, nil, status.ReceiveHTTP()))
+
+	// Task module internal face: the controller gateway forwards
+	// /internal/v1/tasks* here with the shared bearer and HMAC claims. The
+	// subtree mount is safe next to the exact /internal/v1/workers/status
+	// pattern (ServeMux prefers the more specific pattern).
+	if pools.Work != nil {
+		taskMux := http.NewServeMux()
+		taskHandler := &task.Handler{Store: task.NewStore(pools.Work), Log: lg.With("component", "task")}
+		taskHandler.RegisterAt(taskMux, "/internal/v1")
+		guarded := task.BearerGuard(cfg.InternalToken, task.ClaimsGuard(cfg.ClaimsSecret, nil, taskMux))
+		api.Mount("/internal/v1/", guarded)
+	}
 
 	tcpSrv := &http.Server{
 		Addr:              cfg.ListenAddr,
