@@ -47,6 +47,9 @@ type Manager struct {
 	// TrustedKey, when set, requires a valid ed25519 signature over the
 	// manifest bytes (bundle.sig next to the manifest) before installing.
 	TrustedKey ed25519.PublicKey
+	// Recorder, when set, persists install/activate/rollback state to
+	// ops.module_versions.
+	Recorder Recorder
 }
 
 func (m *Manager) now() time.Time {
@@ -170,6 +173,11 @@ func (m *Manager) Install(ctx context.Context, bundleDir, manifestPath string) (
 			return fmt.Errorf("module: install %s %s: %w", man.Module, man.Version, err)
 		}
 		out = &Installed{Module: man.Module, Version: man.Version, Path: target, InstalledAt: rec.InstalledAt}
+		if m.Recorder != nil {
+			if err := m.Recorder.Record(ctx, man.Module, man.Version, "staged", "", digest(rawManifest), digest(rawManifest)); err != nil {
+				return err
+			}
+		}
 		return nil
 	})
 	if err != nil {
@@ -202,6 +210,11 @@ func (m *Manager) Activate(ctx context.Context, module, version string, health f
 			}
 		}
 		_ = m.appendHistory(module, version)
+		if m.Recorder != nil {
+			if err := m.Recorder.Record(ctx, module, version, "active", prev, "", ""); err != nil {
+				return err
+			}
+		}
 		return nil
 	})
 }
@@ -231,7 +244,18 @@ func (m *Manager) Rollback(ctx context.Context, module string) (string, error) {
 		if err := m.switchCurrent(module, target); err != nil {
 			return err
 		}
-		return m.appendHistory(module, target)
+		if err := m.appendHistory(module, target); err != nil {
+			return err
+		}
+		if m.Recorder != nil {
+			if err := m.Recorder.Record(ctx, module, target, "active", cur, "", ""); err != nil {
+				return err
+			}
+			if err := m.Recorder.Record(ctx, module, cur, "rolled_back", target, "", ""); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return "", err
