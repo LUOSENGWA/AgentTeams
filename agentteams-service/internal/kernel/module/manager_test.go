@@ -210,3 +210,45 @@ func TestManagerRecordsStates(t *testing.T) {
 		}
 	}
 }
+
+func TestManagerModulesLock(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	m := &Manager{Root: filepath.Join(root, "modules")}
+	dir1, man1 := writeTestBundle(t, root, "pc", "1.0.0", map[string]string{"a.txt": "one"})
+	if _, err := m.Install(ctx, dir1, man1); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Activate(ctx, "pc", "1.0.0", nil); err != nil {
+		t.Fatal(err)
+	}
+	dir2, man2 := writeTestBundle(t, root, "pc", "1.1.0", map[string]string{"a.txt": "two"})
+	if _, err := m.Install(ctx, dir2, man2); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Activate(ctx, "pc", "1.1.0", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Rollback(ctx, "pc"); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := m.Lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("entries = %+v", entries)
+	}
+	active := ""
+	for _, e := range entries {
+		if e.Active {
+			active = e.Version
+		}
+		if e.SHA256 == "" {
+			t.Fatalf("entry without digest: %+v", e)
+		}
+	}
+	if active != "1.0.0" {
+		t.Fatalf("active = %q, entries = %+v", active, entries)
+	}
+}

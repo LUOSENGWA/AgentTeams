@@ -85,7 +85,14 @@ func (h *Handler) Modules(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cur, _ := h.Manager.Current(moduleID)
-	writeJSON(w, http.StatusOK, map[string]any{"module": moduleID, "current": cur, "versions": list})
+	lock, _ := h.Manager.Lock()
+	locked := make([]module.LockEntry, 0, len(lock))
+	for _, e := range lock {
+		if e.Module == moduleID {
+			locked = append(locked, e)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"module": moduleID, "current": cur, "versions": list, "lock": locked})
 }
 
 // Rollback serves POST /internal/v1/self/rollback.

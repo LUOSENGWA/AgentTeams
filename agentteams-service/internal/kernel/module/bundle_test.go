@@ -1,6 +1,8 @@
 package module
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -76,5 +78,54 @@ func TestLoadManifest(t *testing.T) {
 	}
 	if _, err := LoadManifest(path); !errors.Is(err, ErrInvalidBundle) {
 		t.Fatalf("invalid manifest error = %v", err)
+	}
+}
+
+func TestManifestV2(t *testing.T) {
+	root := t.TempDir()
+	content := "hello"
+	if err := os.MkdirAll(filepath.Join(root, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "bin", "mod"), []byte(content), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte(content))
+	man := map[string]any{
+		"module": "powercontext", "version": "1.5.2", "channel": "alpha",
+		"protocol": 1, "platforms": []string{"linux/amd64", "linux/arm64"},
+		"runtime":      map[string]any{"type": "python-venv", "entrypoint": []string{"venv/bin/python"}, "args": []string{"-m", "powercontext_module"}},
+		"requires":     map[string]any{"agentteams-service": ">=0.1.0 <1.0.0", "database": "oceanbase", "schema": "mem"},
+		"migrations":   map[string]any{"command": []string{"venv/bin/python", "-m", "powercontext_module.migrate"}, "dir": "migrations"},
+		"health":       map[string]any{"path": "/healthz", "ready": "/readyz", "timeout_seconds": 30},
+		"capabilities": []string{"scope", "retrieval"},
+		"routes":       []string{"/internal/v1/mem/*"},
+		"files":        []any{map[string]any{"name": "bin/mod", "sha256": hex.EncodeToString(sum[:]), "size": len(content)}},
+	}
+	raw, _ := json.Marshal(man)
+	path := filepath.Join(root, "manifest.json")
+	if err := os.WriteFile(path, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m, _, err := LoadManifestBytes(path)
+	if err != nil {
+		t.Fatalf("load v2: %v", err)
+	}
+	if !m.IsV2() || m.Protocol != 1 || m.Runtime == nil || m.Runtime.Type != "python-venv" {
+		t.Fatalf("manifest = %+v", m)
+	}
+	if err := m.Verify(root); err != nil {
+		t.Fatalf("verify: %v", err)
+	}
+	if m.Digest() == "" || m.Digest() != m.Digest() {
+		t.Fatal("digest unstable")
+	}
+	man["runtime"] = map[string]any{"type": "wasm", "entrypoint": []string{"x"}}
+	raw, _ = json.Marshal(man)
+	if err := os.WriteFile(path, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := LoadManifestBytes(path); err == nil {
+		t.Fatal("invalid runtime accepted")
 	}
 }

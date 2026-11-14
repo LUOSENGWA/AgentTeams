@@ -173,6 +173,9 @@ func (m *Manager) Install(ctx context.Context, bundleDir, manifestPath string) (
 			return fmt.Errorf("module: install %s %s: %w", man.Module, man.Version, err)
 		}
 		out = &Installed{Module: man.Module, Version: man.Version, Path: target, InstalledAt: rec.InstalledAt}
+		if err := m.upsertLock(man.Module, man.Version, man.Digest(), digest(rawManifest), false); err != nil {
+			return err
+		}
 		if m.Recorder != nil {
 			if err := m.Recorder.Record(ctx, man.Module, man.Version, "staged", "", digest(rawManifest), digest(rawManifest)); err != nil {
 				return err
@@ -210,6 +213,9 @@ func (m *Manager) Activate(ctx context.Context, module, version string, health f
 			}
 		}
 		_ = m.appendHistory(module, version)
+		if err := m.upsertLock(module, version, "", "", true); err != nil {
+			return err
+		}
 		if m.Recorder != nil {
 			if err := m.Recorder.Record(ctx, module, version, "active", prev, "", ""); err != nil {
 				return err
@@ -245,6 +251,9 @@ func (m *Manager) Rollback(ctx context.Context, module string) (string, error) {
 			return err
 		}
 		if err := m.appendHistory(module, target); err != nil {
+			return err
+		}
+		if err := m.upsertLock(module, target, "", "", true); err != nil {
 			return err
 		}
 		if m.Recorder != nil {
