@@ -42,7 +42,7 @@ func TestScannerFragmentation(t *testing.T) {
 	}
 	add("f8", "g3")
 	ops := openOpsForScheduler(t)
-	if _, err := ops.ExecContext(ctx, "DELETE FROM idempotency_keys WHERE idem_key LIKE 'scanner:fragmentation:%'"); err != nil {
+	if _, err := ops.ExecContext(ctx, "DELETE FROM idempotency_keys WHERE idem_key LIKE 'scanner:%'"); err != nil {
 		t.Fatalf("clear fragmentation idem: %v", err)
 	}
 	ls := &lease.Store{DB: ops, Now: func() time.Time { return base }}
