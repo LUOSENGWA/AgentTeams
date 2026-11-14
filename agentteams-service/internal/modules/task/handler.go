@@ -24,6 +24,10 @@ func (h *Handler) Register(m *http.ServeMux) { h.RegisterAt(m, "/api/v1") }
 // RegisterAt mounts the task routes under prefix (the service internal face
 // uses /internal/v1).
 func (h *Handler) RegisterAt(m *http.ServeMux, prefix string) {
+	// The controller gateway health-checks this path before proxying.
+	m.HandleFunc("GET "+prefix+"/healthz", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
 	m.HandleFunc("GET "+prefix+"/tasks", h.list)
 	m.HandleFunc("GET "+prefix+"/tasks/{id}", h.get)
 	m.HandleFunc("GET "+prefix+"/tasks/{id}/timeline", h.timeline)
