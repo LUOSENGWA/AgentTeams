@@ -46,6 +46,7 @@ func (h *Handler) RegisterAt(m *http.ServeMux, prefix string) {
 	m.HandleFunc("POST "+prefix+"/approvals/{id}/decide", h.decideApprovalHTTP)
 	m.HandleFunc("POST "+prefix+"/tasks", h.idempotent(h.createTask))
 	m.HandleFunc("POST "+prefix+"/tasks/{id}/reassign", h.idempotent(h.reassign))
+	m.HandleFunc("POST "+prefix+"/tasks/{id}/renew", h.renewLease)
 	m.HandleFunc("POST "+prefix+"/tasks/{id}/reviews", h.reviewTask)
 	m.HandleFunc("GET "+prefix+"/tasks/{id}/reviews", h.getReview)
 	m.HandleFunc("GET "+prefix+"/projects/{uid}/acl", h.getProjectACL)
@@ -729,4 +730,40 @@ func (h *Handler) getReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"review": map[string]any{"review_id": rev.ReviewID, "verdict": rev.Verdict, "reviewer": rev.Reviewer, "note": rev.Note, "created_at": rev.CreatedAt}})
+}
+
+// renewLease serves POST /tasks/{id}/renew.
+func (h *Handler) renewLease(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		HolderType string `json:"holder_type"`
+		HolderID   string `json:"holder_id"`
+		TTLSeconds int    `json:"ttl_seconds"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		if err := decodeBody(r, &body); err != nil {
+			writeTaskError(w, err)
+			return
+		}
+	}
+	if body.HolderType == "" {
+		body.HolderType = "worker"
+	}
+	if body.HolderID == "" {
+		writeTaskError(w, ErrMissingHolder)
+		return
+	}
+	ttl := time.Duration(body.TTLSeconds) * time.Second
+	if ttl <= 0 {
+		ttl = DefaultClaimTTL
+	}
+	if err := h.authorizeTask(r.Context(), r, r.PathValue("id"), true); err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	t, err := h.Store.Renew(r.Context(), r.PathValue("id"), body.HolderType, body.HolderID, ttl)
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toView(t))
 }
