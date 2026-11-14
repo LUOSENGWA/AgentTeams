@@ -187,6 +187,18 @@
           "in": "body",
           "required": false,
           "description": "Result summary"
+        },
+        {
+          "name": "result_status",
+          "in": "body",
+          "required": false,
+          "description": "SUCCESS|SUCCESS_WITH_NOTES|REVISION_NEEDED|BLOCKED (default SUCCESS)"
+        },
+        {
+          "name": "result",
+          "in": "body",
+          "required": false,
+          "description": "Structured result JSON (digest-fenced)"
         }
       ]
     },
@@ -232,8 +244,20 @@
         {
           "name": "reason",
           "in": "body",
+          "required": true,
+          "description": "Required durable cancellation reason"
+        },
+        {
+          "name": "replacement_task_id",
+          "in": "body",
           "required": false,
-          "description": "Cancel reason"
+          "description": "Optional replacement task id"
+        },
+        {
+          "name": "submission_id",
+          "in": "body",
+          "required": false,
+          "description": "Submission fence for submitted tasks"
         }
       ]
     },
@@ -937,6 +961,142 @@
       "kind": "notification",
       "audit": false,
       "description": "Acknowledge a queued notification delivery",
+      "params": []
+    },
+    {
+      "name": "task.renew",
+      "group": "tasks",
+      "method": "POST",
+      "path": "/api/v1/tasks/{id}/renew",
+      "action": "update",
+      "kind": "task",
+      "audit": true,
+      "description": "Renew the live lease (60-3600s, from renew time)",
+      "params": [
+        {
+          "name": "holder_type",
+          "in": "body",
+          "required": false,
+          "description": "worker (default)"
+        },
+        {
+          "name": "holder_id",
+          "in": "body",
+          "required": true,
+          "description": "Current lease holder id"
+        },
+        {
+          "name": "ttl_seconds",
+          "in": "body",
+          "required": false,
+          "description": "60-3600, default 300"
+        }
+      ]
+    },
+    {
+      "name": "task.attention.request",
+      "group": "tasks",
+      "method": "POST",
+      "path": "/api/v1/tasks/{id}/attention",
+      "action": "update",
+      "kind": "task",
+      "audit": true,
+      "description": "Raise or resolve an attention loop (one open loop per kind)",
+      "params": [
+        {
+          "name": "kind",
+          "in": "body",
+          "required": true,
+          "description": "approval|decision|escalation|other"
+        },
+        {
+          "name": "question",
+          "in": "body",
+          "required": false,
+          "description": "Question/summary"
+        },
+        {
+          "name": "options",
+          "in": "body",
+          "required": false,
+          "description": "At most 10 {id,label} options"
+        },
+        {
+          "name": "suggested",
+          "in": "body",
+          "required": false,
+          "description": "Must be one of options"
+        },
+        {
+          "name": "timeout_at",
+          "in": "body",
+          "required": false,
+          "description": "RFC3339 deadline"
+        },
+        {
+          "name": "resolved",
+          "in": "body",
+          "required": false,
+          "description": "true closes the open loop"
+        },
+        {
+          "name": "resolved_via",
+          "in": "body",
+          "required": false,
+          "description": "tool|dashboard|im_reply|im_command|api"
+        },
+        {
+          "name": "resolved_by",
+          "in": "body",
+          "required": false,
+          "description": "Display provenance"
+        }
+      ]
+    },
+    {
+      "name": "task.attention.list",
+      "group": "tasks",
+      "method": "GET",
+      "path": "/api/v1/tasks/{id}/attention",
+      "action": "read",
+      "kind": "task",
+      "audit": false,
+      "description": "List attention records and stall counts",
+      "params": []
+    },
+    {
+      "name": "task.review.create",
+      "group": "tasks",
+      "method": "POST",
+      "path": "/api/v1/tasks/{id}/reviews",
+      "action": "create",
+      "kind": "task",
+      "audit": true,
+      "description": "Record a review verdict (submitted tasks; reviewer != submitter)",
+      "params": [
+        {
+          "name": "verdict",
+          "in": "body",
+          "required": true,
+          "description": "pass|fail"
+        },
+        {
+          "name": "note",
+          "in": "body",
+          "required": false,
+          "description": "Review note"
+        }
+      ]
+    },
+    {
+      "name": "task.review.get",
+      "group": "tasks",
+      "method": "GET",
+      "path": "/api/v1/tasks/{id}/reviews",
+      "action": "read",
+      "kind": "task",
+      "audit": false,
+      "description": "Read the review record",
       "params": []
     }
   ]

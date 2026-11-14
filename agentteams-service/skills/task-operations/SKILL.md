@@ -40,6 +40,8 @@ Regenerate with: go run ./cmd/gen-operations
 | `task.artifacts` | GET | `/api/v1/tasks/{id}/artifacts` | get/task | no | List task artifacts |
 | `task.artifacts.register` | POST | `/api/v1/tasks/{id}/artifacts` | update/task | yes | Register an artifact reference (sha256 required) |
 | `task.assign` | POST | `/api/v1/tasks/{id}/assign` | update/task | yes | Move a task to assigned |
+| `task.attention.list` | GET | `/api/v1/tasks/{id}/attention` | read/task | no | List attention records and stall counts |
+| `task.attention.request` | POST | `/api/v1/tasks/{id}/attention` | update/task | yes | Raise or resolve an attention loop (one open loop per kind) |
 | `task.block` | POST | `/api/v1/tasks/{id}/block` | update/task | yes | Block a task with an optional unblock condition |
 | `task.cancel` | POST | `/api/v1/tasks/{id}/cancel` | update/task | yes | Cancel a task |
 | `task.checkpoints.create` | POST | `/api/v1/tasks/{id}/checkpoints` | update/task | yes | Create a manual checkpoint |
@@ -52,7 +54,10 @@ Regenerate with: go run ./cmd/gen-operations
 | `task.prepare` | POST | `/api/v1/tasks/{id}/prepare` | update/task | yes | planned -> prepared |
 | `task.reassign` | POST | `/api/v1/tasks/{id}/reassign` | update/task | yes | Change the assignee with a version CAS |
 | `task.reject` | POST | `/api/v1/tasks/{id}/reject` | update/task | yes | Reject submitted work |
+| `task.renew` | POST | `/api/v1/tasks/{id}/renew` | update/task | yes | Renew the live lease (60-3600s, from renew time) |
 | `task.restore` | POST | `/api/v1/tasks/{id}/restore` | delete/task | yes | Restore a blocked task (approval required) |
+| `task.review.create` | POST | `/api/v1/tasks/{id}/reviews` | create/task | yes | Record a review verdict (submitted tasks; reviewer != submitter) |
+| `task.review.get` | GET | `/api/v1/tasks/{id}/reviews` | read/task | no | Read the review record |
 | `task.start` | POST | `/api/v1/tasks/{id}/start` | update/task | yes | Move a task to in_progress |
 | `task.submit` | POST | `/api/v1/tasks/{id}/submit` | update/task | yes | Submit work with a submission id |
 | `task.timeline` | GET | `/api/v1/tasks/{id}/timeline` | get/task | no | Task event timeline |
@@ -138,6 +143,17 @@ Regenerate with: go run ./cmd/gen-operations
 - `sha256` (body) (required) — 64-hex content hash
 - `size` (body) — Bytes
 
+### task.attention.request
+
+- `kind` (body) (required) — approval|decision|escalation|other
+- `question` (body) — Question/summary
+- `options` (body) — At most 10 {id,label} options
+- `suggested` (body) — Must be one of options
+- `timeout_at` (body) — RFC3339 deadline
+- `resolved` (body) — true closes the open loop
+- `resolved_via` (body) — tool|dashboard|im_reply|im_command|api
+- `resolved_by` (body) — Display provenance
+
 ### task.block
 
 - `reason` (body) (required) — Block reason
@@ -146,7 +162,9 @@ Regenerate with: go run ./cmd/gen-operations
 
 ### task.cancel
 
-- `reason` (body) — Cancel reason
+- `reason` (body) (required) — Required durable cancellation reason
+- `replacement_task_id` (body) — Optional replacement task id
+- `submission_id` (body) — Submission fence for submitted tasks
 
 ### task.checkpoints.create
 
@@ -187,14 +205,27 @@ Regenerate with: go run ./cmd/gen-operations
 
 - `reason` (body) (required) — Reject reason
 
+### task.renew
+
+- `holder_type` (body) — worker (default)
+- `holder_id` (body) (required) — Current lease holder id
+- `ttl_seconds` (body) — 60-3600, default 300
+
 ### task.restore
 
 - `approval_id` (body) (required) — Approved restore approval
+
+### task.review.create
+
+- `verdict` (body) (required) — pass|fail
+- `note` (body) — Review note
 
 ### task.submit
 
 - `submission_id` (body) (required) — Idempotent submission id
 - `summary` (body) — Result summary
+- `result_status` (body) — SUCCESS|SUCCESS_WITH_NOTES|REVISION_NEEDED|BLOCKED (default SUCCESS)
+- `result` (body) — Structured result JSON (digest-fenced)
 
 ### task.timeline
 
