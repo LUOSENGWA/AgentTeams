@@ -23,6 +23,16 @@ func (h *Handler) RegisterAt(m *http.ServeMux, prefix string) {
 	m.HandleFunc("GET "+prefix+"/mcp-servers", h.listMCPServers)
 	m.HandleFunc("POST "+prefix+"/mcp-servers", h.upsertMCPServer)
 	m.HandleFunc("GET "+prefix+"/module-pins", h.listModulePins)
+	m.HandleFunc("GET "+prefix+"/runtime/surfaces", h.listRuntimeSurfaces)
+	m.HandleFunc("POST "+prefix+"/runtime/surfaces", h.upsertRuntimeSurface)
+	m.HandleFunc("GET "+prefix+"/runtime/defaults", h.listRuntimeDefaults)
+	m.HandleFunc("POST "+prefix+"/runtime/defaults", h.upsertRuntimeDefault)
+	m.HandleFunc("GET "+prefix+"/policies", h.listPolicies)
+	m.HandleFunc("POST "+prefix+"/policies", h.upsertPolicy)
+	m.HandleFunc("GET "+prefix+"/channels", h.listChannels)
+	m.HandleFunc("POST "+prefix+"/channels", h.upsertChannel)
+	m.HandleFunc("GET "+prefix+"/features", h.listFeatures)
+	m.HandleFunc("POST "+prefix+"/features", h.upsertFeature)
 	m.HandleFunc("POST "+prefix+"/module-pins", h.upsertModulePin)
 }
 
@@ -213,4 +223,149 @@ func (h *Handler) upsertModulePin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"module": p.Module, "version": p.Version, "channel": p.Channel})
+}
+
+func (h *Handler) listRuntimeSurfaces(w http.ResponseWriter, r *http.Request) {
+	list, err := h.Store.ListRuntimeSurfaces(r.Context(), r.URL.Query().Get("runtime"))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err)
+		return
+	}
+	out := make([]map[string]any, 0, len(list))
+	for _, v := range list {
+		out = append(out, map[string]any{"runtime": v.Runtime, "name": v.Name, "definition": v.Definition, "version": v.Version})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"surfaces": out})
+}
+
+func (h *Handler) upsertRuntimeSurface(w http.ResponseWriter, r *http.Request) {
+	m, err := bodyMap(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err)
+		return
+	}
+	def, _ := json.Marshal(m["definition"])
+	v, err := h.Store.UpsertRuntimeSurface(r.Context(), strVal(m, "runtime"), strVal(m, "name"), def)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"runtime": v.Runtime, "name": v.Name, "version": v.Version})
+}
+
+func (h *Handler) listRuntimeDefaults(w http.ResponseWriter, r *http.Request) {
+	list, err := h.Store.ListRuntimeDefaults(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err)
+		return
+	}
+	out := make([]map[string]any, 0, len(list))
+	for _, v := range list {
+		out = append(out, map[string]any{"name": v.Name, "value": v.Value, "version": v.Version})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"defaults": out})
+}
+
+func (h *Handler) upsertRuntimeDefault(w http.ResponseWriter, r *http.Request) {
+	m, err := bodyMap(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err)
+		return
+	}
+	val, _ := json.Marshal(m["value"])
+	v, err := h.Store.UpsertRuntimeDefault(r.Context(), strVal(m, "name"), val)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"name": v.Name, "version": v.Version})
+}
+
+func (h *Handler) listPolicies(w http.ResponseWriter, r *http.Request) {
+	list, err := h.Store.ListPolicies(r.Context(), r.URL.Query().Get("kind"), r.URL.Query().Get("scope"))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err)
+		return
+	}
+	out := make([]map[string]any, 0, len(list))
+	for _, p := range list {
+		out = append(out, map[string]any{"policy_id": p.ID, "kind": p.Kind, "scope": p.Scope, "definition": p.Definition, "version": p.Version})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"policies": out})
+}
+
+func (h *Handler) upsertPolicy(w http.ResponseWriter, r *http.Request) {
+	m, err := bodyMap(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err)
+		return
+	}
+	def, _ := json.Marshal(m["definition"])
+	p, err := h.Store.UpsertPolicy(r.Context(), strVal(m, "policy_id"), strVal(m, "kind"), strVal(m, "scope"), def)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"policy_id": p.ID, "version": p.Version})
+}
+
+func (h *Handler) listChannels(w http.ResponseWriter, r *http.Request) {
+	list, err := h.Store.ListChannels(r.Context(), r.URL.Query().Get("kind"))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err)
+		return
+	}
+	out := make([]map[string]any, 0, len(list))
+	for _, c := range list {
+		out = append(out, map[string]any{"channel_id": c.ID, "kind": c.Kind, "name": c.Name, "enabled": c.Enabled, "version": c.Version})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"channels": out})
+}
+
+func (h *Handler) upsertChannel(w http.ResponseWriter, r *http.Request) {
+	m, err := bodyMap(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err)
+		return
+	}
+	def, _ := json.Marshal(m["definition"])
+	c, err := h.Store.UpsertChannel(r.Context(), strVal(m, "channel_id"), strVal(m, "kind"), strVal(m, "name"), def, boolVal(m, "enabled"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"channel_id": c.ID, "version": c.Version})
+}
+
+func (h *Handler) listFeatures(w http.ResponseWriter, r *http.Request) {
+	list, err := h.Store.ListFeatures(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err)
+		return
+	}
+	out := make([]map[string]any, 0, len(list))
+	for _, f := range list {
+		out = append(out, map[string]any{"name": f.Name, "enabled": f.Enabled, "version": f.Version})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"features": out})
+}
+
+func (h *Handler) upsertFeature(w http.ResponseWriter, r *http.Request) {
+	m, err := bodyMap(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err)
+		return
+	}
+	name := strVal(m, "name")
+	value, hasValue := m["value"]
+	var raw []byte
+	if hasValue {
+		raw, _ = json.Marshal(value)
+	}
+	f, err := h.Store.UpsertFeature(r.Context(), name, boolVal(m, "enabled"), raw, hasValue)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"name": f.Name, "version": f.Version})
 }
