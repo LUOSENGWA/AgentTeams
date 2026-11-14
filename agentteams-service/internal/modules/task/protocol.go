@@ -158,8 +158,15 @@ func (s *Store) protocolAcceptGate(ctx context.Context, t *Task, o TransitionOpt
 		return ErrReviewNotPassed
 	}
 	if decisionClassOf(t) == "r1" {
+		// Upstream r1 gate: a resolved approval carrying trusted-human
+		// authority; self-approval by the assignee never counts, and the
+		// approver must differ from the requester.
 		var n int
-		if err := s.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM approvals WHERE subject_type = 'task' AND subject_id = ? AND action = 'accept' AND status = 'approved'", t.ID).Scan(&n); err != nil {
+		if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM approvals a JOIN tasks t ON t.id = a.subject_id
+			WHERE a.subject_type = 'task' AND a.subject_id = ? AND a.action = 'accept' AND a.status = 'approved'
+			  AND a.resolved_role = 'human'
+			  AND a.approver_uid <> a.requested_by_uid
+			  AND (t.assignee_id IS NULL OR t.assignee_id = '' OR a.approver_uid <> t.assignee_id)`, t.ID).Scan(&n); err != nil {
 			return err
 		}
 		if n == 0 {

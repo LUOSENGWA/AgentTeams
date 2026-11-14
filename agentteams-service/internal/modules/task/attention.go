@@ -310,7 +310,20 @@ func (s *Store) escalateAttentionStall(ctx context.Context, tx *sql.Tx, t *Task,
 	if target == "" || t.DecisionStatus == target {
 		return nil
 	}
-	return s.setDecisionStatus(ctx, tx, t, target, fmt.Sprintf("attention stalled %d times without an answer", rec.StallCount), "attention:"+rec.Kind, "", "", now)
+	before := t.DecisionStatus
+	if err := s.setDecisionStatus(ctx, tx, t, target, fmt.Sprintf("attention stalled %d times without an answer", rec.StallCount), "attention:"+rec.Kind, "", "", now); err != nil {
+		return err
+	}
+	if t.DecisionStatus == before {
+		return nil
+	}
+	if err := insertEvent(ctx, tx, t, t.Status, t.Status, "task.attention_overdue", Action("attention_stall"), Actor{Type: "system", ID: "attention-stall"}, "", now); err != nil {
+		return err
+	}
+	if err := insertTaskOutbox(ctx, tx, t, "task.attention_overdue", map[string]any{"attention_id": rec.AttentionID, "kind": rec.Kind, "stall_count": rec.StallCount, "decision_status": target}, now); err != nil {
+		return err
+	}
+	return auditRecord(ctx, tx, t, Actor{Type: "system", ID: "attention-stall"}, "task.attention_overdue", now)
 }
 
 func (s *Store) setDecisionStatus(ctx context.Context, tx *sql.Tx, t *Task, next, reason, source, actor, unfreezeAuthority string, now time.Time) error {

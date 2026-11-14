@@ -84,4 +84,13 @@ func TestCancelDurabilityAndDependents(t *testing.T) {
 	if code != http.StatusBadRequest {
 		t.Fatalf("no reason = %d %v", code, noreason)
 	}
+	// A worker cannot cancel (upstream leader/human decision class r2).
+	t4 := task.NewID()
+	if _, err := s.Create(ctx, &task.Task{ID: t4, ProjectUID: project, Title: t4}, actor); err != nil {
+		t.Fatal(err)
+	}
+	code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+t4+"/cancel", `{"reason":"nope"}`, map[string]string{"X-Atf-Actor-Type": "worker", "X-Atf-Actor": "w1"})
+	if code != http.StatusForbidden {
+		t.Fatalf("worker cancel = %d %v", code, body)
+	}
 }
