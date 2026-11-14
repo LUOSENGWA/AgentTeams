@@ -42,7 +42,7 @@ var resourceID = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 var queryWhitelist = map[string]bool{
 	"limit": true, "before": true, "after": true, "status": true, "include": true,
 	"project_uid": true, "subject_type": true, "subject_id": true,
-	"owner_scope": true, "owner_team_id": true, "kind": true,
+	"owner_scope": true, "owner_team_id": true, "kind": true, "module": true,
 }
 
 func (g *Gateway) Handler() http.Handler {
@@ -82,6 +82,8 @@ func (g *Gateway) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/tasks/{id}/reassign", g.forward("POST", "/internal/v1/tasks/%s/reassign"))
 	mux.HandleFunc("GET /api/v1/runner-modules/taskforge/status", g.status)
 	mux.HandleFunc("POST /api/v1/runner-modules/taskforge/update", g.forward("POST", "/internal/v1/self/update"))
+	mux.HandleFunc("GET /api/v1/runner-modules/{name}/modules", g.runnerModules)
+	mux.HandleFunc("POST /api/v1/runner-modules/{name}/rollback", g.forward("POST", "/internal/v1/self/rollback"))
 	return mux
 }
 
@@ -101,7 +103,18 @@ func (g *Gateway) decideApproval(w http.ResponseWriter, r *http.Request) {
 
 func (g *Gateway) forward(method, pattern string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		var args []any
+		args := make([]any, 0, 2)
+		if !strings.Contains(pattern, "%s") {
+			// Path values are not part of the internal path (e.g. the
+			// runner-module rollback body carries the module id); still
+			// validate them when present.
+			if name := r.PathValue("name"); name != "" && !resourceID.MatchString(name) {
+				writeGatewayError(w, http.StatusBadRequest, "invalid_resource_id", "invalid resource name")
+				return
+			}
+			g.proxy(w, r, method, pattern)
+			return
+		}
 		if id := r.PathValue("id"); id != "" {
 			if !resourceID.MatchString(id) {
 				writeGatewayError(w, http.StatusBadRequest, "invalid_resource_id", "invalid resource id")
@@ -120,7 +133,22 @@ func (g *Gateway) forward(method, pattern string) http.HandlerFunc {
 	}
 }
 
+// runnerModules forwards the module version list for the runner module
+// named in the path (the service expects ?module=<id>).
+func (g *Gateway) runnerModules(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if !resourceID.MatchString(name) {
+		writeGatewayError(w, http.StatusBadRequest, "invalid_resource_id", "invalid resource name")
+		return
+	}
+	g.proxyWithQuery(w, r, http.MethodGet, "/internal/v1/self/modules", url.Values{"module": {name}})
+}
+
 func (g *Gateway) proxy(w http.ResponseWriter, r *http.Request, method, internalPath string) {
+	g.proxyWithQuery(w, r, method, internalPath, nil)
+}
+
+func (g *Gateway) proxyWithQuery(w http.ResponseWriter, r *http.Request, method, internalPath string, extra url.Values) {
 	claims, ok := ClaimsFromContext(r.Context())
 	if !ok {
 		writeGatewayError(w, http.StatusUnauthorized, "unauthenticated", "missing caller claims")
@@ -136,6 +164,9 @@ func (g *Gateway) proxy(w http.ResponseWriter, r *http.Request, method, internal
 		if queryWhitelist[k] {
 			query[k] = values
 		}
+	}
+	for k, values := range extra {
+		query[k] = values
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20+1))
 	if err != nil || len(body) > 1<<20 {

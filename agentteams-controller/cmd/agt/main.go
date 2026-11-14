@@ -48,5 +48,6 @@ Environment variables:
 	rootCmd.AddCommand(gatewayCmd())
 	rootCmd.AddCommand(skillCmd())
 	rootCmd.AddCommand(rotateCmd())
+	rootCmd.AddCommand(modulesCmd())
 	return rootCmd
 }
