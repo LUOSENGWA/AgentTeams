@@ -100,6 +100,7 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 	reg("POST /api/v1/approvals/{id}", authpkg.ActionUpdate, "task", id)
 	reg("GET /api/v1/runner-modules/taskforge/status", authpkg.ActionGet, "runner-module", nil)
 	reg("POST /api/v1/runner-modules/taskforge/update", authpkg.ActionUpdate, "runner-module", nil)
+	reg("GET /api/v1/operations", authpkg.ActionList, "task", nil)
 	reg("GET /api/v1/runner-modules/{name}/modules", authpkg.ActionGet, "runner-module", name)
 	reg("POST /api/v1/runner-modules/{name}/rollback", authpkg.ActionUpdate, "runner-module", name)
 }

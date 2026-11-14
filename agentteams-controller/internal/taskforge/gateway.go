@@ -64,6 +64,7 @@ func (g *Gateway) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/events", g.forward("GET", "/internal/v1/events"))
 	mux.HandleFunc("GET /api/v1/approvals", g.forward("GET", "/internal/v1/approvals"))
 	mux.HandleFunc("GET /api/v1/approvals/{id}", g.forward("GET", "/internal/v1/approvals/%s"))
+	mux.HandleFunc("GET /api/v1/operations", g.forward("GET", "/internal/v1/operations"))
 	mux.HandleFunc("POST /api/v1/approvals/{id}", g.decideApproval)
 	// T4b cutover routes: registered here so the double-mux path can reach
 	// the task module; the outer router only exposes them when the cutover
