@@ -57,6 +57,9 @@ const (
 	EnvModulesChannels      = EnvPrefix + "_MODULES_CHANNELS"
 	EnvNotifyChannel        = EnvPrefix + "_NOTIFY_DEFAULT_CHANNEL"
 	EnvNotifyTarget         = EnvPrefix + "_NOTIFY_DEFAULT_TARGET"
+	EnvTaskForgeSupervised  = EnvPrefix + "_TASKFORGE_SUPERVISED"
+	EnvTaskForgeBin         = EnvPrefix + "_TASKFORGE_BIN"
+	EnvModuleSocketDir      = EnvPrefix + "_MODULE_SOCKET_DIR"
 	EnvLogLevel             = EnvPrefix + "_LOG_LEVEL"
 	EnvShutdownTimeout      = EnvPrefix + "_SHUTDOWN_TIMEOUT"
 )
@@ -153,6 +156,13 @@ type Config struct {
 	// (empty channel = durable queue for an external adapter).
 	NotifyDefaultChannel string
 	NotifyDefaultTarget  string
+	// TaskForgeSupervised runs the task module as a supervised UDS process
+	// instead of mounting the handlers in-process (design 60).
+	TaskForgeSupervised bool
+	// TaskForgeBin is the module binary path (default: found in PATH).
+	TaskForgeBin string
+	// ModuleSocketDir is the UDS directory for supervised modules.
+	ModuleSocketDir string
 	// ModulesChannelsRaw is the comma-separated flag/env input.
 	ModulesChannelsRaw string
 	// LogLevel is one of debug, info, warn, error.
@@ -176,6 +186,8 @@ func Load(args []string) (*Config, error) {
 	cfg.SchedulerInterval = DefaultSchedulerInterval
 	cfg.SchedulerGrace = DefaultSchedulerGrace
 	cfg.ModulesDir = DefaultModulesDir
+	cfg.TaskForgeBin = "taskforge"
+	cfg.ModuleSocketDir = "/run/agentteams/modules"
 
 	fs := flag.NewFlagSet("agentteams-service", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
@@ -204,6 +216,9 @@ func Load(args []string) (*Config, error) {
 	fs.StringVar(&cfg.ModulesChannelsRaw, "modules-channels", cfg.ModulesChannelsRaw, "allowed module channels, comma separated (env "+EnvModulesChannels+")")
 	fs.StringVar(&cfg.NotifyDefaultChannel, "notify-default-channel", cfg.NotifyDefaultChannel, "default notification channel: webhook|log|queue (env "+EnvNotifyChannel+")")
 	fs.StringVar(&cfg.NotifyDefaultTarget, "notify-default-target", cfg.NotifyDefaultTarget, "default notification target (env "+EnvNotifyTarget+")")
+	fs.BoolVar(&cfg.TaskForgeSupervised, "taskforge-supervised", cfg.TaskForgeSupervised, "run taskforge as a supervised UDS process (env "+EnvTaskForgeSupervised+")")
+	fs.StringVar(&cfg.TaskForgeBin, "taskforge-bin", cfg.TaskForgeBin, "taskforge module binary (env "+EnvTaskForgeBin+")")
+	fs.StringVar(&cfg.ModuleSocketDir, "module-socket-dir", cfg.ModuleSocketDir, "module UDS directory (env "+EnvModuleSocketDir+")")
 	fs.StringVar(&cfg.LogLevel, "log-level", cfg.LogLevel, "log level: debug|info|warn|error (env "+EnvLogLevel+")")
 	fs.DurationVar(&cfg.ShutdownTimeout, "shutdown-timeout", cfg.ShutdownTimeout, "graceful shutdown deadline (env "+EnvShutdownTimeout+")")
 
@@ -316,6 +331,19 @@ func Load(args []string) (*Config, error) {
 	}
 	if v, ok := envIfNotSet(explicit, "notify-default-target", EnvNotifyTarget); ok {
 		cfg.NotifyDefaultTarget = v
+	}
+	if v, ok := envIfNotSet(explicit, "taskforge-supervised", EnvTaskForgeSupervised); ok {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return nil, fmt.Errorf("%s=%q: %w", EnvTaskForgeSupervised, v, err)
+		}
+		cfg.TaskForgeSupervised = b
+	}
+	if v, ok := envIfNotSet(explicit, "taskforge-bin", EnvTaskForgeBin); ok {
+		cfg.TaskForgeBin = v
+	}
+	if v, ok := envIfNotSet(explicit, "module-socket-dir", EnvModuleSocketDir); ok {
+		cfg.ModuleSocketDir = v
 	}
 	for _, ch := range strings.Split(cfg.ModulesChannelsRaw, ",") {
 		if ch = strings.TrimSpace(ch); ch != "" {

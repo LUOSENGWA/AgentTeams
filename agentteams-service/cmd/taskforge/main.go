@@ -1,0 +1,107 @@
+// Command taskforge serves the task module behind a UDS-only HTTP listener
+// (kernel module protocol, 29 §2 / design 60): the kernel supervisor starts
+// this binary, injects the per-boot internal token and the verified identity
+// headers, and reverse-proxies /internal/v1/* to it.
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/db"
+	klog "github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/log"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/moduleproto"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/task"
+)
+
+func main() {
+	os.Exit(run())
+}
+
+func run() int {
+	level := envOr("TASKFORGE_LOG_LEVEL", "info")
+	lg, err := klog.New(level, os.Stderr)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "taskforge: logger:", err)
+		return 1
+	}
+	socket := os.Getenv("MODULE_SOCKET")
+	token := os.Getenv("MODULE_INTERNAL_TOKEN")
+	workDSN := os.Getenv("TASKFORGE_WORK_DSN")
+	opsDSN := os.Getenv("TASKFORGE_OPS_DSN")
+	if socket == "" || token == "" || workDSN == "" {
+		fmt.Fprintln(os.Stderr, "taskforge: MODULE_SOCKET, MODULE_INTERNAL_TOKEN and TASKFORGE_WORK_DSN are required")
+		return 2
+	}
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer cancel()
+	work, err := db.Open(ctx, workDSN)
+	if err != nil {
+		lg.Error("open work db", "err", err)
+		return 1
+	}
+	defer work.Close()
+	store := task.NewStore(work)
+	if opsDSN != "" {
+		ops, err := db.Open(ctx, opsDSN)
+		if err != nil {
+			lg.Error("open ops db", "err", err)
+			return 1
+		}
+		defer ops.Close()
+		store.Ops = ops
+	}
+	h := &task.Handler{Store: store, Log: lg, ACL: task.NewACLEvaluator(store)}
+	inner := http.NewServeMux()
+	h.RegisterAt(inner, "/internal/v1")
+	health, ready := moduleproto.Health(func(r *http.Request) error {
+		c, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		return work.PingContext(c)
+	})
+	outer := http.NewServeMux()
+	outer.HandleFunc("/healthz", health)
+	outer.HandleFunc("/readyz", ready)
+	outer.Handle("/", moduleproto.RequireInternalToken(token, inner))
+	if err := os.MkdirAll(filepath.Dir(socket), 0o700); err != nil {
+		lg.Error("socket dir", "err", err)
+		return 1
+	}
+	_ = os.Remove(socket)
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		lg.Error("listen unix", "err", err)
+		return 1
+	}
+	_ = os.Chmod(socket, 0o600)
+	srv := &http.Server{Handler: outer, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 120 * time.Second}
+	go func() {
+		<-ctx.Done()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := srv.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			lg.Warn("shutdown", "err", err)
+		}
+	}()
+	lg.Info("taskforge module listening on UDS", "socket", socket)
+	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		lg.Error("serve", "err", err)
+		return 1
+	}
+	return 0
+}
+
+func envOr(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}

@@ -111,7 +111,7 @@ func (v *ClaimsVerifier) Middleware(next http.Handler) http.Handler {
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": map[string]string{"code": "unauthenticated", "message": "invalid caller claims"}})
 			return
 		}
-		next.ServeHTTP(w, r)
+		next.ServeHTTP(w, withVerifiedHeaders(r))
 	})
 }
 
@@ -166,4 +166,38 @@ func (v *ClaimsVerifier) Verify(r *http.Request) error {
 		}
 	}
 	return ErrClaims
+}
+
+// verifiedHeadersKey carries the canonical identity headers of a verified
+// caller to the module proxy, which re-injects them after stripping any
+// client-supplied identity headers.
+type verifiedHeadersKey struct{}
+
+var canonicalIdentityHeaders = []string{
+	"X-Atf-Audience", "X-Atf-Actor-Type", "X-Atf-Actor", "X-Atf-On-Behalf-Of",
+	"X-Atf-Team", "X-Atf-Project", "X-Request-Id", "X-Trace-Id", "X-Atf-Token-Jti", "X-Atf-Issued-At",
+}
+
+func withVerifiedHeaders(r *http.Request) *http.Request {
+	h := make(http.Header, len(canonicalIdentityHeaders))
+	for _, k := range canonicalIdentityHeaders {
+		if v := r.Header.Get(k); v != "" {
+			h.Set(k, v)
+		}
+	}
+	return r.WithContext(context.WithValue(r.Context(), verifiedHeadersKey{}, h))
+}
+
+// InjectVerifiedHeaders copies the kernel-verified identity headers onto the
+// outbound module request. It is a no-op outside the verified middleware.
+func InjectVerifiedHeaders(out *http.Request) {
+	h, ok := out.Context().Value(verifiedHeadersKey{}).(http.Header)
+	if !ok {
+		return
+	}
+	for k, vs := range h {
+		for _, v := range vs {
+			out.Header.Set(k, v)
+		}
+	}
 }

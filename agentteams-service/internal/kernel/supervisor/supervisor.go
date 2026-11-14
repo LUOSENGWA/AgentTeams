@@ -432,7 +432,7 @@ func stripIdentityHeaders(h http.Header) {
 	h.Del("Cookie")
 	for k := range h {
 		lk := strings.ToLower(k)
-		if strings.HasPrefix(lk, "x-atf-") || strings.HasPrefix(lk, "x-forwarded-") || strings.HasPrefix(lk, "x-real-ip") {
+		if strings.HasPrefix(lk, "x-atf-") || strings.HasPrefix(lk, "x-forwarded-") || strings.HasPrefix(lk, "x-real-ip") || lk == "x-request-id" || lk == "x-trace-id" {
 			h.Del(k)
 		}
 	}
