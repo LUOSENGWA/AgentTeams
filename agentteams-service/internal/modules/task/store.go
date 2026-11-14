@@ -266,6 +266,15 @@ func (s *Store) Transition(ctx context.Context, id string, action Action, a Acto
 		if err := auditRecord(ctx, tx, t, a, "task."+string(action), now); err != nil {
 			return err
 		}
+		if err := insertTaskOutbox(ctx, tx, t, "task."+string(action), map[string]any{"action": string(action), "from": string(before)}, now); err != nil {
+			return err
+		}
+		if _, err := insertCheckpoint(ctx, tx, t, "auto", "", "", a, now); err != nil {
+			return err
+		}
+		if err := trimAutoCheckpoints(ctx, tx, t.ID); err != nil {
+			return err
+		}
 		result = t
 		return nil
 	})
