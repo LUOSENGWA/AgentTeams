@@ -232,6 +232,7 @@ $env:AGENTTEAMS_LLM_API_KEY = "your-api-key"
 
 | Variable | Description | Default |
 |----------|-------------|---------|
+| `AGENTTEAMS_INSTALL_NAMESPACE` | Prefix for controller/network/data names (disposable e2e) | `agentteams` |
 | `AGENTTEAMS_NON_INTERACTIVE` | Skip all prompts | `0` |
 | `AGENTTEAMS_LLM_PROVIDER` | LLM provider (`qwen` or `openai-compat`) | `qwen` |
 | `AGENTTEAMS_DEFAULT_MODEL` | Default model ID | `qwen3.5-plus` |
@@ -274,6 +275,18 @@ continues. Set `AGENTTEAMS_SERVICE_ENABLED=0` only for diagnostics.
 Kubernetes mode uses OceanBase instead; the Helm chart must configure an
 OceanBase instance and the same schemas. OceanBase installation is a separate
 deployment step and is not provided by this embedded installer.
+
+### Disposable install e2e
+
+For isolated verification, set a unique namespace and non-default ports:
+
+~~~bash
+AGENTTEAMS_E2E_RUN=1 tests/e2e/install-disposable.sh
+~~~
+
+The script namespaces the controller, network and data volume, and snapshots
+the default `agentteams-*` resources before/after. Default installs are
+unchanged.
 
 ## Platform Notes
 

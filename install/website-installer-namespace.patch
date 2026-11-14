@@ -1,0 +1,1173 @@
+diff --git a/install/agentteams-install.sh b/install/agentteams-install.sh
+index e3a9b5d2e..d090782d9 100755
+--- a/install/agentteams-install.sh
++++ b/install/agentteams-install.sh
+@@ -7,7 +7,7 @@
+ #   ./agentteams-install.sh manager          # Same as above (explicit)
+ #   ./agentteams-install.sh reinstall        # Erase existing installation (typed confirmation)
+ #   ./agentteams-install.sh worker --name <name> ...  # Worker installation
+-#   ./agentteams-install.sh dashboard        # Start/stop agentteams-dashboard (AGENTTEAMS_DASHBOARD=0 to stop)
++#   ./agentteams-install.sh dashboard        # Start/stop ${DASHBOARD_NAME:-agentteams-dashboard} (AGENTTEAMS_DASHBOARD=0 to stop)
+ #   ./agentteams-install.sh uninstall        # Stop and remove Manager + all Workers
+ #
+ # Bash and PowerShell installers both start Dashboard by default.
+@@ -16,7 +16,17 @@
+ #   Quick Start  - Fast installation with all default values (recommended)
+ #   Manual       - Customize each option step by step
+ #
++# Namespacing for disposable installs. Defaults preserve today's names.
++AGENTTEAMS_INSTALL_NAMESPACE="${AGENTTEAMS_INSTALL_NAMESPACE:-agentteams}"
++CTRL_NAME="${AGENTTEAMS_INSTALL_NAMESPACE}-controller"
++NET_NAME="${AGENTTEAMS_INSTALL_NAMESPACE}-net"
++DATA_NAME="${AGENTTEAMS_INSTALL_NAMESPACE}-data"
++MANAGER_NAME="${AGENTTEAMS_INSTALL_NAMESPACE}-manager"
++WORKER_PREFIX="${AGENTTEAMS_INSTALL_NAMESPACE}-worker-"
++DASHBOARD_NAME="${AGENTTEAMS_INSTALL_NAMESPACE}-dashboard"
++
+ # Environment variables (for automation):
++#   AGENTTEAMS_INSTALL_NAMESPACE  Prefix for controller/network/data names (default: agentteams)
+ #   AGENTTEAMS_NON_INTERACTIVE    Skip all prompts, use defaults  (default: 0)
+ #   AGENTTEAMS_LLM_PROVIDER      LLM provider       (default: openai-compat for zh non-interactive Token Plan; qwen for en)
+ #   AGENTTEAMS_DEFAULT_MODEL      Default model       (default: qwen3.6-plus for zh Token Plan and en non-interactive)
+@@ -30,8 +40,8 @@
+ #   AGENTTEAMS_ADMIN_PASSWORD     Admin password       (auto-generated if not set, min 8 chars)
+ #   AGENTTEAMS_MATRIX_DOMAIN      Matrix domain        (default: matrix-local.agentteams.io:18080)
+ #   AGENTTEAMS_MOUNT_SOCKET       Mount container runtime socket (default: 1)
+-#   AGENTTEAMS_DATA_DIR           Docker volume name for persistent data (default: agentteams-data)
+-#   AGENTTEAMS_WORKSPACE_DIR      Host directory for manager workspace (default: ~/agentteams-manager)
++#   AGENTTEAMS_DATA_DIR           Docker volume name for persistent data (default: ${DATA_NAME:-agentteams-data})
++#   AGENTTEAMS_WORKSPACE_DIR      Host directory for manager workspace (default: ~/${MANAGER_NAME:-agentteams-manager})
+ #   AGENTTEAMS_VERSION            Image tag            (default: latest)
+ #   AGENTTEAMS_DEEPSEEK_HARNESS_WORKER_VERSION DeepSeek Harness runtime image tag (default: v1.2.7; explicit overrides supported)
+ #   AGENTTEAMS_CODEX_WORKER_VERSION Codex runtime image tag (default: v1.2.7; explicit overrides supported)
+@@ -62,18 +72,18 @@
+ #   AGENTTEAMS_CMS_LICENSE_KEY             CMS license key (required if traces enabled)
+ #   AGENTTEAMS_CMS_PROJECT                 CMS project name (optional)
+ #   AGENTTEAMS_CMS_WORKSPACE               CMS workspace ID (required if traces enabled)
+-#   AGENTTEAMS_CMS_SERVICE_NAME            Manager service name in ARMS (default: agentteams-manager)
+-#                                      Workers always report as agentteams-worker-<name> automatically
++#   AGENTTEAMS_CMS_SERVICE_NAME            Manager service name in ARMS (default: ${MANAGER_NAME:-agentteams-manager})
++#                                      Workers always report as ${WORKER_PREFIX:-agentteams-worker-}<name> automatically
+ #   AGENTTEAMS_CMS_METRICS_ENABLED         Enable diagnostics-otel metrics for Manager AND all Workers (default: false)
+ #   AGENTTEAMS_PORT_GATEWAY       Host port for Higress gateway (default: 18080)
+ #   AGENTTEAMS_PORT_CONSOLE       Host port for Higress console (default: 18001)
+ #   AGENTTEAMS_PORT_ELEMENT_WEB   Host port for Element Web direct access (default: 18088)
+ #   AGENTTEAMS_PORT_MANAGER_CONSOLE  Host port for Manager console (default: 18888)
+ #   AGENTTEAMS_WORKER_IDLE_TIMEOUT  Worker idle timeout in minutes (default: 720, i.e. 12 hours)
+-#   AGENTTEAMS_DASHBOARD              Install agentteams-dashboard management UI (default: 1)
++#   AGENTTEAMS_DASHBOARD              Install ${DASHBOARD_NAME:-agentteams-dashboard} management UI (default: 1)
+ #   AGENTTEAMS_DASHBOARD_VERSION      Dashboard version (default: v1.4.0, independent of AgentTeams version)
+ #   AGENTTEAMS_PORT_DASHBOARD         Dashboard host port (default: 13000)
+-#   AGENTTEAMS_DASHBOARD_IMAGE        Override dashboard image (default: <registry>/agentteams/agentteams-dashboard:<DASHBOARD_VERSION>)
++#   AGENTTEAMS_DASHBOARD_IMAGE        Override dashboard image (default: <registry>/agentteams/${DASHBOARD_NAME:-agentteams-dashboard}:<DASHBOARD_VERSION>)
+ #   AGENTTEAMS_AI_GATEWAY_ADMIN_URL   Higress Console URL for shared auth (auto-detected)
+ 
+ set -e
+@@ -277,10 +287,10 @@ detect_language() {
+ # Language priority: env var > existing env file > timezone detection
+ if [ -z "${AGENTTEAMS_LANGUAGE}" ]; then
+     # Check existing env file for saved language preference (upgrade scenario)
+-    _env_file="${AGENTTEAMS_ENV_FILE:-${HOME}/agentteams-manager.env}"
++    _env_file="${AGENTTEAMS_ENV_FILE:-${HOME}/${MANAGER_NAME:-agentteams-manager}.env}"
+     # Migrate from legacy location (current directory) if needed
+-    if [ ! -f "${_env_file}" ] && [ -f "./agentteams-manager.env" ]; then
+-        mv "./agentteams-manager.env" "${_env_file}" 2>/dev/null || true
++    if [ ! -f "${_env_file}" ] && [ -f "./${MANAGER_NAME:-agentteams-manager}.env" ]; then
++        mv "./${MANAGER_NAME:-agentteams-manager}.env" "${_env_file}" 2>/dev/null || true
+     fi
+     if [ -f "${_env_file}" ]; then
+         _saved_lang=$(grep '^AGENTTEAMS_LANGUAGE=' "${_env_file}" 2>/dev/null | cut -d= -f2-)
+@@ -317,14 +327,14 @@ msg() {
+         "upgrade.confirm.en") text="Continue upgrading? [Y/n]" ;;
+         "upgrade.recovered.zh") text="已从现有容器恢复安装配置，将复用原数据卷和工作空间。" ;;
+         "upgrade.recovered.en") text="Recovered installation settings from the existing container; original storage and workspace will be reused." ;;
+-        "upgrade.recovery_failed.zh") text="发现已有安装数据，但无法完整恢复配置。已停止，不会清理或替换原数据。请恢复 agentteams-manager.env 后重试。" ;;
+-        "upgrade.recovery_failed.en") text="Existing installation data was found, but its configuration could not be fully recovered. Stopped without deleting or replacing data. Restore agentteams-manager.env and retry." ;;
++        "upgrade.recovery_failed.zh") text="发现已有安装数据，但无法完整恢复配置。已停止，不会清理或替换原数据。请恢复 ${MANAGER_NAME:-agentteams-manager}.env 后重试。" ;;
++        "upgrade.recovery_failed.en") text="Existing installation data was found, but its configuration could not be fully recovered. Stopped without deleting or replacing data. Restore ${MANAGER_NAME:-agentteams-manager}.env and retry." ;;
+         "install.password_copied.zh") text="登录密码已复制到剪贴板。粘贴密码后点击登录即可。" ;;
+         "install.password_copied.en") text="Login password copied to clipboard. Paste it in Dashboard and sign in." ;;
+         "install.password_copy_failed.zh") text="无法自动复制密码，请复制下方显示的登录密码。" ;;
+         "install.password_copy_failed.en") text="Could not copy the password automatically. Copy the login password shown below." ;;
+-        "install.dashboard_unavailable.zh") text="Dashboard 尚未就绪，请检查 agentteams-dashboard 容器日志后重试。" ;;
+-        "install.dashboard_unavailable.en") text="Dashboard is not ready. Check the agentteams-dashboard container logs and retry." ;;
++        "install.dashboard_unavailable.zh") text="Dashboard 尚未就绪，请检查 ${DASHBOARD_NAME:-agentteams-dashboard} 容器日志后重试。" ;;
++        "install.dashboard_unavailable.en") text="Dashboard is not ready. Check the ${DASHBOARD_NAME:-agentteams-dashboard} container logs and retry." ;;
+         "install.runtime_wait.zh") text="请完成容器工具安装并启动。此窗口会等待引擎就绪，然后自动继续（Ctrl+C 取消）。" ;;
+         "install.runtime_wait.en") text="Install and start your container tool. This window will continue when the engine is ready (Ctrl+C to cancel)." ;;
+         "install.runtime_timeout.zh") text="容器引擎仍不可用。启动 OrbStack、Docker Desktop 或 Podman 后重新运行安装命令。" ;;
+@@ -345,8 +355,8 @@ msg() {
+         "install.registry.en") text="Registry: %s" ;;
+         "install.dir.zh") text="安装目录: %s" ;;
+         "install.dir.en") text="Installation directory: %s" ;;
+-        "install.dir_hint.zh") text="  （env 文件 'agentteams-manager.env' 将保存到 HOME 目录。）" ;;
+-        "install.dir_hint.en") text="  (The env file 'agentteams-manager.env' will be saved to your HOME directory.)" ;;
++        "install.dir_hint.zh") text="  （env 文件 '${MANAGER_NAME:-agentteams-manager}.env' 将保存到 HOME 目录。）" ;;
++        "install.dir_hint.en") text="  (The env file '${MANAGER_NAME:-agentteams-manager}.env' will be saved to your HOME directory.)" ;;
+         "install.dir_hint2.zh") text="  （请从您希望管理此安装的目录运行此脚本。）" ;;
+         "install.dir_hint2.en") text="  (Run this script from the directory where you want to manage this installation.)" ;;
+         # --- Onboarding mode ---
+@@ -440,18 +450,18 @@ msg() {
+         "install.reinstall.warn_stop.en") text="⚠️  The following running containers will be stopped:" ;;
+         "install.reinstall.warn_delete.zh") text="⚠️  警告: 以下内容将被删除:" ;;
+         "install.reinstall.warn_delete.en") text="⚠️  WARNING: This will DELETE the following:" ;;
+-        "install.reinstall.warn_volume.zh") text="   - Docker 卷: agentteams-data" ;;
+-        "install.reinstall.warn_volume.en") text="   - Docker volume: agentteams-data" ;;
++        "install.reinstall.warn_volume.zh") text="   - Docker 卷: ${DATA_NAME:-agentteams-data}" ;;
++        "install.reinstall.warn_volume.en") text="   - Docker volume: ${DATA_NAME:-agentteams-data}" ;;
+         "install.reinstall.warn_env.zh") text="   - Env 文件: %s" ;;
+         "install.reinstall.warn_env.en") text="   - Env file: %s" ;;
+         "install.reinstall.warn_workspace.zh") text="   - Manager 工作空间: %s" ;;
+         "install.reinstall.warn_workspace.en") text="   - Manager workspace: %s" ;;
+         "install.reinstall.warn_workers.zh") text="   - 所有 worker 容器" ;;
+         "install.reinstall.warn_workers.en") text="   - All worker containers" ;;
+-        "install.reinstall.warn_proxy.zh") text="   - Docker API 代理容器: agentteams-controller" ;;
+-        "install.reinstall.warn_proxy.en") text="   - Docker API proxy container: agentteams-controller" ;;
+-        "install.reinstall.warn_network.zh") text="   - Docker 网络: agentteams-net" ;;
+-        "install.reinstall.warn_network.en") text="   - Docker network: agentteams-net" ;;
++        "install.reinstall.warn_proxy.zh") text="   - Docker API 代理容器: ${CTRL_NAME:-agentteams-controller}" ;;
++        "install.reinstall.warn_proxy.en") text="   - Docker API proxy container: ${CTRL_NAME:-agentteams-controller}" ;;
++        "install.reinstall.warn_network.zh") text="   - Docker 网络: ${NET_NAME:-agentteams-net}" ;;
++        "install.reinstall.warn_network.en") text="   - Docker network: ${NET_NAME:-agentteams-net}" ;;
+         "install.reinstall.confirm_type.zh") text="请输入工作空间路径以确认删除（或按 Ctrl+C 取消）:" ;;
+         "install.reinstall.confirm_type.en") text="To confirm deletion, please type the workspace path:" ;;
+         "install.reinstall.confirm_path.zh") text="输入路径以确认（或按 Ctrl+C 取消）" ;;
+@@ -462,14 +472,14 @@ msg() {
+         "install.reinstall.confirmed.en") text="Confirmed. Cleaning up..." ;;
+         "install.reinstall.removed_worker.zh") text="  已移除 worker: %s" ;;
+         "install.reinstall.removed_worker.en") text="  Removed worker: %s" ;;
+-        "install.reinstall.removing_volume.zh") text="正在移除 Docker 卷: agentteams-data" ;;
+-        "install.reinstall.removing_volume.en") text="Removing Docker volume: agentteams-data" ;;
++        "install.reinstall.removing_volume.zh") text="正在移除 Docker 卷: ${DATA_NAME:-agentteams-data}" ;;
++        "install.reinstall.removing_volume.en") text="Removing Docker volume: ${DATA_NAME:-agentteams-data}" ;;
+         "install.reinstall.warn_volume_fail.zh") text="  警告: 无法移除卷（可能有引用）" ;;
+         "install.reinstall.warn_volume_fail.en") text="  Warning: Could not remove volume (may have references)" ;;
+-        "install.reinstall.removing_proxy.zh") text="正在移除 Docker API 代理容器: agentteams-controller" ;;
+-        "install.reinstall.removing_proxy.en") text="Removing Docker API proxy container: agentteams-controller" ;;
+-        "install.reinstall.removing_network.zh") text="正在移除 Docker 网络: agentteams-net" ;;
+-        "install.reinstall.removing_network.en") text="Removing Docker network: agentteams-net" ;;
++        "install.reinstall.removing_proxy.zh") text="正在移除 Docker API 代理容器: ${CTRL_NAME:-agentteams-controller}" ;;
++        "install.reinstall.removing_proxy.en") text="Removing Docker API proxy container: ${CTRL_NAME:-agentteams-controller}" ;;
++        "install.reinstall.removing_network.zh") text="正在移除 Docker 网络: ${NET_NAME:-agentteams-net}" ;;
++        "install.reinstall.removing_network.en") text="Removing Docker network: ${NET_NAME:-agentteams-net}" ;;
+         "install.reinstall.removing_workspace.zh") text="正在移除工作空间目录: %s" ;;
+         "install.reinstall.removing_workspace.en") text="Removing workspace directory: %s" ;;
+         "install.reinstall.removing_env.zh") text="正在移除 env 文件: %s" ;;
+@@ -671,14 +681,14 @@ msg() {
+         # --- Data Persistence ---
+         "data.title.zh") text="--- 数据持久化 ---" ;;
+         "data.title.en") text="--- Data Persistence ---" ;;
+-        "data.volume_prompt.zh") text="Docker 卷名称 [agentteams-data]" ;;
+-        "data.volume_prompt.en") text="Docker volume name for persistent data [agentteams-data]" ;;
++        "data.volume_prompt.zh") text="Docker 卷名称 [${DATA_NAME:-agentteams-data}]" ;;
++        "data.volume_prompt.en") text="Docker volume name for persistent data [${DATA_NAME:-agentteams-data}]" ;;
+         "data.volume_using.zh") text="  使用 Docker 卷: %s" ;;
+         "data.volume_using.en") text="  Using Docker volume: %s" ;;
+         "data.volume_existing.zh") text="  检测到现有安装使用数据卷: %s（留空将沿用该卷）" ;;
+         "data.volume_existing.en") text="  Existing installation detected using data volume: %s (leave empty to keep it)" ;;
+-        "data.volume_detected.zh") text="  从现有 agentteams-controller 容器的 /data 挂载检测数据卷: %s" ;;
+-        "data.volume_detected.en") text="  Data volume detected from the existing agentteams-controller /data mount: %s" ;;
++        "data.volume_detected.zh") text="  从现有 ${CTRL_NAME:-agentteams-controller} 容器的 /data 挂载检测数据卷: %s" ;;
++        "data.volume_detected.en") text="  Data volume detected from the existing ${CTRL_NAME:-agentteams-controller} /data mount: %s" ;;
+         "data.volume_mismatch_warning.zh") text="⚠ 警告: 现有安装使用的数据卷是 %s，与最终使用的卷不一致——升级可能孤儿化全部数据（CRD 状态/消息历史/工作区）！" ;;
+         "data.volume_mismatch_warning.en") text="⚠ WARNING: the existing installation uses data volume %s, but the final value differs — upgrading may orphan all data (CRD state, message history, workspaces)!" ;;
+         "data.volume_mismatch_confirm.zh") text="仍要继续？(y/N)" ;;
+@@ -757,8 +767,8 @@ msg() {
+         "install.socket_confirm.cancelled.zh") text="安装已取消。如需启用 Worker 自动创建，请确保 Docker/Podman 正在运行，然后重新运行安装脚本。" ;;
+         "install.socket_confirm.cancelled.en") text="Installation cancelled. To enable automatic Worker creation, ensure Docker/Podman is running and re-run the installer." ;;
+         # --- Container management ---
+-        "install.removing_existing.zh") text="正在移除现有 agentteams-manager 容器..." ;;
+-        "install.removing_existing.en") text="Removing existing agentteams-manager container..." ;;
++        "install.removing_existing.zh") text="正在移除现有 ${MANAGER_NAME:-agentteams-manager} 容器..." ;;
++        "install.removing_existing.en") text="Removing existing ${MANAGER_NAME:-agentteams-manager} container..." ;;
+         # --- Matrix E2EE ---
+         "matrix_e2ee.title.zh") text="--- Matrix 端到端加密（E2EE）---" ;;
+         "matrix_e2ee.title.en") text="--- Matrix End-to-End Encryption (E2EE) ---" ;;
+@@ -929,8 +939,8 @@ msg() {
+         "llm.embedding.test.ok.en") text="✅ Embedding API connectivity test passed" ;;
+         "llm.embedding.test.fail.zh") text="⚠️  Embedding API 测试失败（HTTP %s）。响应: %s" ;;
+         "llm.embedding.test.fail.en") text="⚠️  Embedding API test failed (HTTP %s). Response: %s" ;;
+-        "llm.embedding.auto_disabled.zh") text="⚠️  Embedding 已自动禁用，记忆搜索将使用关键词匹配。您可以稍后在 agentteams-manager.env 中设置 AGENTTEAMS_EMBEDDING_MODEL 启用。" ;;
+-        "llm.embedding.auto_disabled.en") text="⚠️  Embedding auto-disabled. Memory search will use keyword matching. You can enable it later in agentteams-manager.env by setting AGENTTEAMS_EMBEDDING_MODEL." ;;
++        "llm.embedding.auto_disabled.zh") text="⚠️  Embedding 已自动禁用，记忆搜索将使用关键词匹配。您可以稍后在 ${MANAGER_NAME:-agentteams-manager}.env 中设置 AGENTTEAMS_EMBEDDING_MODEL 启用。" ;;
++        "llm.embedding.auto_disabled.en") text="⚠️  Embedding auto-disabled. Memory search will use keyword matching. You can enable it later in ${MANAGER_NAME:-agentteams-manager}.env by setting AGENTTEAMS_EMBEDDING_MODEL." ;;
+         "llm.embedding.disabled.zh") text="ℹ️  Embedding 已禁用，记忆搜索将使用关键词匹配。" ;;
+         "llm.embedding.disabled.en") text="ℹ️  Embedding disabled. Memory search will use keyword matching." ;;
+         "llm.openai.test.aborted.zh") text="安装已中止。" ;;
+@@ -983,13 +993,13 @@ msg() {
+         "install.welcome_msg.timeout.en") text="WARNING: Did not observe the Manager sending its welcome message (status.welcomeSent=true) within %ss. Installation is still successful, all services are up — continue with the Element Web instructions below." ;;
+         "install.welcome_msg.timeout_hint.zh") text="手动触发 onboarding: 登录 Element Web → 打开与 Manager 的 DM 房间 → 发送任意一句话（例如 \"hi\"），Manager 会接管对话并开始引导。" ;;
+         "install.welcome_msg.timeout_hint.en") text="Manual onboarding: log in to Element Web → open the DM with the Manager → send any message (e.g. \"hi\") and the Manager will take over and start the guided setup." ;;
+-        "install.welcome_msg.timeout_inspect.zh") text="排查命令: docker exec agentteams-controller agt get managers default" ;;
+-        "install.welcome_msg.timeout_inspect.en") text="Inspect status: docker exec agentteams-controller agt get managers default" ;;
+-        "install.welcome_msg.poll_unavailable.zh") text="提示: agentteams-manager 内未找到 AgentTeams CLI，跳过 welcome 等待（旧镜像？）" ;;
+-        "install.welcome_msg.poll_unavailable.en") text="Note: AgentTeams CLI not found inside agentteams-manager; skipping welcome wait (old image?)" ;;
++        "install.welcome_msg.timeout_inspect.zh") text="排查命令: docker exec ${CTRL_NAME:-agentteams-controller} agt get managers default" ;;
++        "install.welcome_msg.timeout_inspect.en") text="Inspect status: docker exec ${CTRL_NAME:-agentteams-controller} agt get managers default" ;;
++        "install.welcome_msg.poll_unavailable.zh") text="提示: ${MANAGER_NAME:-agentteams-manager} 内未找到 AgentTeams CLI，跳过 welcome 等待（旧镜像？）" ;;
++        "install.welcome_msg.poll_unavailable.en") text="Note: AgentTeams CLI not found inside ${MANAGER_NAME:-agentteams-manager}; skipping welcome wait (old image?)" ;;
+         # --- Dashboard wizard ---
+-        "dash.prompt.zh")        text="是否安装 agentteams-dashboard 管理面板?" ;;
+-        "dash.prompt.en")        text="Install agentteams-dashboard management UI?" ;;
++        "dash.prompt.zh")        text="是否安装 ${DASHBOARD_NAME:-agentteams-dashboard} 管理面板?" ;;
++        "dash.prompt.en")        text="Install ${DASHBOARD_NAME:-agentteams-dashboard} management UI?" ;;
+         "dash.version_prompt.zh") text="Dashboard 版本" ;;
+         "dash.version_prompt.en") text="Dashboard version" ;;
+         "dash.port_prompt.zh")   text="Dashboard 端口号" ;;
+@@ -1007,8 +1017,8 @@ msg() {
+         "dash.summary.zh")       text="Dashboard 配置: 端口=%s 镜像=%s" ;;
+         "dash.summary.en")       text="Dashboard config: port=%s image=%s" ;;
+         # --- Dashboard success ---
+-        "success.dashboard.zh") text="  agentteams-dashboard 管理面板: http://localhost:%s/" ;;
+-        "success.dashboard.en") text="  agentteams-dashboard: http://localhost:%s/" ;;
++        "success.dashboard.zh") text="  ${DASHBOARD_NAME:-agentteams-dashboard} 管理面板: http://localhost:%s/" ;;
++        "success.dashboard.en") text="  ${DASHBOARD_NAME:-agentteams-dashboard}: http://localhost:%s/" ;;
+         # --- Final output panel ---
+         "success.title.zh") text="=== AgentTeams Manager 已启动！===" ;;
+         "success.title.en") text="=== AgentTeams Manager Started! ===" ;;
+@@ -1113,8 +1123,8 @@ msg() {
+         # --- Uninstall messages ---
+         "uninstall.title.zh") text="正在卸载 AgentTeams..." ;;
+         "uninstall.title.en") text="Uninstalling AgentTeams..." ;;
+-        "uninstall.stopping_manager.zh") text="正在停止并移除 agentteams-manager..." ;;
+-        "uninstall.stopping_manager.en") text="Stopping and removing agentteams-manager..." ;;
++        "uninstall.stopping_manager.zh") text="正在停止并移除 ${MANAGER_NAME:-agentteams-manager}..." ;;
++        "uninstall.stopping_manager.en") text="Stopping and removing ${MANAGER_NAME:-agentteams-manager}..." ;;
+         "uninstall.stopping_workers.zh") text="正在停止并移除 Worker 容器..." ;;
+         "uninstall.stopping_workers.en") text="Stopping and removing worker containers..." ;;
+         "uninstall.removed.zh") text="  已移除: %s" ;;
+@@ -1125,10 +1135,10 @@ msg() {
+         "uninstall.removing_env.en") text="Removing env file: %s" ;;
+         "uninstall.removing_proxy.zh") text="正在停止并移除 Docker API 代理容器: agentteams-docker-proxy" ;;
+         "uninstall.removing_proxy.en") text="Stopping and removing Docker API proxy container: agentteams-docker-proxy" ;;
+-        "uninstall.stopping_controller.zh") text="正在停止并移除 agentteams-controller (内嵌 Tuwunel/MinIO/Higress)..." ;;
+-        "uninstall.stopping_controller.en") text="Stopping and removing agentteams-controller (embedded Tuwunel/MinIO/Higress)..." ;;
+-        "uninstall.removing_network.zh") text="正在移除 Docker 网络: agentteams-net" ;;
+-        "uninstall.removing_network.en") text="Removing Docker network: agentteams-net" ;;
++        "uninstall.stopping_controller.zh") text="正在停止并移除 ${CTRL_NAME:-agentteams-controller} (内嵌 Tuwunel/MinIO/Higress)..." ;;
++        "uninstall.stopping_controller.en") text="Stopping and removing ${CTRL_NAME:-agentteams-controller} (embedded Tuwunel/MinIO/Higress)..." ;;
++        "uninstall.removing_network.zh") text="正在移除 Docker 网络: ${NET_NAME:-agentteams-net}" ;;
++        "uninstall.removing_network.en") text="Removing Docker network: ${NET_NAME:-agentteams-net}" ;;
+         "uninstall.removing_workspace.zh") text="正在移除工作空间目录: %s" ;;
+         "uninstall.removing_workspace.en") text="Removing workspace directory: %s" ;;
+         "uninstall.removing_workspace_elevated.zh") text="  工作空间包含 root 文件，通过容器清理..." ;;
+@@ -1489,7 +1499,7 @@ prompt_custom_model_params() {
+ wait_manager_ready() {
+     local timeout="${AGENTTEAMS_READY_TIMEOUT:-300}"
+     local elapsed=0
+-    local container="${1:-agentteams-manager}"
++    local container="${1:-${MANAGER_NAME:-agentteams-manager}}"
+ 
+     log "$(msg install.wait_ready "${timeout}")"
+ 
+@@ -1522,7 +1532,7 @@ wait_manager_ready() {
+ wait_matrix_ready() {
+     local timeout="${AGENTTEAMS_READY_TIMEOUT:-300}"
+     local elapsed=0
+-    local container="${1:-agentteams-manager}"
++    local container="${1:-${MANAGER_NAME:-agentteams-manager}}"
+ 
+     log "$(msg install.wait_matrix "${timeout}")"
+ 
+@@ -1603,7 +1613,7 @@ read_secret() {
+ 
+ # Load current parameter values from env file for upgrade mode display
+ load_current_params_from_env() {
+-    local env_file="${AGENTTEAMS_ENV_FILE:-${HOME}/agentteams-manager.env}"
++    local env_file="${AGENTTEAMS_ENV_FILE:-${HOME}/${MANAGER_NAME:-agentteams-manager}.env}"
+     if [ -f "${env_file}" ]; then
+         [ -z "${AGENTTEAMS_LLM_PROVIDER:+x}" ] && AGENTTEAMS_LLM_PROVIDER="$(grep '^AGENTTEAMS_LLM_PROVIDER=' "${env_file}" 2>/dev/null | cut -d= -f2- | tr -d '\r')"
+         [ -z "${AGENTTEAMS_OPENAI_BASE_URL:+x}" ] && AGENTTEAMS_OPENAI_BASE_URL="$(grep '^AGENTTEAMS_OPENAI_BASE_URL=' "${env_file}" 2>/dev/null | cut -d= -f2- | tr -d '\r')"
+@@ -1971,7 +1981,7 @@ should_skip_step() {
+             [ "${AGENTTEAMS_NON_INTERACTIVE}" = "1" ] && return 0
+             ;;
+         step_existing)
+-            local _env="${AGENTTEAMS_ENV_FILE:-${HOME}/agentteams-manager.env}"
++            local _env="${AGENTTEAMS_ENV_FILE:-${HOME}/${MANAGER_NAME:-agentteams-manager}.env}"
+             [ ! -f "${_env}" ] && [ -z "${AGENTTEAMS_RECOVERED_CONFIG:-}" ] && return 0
+             ;;
+         step_volume|step_workspace)
+@@ -2174,12 +2184,12 @@ prepare_upgrade_dashboard() {
+ recover_existing_install() {
+     local names container saved data workspace required
+     names=$(${DOCKER_CMD} ps -a --format '{{.Names}}') || die "$(msg upgrade.recovery_failed)"
+-    if printf '%s\n' "${names}" | grep -qx agentteams-controller; then
+-        container=agentteams-controller
+-    elif printf '%s\n' "${names}" | grep -qx agentteams-manager; then
+-        container=agentteams-manager
++    if printf '%s\n' "${names}" | grep -qx ${CTRL_NAME:-agentteams-controller}; then
++        container=${CTRL_NAME:-agentteams-controller}
++    elif printf '%s\n' "${names}" | grep -qx ${MANAGER_NAME:-agentteams-manager}; then
++        container=${MANAGER_NAME:-agentteams-manager}
+     else
+-        data="${AGENTTEAMS_DATA_DIR:-agentteams-data}"
++        data="${AGENTTEAMS_DATA_DIR:-${DATA_NAME:-agentteams-data}}"
+         if ${DOCKER_CMD} volume inspect "${data}" >/dev/null 2>&1 || { [ -d "${data}" ] && [ -n "$(ls -A "${data}" 2>/dev/null)" ]; }; then
+             die "$(msg upgrade.recovery_failed)"
+         fi
+@@ -2204,14 +2214,14 @@ AGENTTEAMS_WORKSPACE_DIR=${workspace}"
+ }
+ 
+ step_existing() {
+-    local existing_env="${AGENTTEAMS_ENV_FILE:-${HOME}/agentteams-manager.env}"
++    local existing_env="${AGENTTEAMS_ENV_FILE:-${HOME}/${MANAGER_NAME:-agentteams-manager}.env}"
+     log "$(msg install.existing.detected "${existing_env}")"
+     local running_manager="" running_workers="" existing_workers=""
+-    if ${DOCKER_CMD} ps --format '{{.Names}}' | grep -q "^agentteams-manager$"; then
+-        running_manager="agentteams-manager"
++    if ${DOCKER_CMD} ps --format '{{.Names}}' | grep -q "^${MANAGER_NAME:-agentteams-manager}$"; then
++        running_manager="${MANAGER_NAME:-agentteams-manager}"
+     fi
+-    running_workers=$(${DOCKER_CMD} ps --format '{{.Names}}' | grep "^agentteams-worker-" || true)
+-    existing_workers=$(${DOCKER_CMD} ps -a --format '{{.Names}}' | grep "^agentteams-worker-" || true)
++    running_workers=$(${DOCKER_CMD} ps --format '{{.Names}}' | grep "^${WORKER_PREFIX:-agentteams-worker-}" || true)
++    existing_workers=$(${DOCKER_CMD} ps -a --format '{{.Names}}' | grep "^${WORKER_PREFIX:-agentteams-worker-}" || true)
+     load_upgrade_config "${existing_env}"
+     local actual_data
+     actual_data=$(detect_installed_data_volume)
+@@ -2241,8 +2251,8 @@ step_existing() {
+             inherit_legacy_copaw_worker_image "${existing_env}"
+             prepare_upgrade_dashboard
+             local current_image
+-            current_image=$(${DOCKER_CMD} inspect agentteams-controller --format '{{.Config.Image}}' 2>/dev/null || true)
+-            [ -n "${current_image}" ] || current_image=$(${DOCKER_CMD} inspect agentteams-manager --format '{{.Config.Image}}' 2>/dev/null || true)
++            current_image=$(${DOCKER_CMD} inspect ${CTRL_NAME:-agentteams-controller} --format '{{.Config.Image}}' 2>/dev/null || true)
++            [ -n "${current_image}" ] || current_image=$(${DOCKER_CMD} inspect ${MANAGER_NAME:-agentteams-manager} --format '{{.Config.Image}}' 2>/dev/null || true)
+             log "$(msg upgrade.summary "${current_image:-unknown}" "${AGENTTEAMS_VERSION}")"
+             if [ "${AGENTTEAMS_NON_INTERACTIVE}" != "1" ]; then
+                 local confirm
+@@ -2260,7 +2270,7 @@ step_existing() {
+             if [ -f "${existing_env}" ]; then
+                 existing_workspace=$(grep '^AGENTTEAMS_WORKSPACE_DIR=' "${existing_env}" 2>/dev/null | cut -d= -f2-)
+             fi
+-            [ -z "${existing_workspace}" ] && existing_workspace="${HOME}/agentteams-manager"
++            [ -z "${existing_workspace}" ] && existing_workspace="${HOME}/${MANAGER_NAME:-agentteams-manager}"
+             echo ""
+             echo -e "\033[33m$(msg install.reinstall.warn_stop)\033[0m"
+             [ -n "${running_manager}" ] && echo -e "\033[33m   - ${running_manager} (manager)\033[0m"
+@@ -2285,25 +2295,25 @@ step_existing() {
+                 die "$(msg install.reinstall.path_mismatch "${CONFIRM_PATH}" "${existing_workspace}")"
+             fi
+             log "$(msg install.reinstall.confirmed)"
+-            ${DOCKER_CMD} stop agentteams-manager 2>/dev/null || true
+-            ${DOCKER_CMD} rm agentteams-manager 2>/dev/null || true
+-            for w in $(${DOCKER_CMD} ps -a --format '{{.Names}}' | grep "^agentteams-worker-" || true); do
++            ${DOCKER_CMD} stop ${MANAGER_NAME:-agentteams-manager} 2>/dev/null || true
++            ${DOCKER_CMD} rm ${MANAGER_NAME:-agentteams-manager} 2>/dev/null || true
++            for w in $(${DOCKER_CMD} ps -a --format '{{.Names}}' | grep "^${WORKER_PREFIX:-agentteams-worker-}" || true); do
+                 ${DOCKER_CMD} stop "${w}" 2>/dev/null || true
+                 ${DOCKER_CMD} rm "${w}" 2>/dev/null || true
+                 log "$(msg install.reinstall.removed_worker "${w}")"
+             done
+-            if ${DOCKER_CMD} ps -a --format '{{.Names}}' | grep -q "^agentteams-controller$"; then
++            if ${DOCKER_CMD} ps -a --format '{{.Names}}' | grep -q "^${CTRL_NAME:-agentteams-controller}$"; then
+                 log "$(msg install.reinstall.removing_proxy)"
+-                ${DOCKER_CMD} stop agentteams-controller 2>/dev/null || true
+-                ${DOCKER_CMD} rm agentteams-controller 2>/dev/null || true
++                ${DOCKER_CMD} stop ${CTRL_NAME:-agentteams-controller} 2>/dev/null || true
++                ${DOCKER_CMD} rm ${CTRL_NAME:-agentteams-controller} 2>/dev/null || true
+             fi
+-            if ${DOCKER_CMD} network ls --format '{{.Name}}' | grep -q "^agentteams-net$"; then
++            if ${DOCKER_CMD} network ls --format '{{.Name}}' | grep -q "^${NET_NAME:-agentteams-net}$"; then
+                 log "$(msg install.reinstall.removing_network)"
+-                ${DOCKER_CMD} network rm agentteams-net 2>/dev/null || true
++                ${DOCKER_CMD} network rm ${NET_NAME:-agentteams-net} 2>/dev/null || true
+             fi
+-            if ${DOCKER_CMD} volume ls -q | grep -q "^agentteams-data$"; then
++            if ${DOCKER_CMD} volume ls -q | grep -q "^${DATA_NAME:-agentteams-data}$"; then
+                 log "$(msg install.reinstall.removing_volume)"
+-                ${DOCKER_CMD} volume rm agentteams-data 2>/dev/null || log "$(msg install.reinstall.warn_volume_fail)"
++                ${DOCKER_CMD} volume rm ${DATA_NAME:-agentteams-data} 2>/dev/null || log "$(msg install.reinstall.warn_volume_fail)"
+             fi
+             if [ -d "${existing_workspace}" ]; then
+                 log "$(msg install.reinstall.removing_workspace "${existing_workspace}")"
+@@ -2782,7 +2792,7 @@ step_skills() {
+     log ""
+ }
+ 
+-# Derive the data volume from the existing agentteams-controller /data mount
++# Derive the data volume from the existing ${CTRL_NAME:-agentteams-controller} /data mount
+ # (works for running or stopped containers). Prints the volume name or bind
+ # path; empty when no controller container exists or the mount is absent.
+ detect_installed_data_volume() {
+@@ -2793,7 +2803,7 @@ detect_installed_data_volume() {
+     # file or pass it to `docker volume create`.
+     # Bind mounts: the reusable identifier is the host path .Source,
+     # preserved verbatim (bind paths may contain spaces).
+-    _id=$(${DOCKER_CMD} inspect agentteams-controller --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{if eq .Type "volume"}}{{.Name}}{{else}}{{.Source}}{{end}}{{end}}{{end}}' 2>/dev/null || true)
++    _id=$(${DOCKER_CMD} inspect ${CTRL_NAME:-agentteams-controller} --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{if eq .Type "volume"}}{{.Name}}{{else}}{{.Source}}{{end}}{{end}}{{end}}' 2>/dev/null || true)
+     if [ -n "${_id}" ]; then
+         printf '%s\n' "${_id}"
+     fi
+@@ -2801,7 +2811,7 @@ detect_installed_data_volume() {
+ }
+ 
+ detect_installed_workspace() {
+-    ${DOCKER_CMD} inspect "${1:-agentteams-controller}" --format '{{range .Mounts}}{{if or (eq .Destination "/root/agentteams-fs/agents/manager") (eq .Destination "/root/manager-workspace")}}{{.Source}}{{end}}{{end}}' 2>/dev/null || true
++    ${DOCKER_CMD} inspect "${1:-${CTRL_NAME:-agentteams-controller}}" --format '{{range .Mounts}}{{if or (eq .Destination "/root/agentteams-fs/agents/manager") (eq .Destination "/root/manager-workspace")}}{{.Source}}{{end}}{{end}}' 2>/dev/null || true
+ }
+ 
+ # Ensure the data storage target exists and build the docker mount args.
+@@ -2825,26 +2835,26 @@ step_volume() {
+     # ── Non-interactive guard (deep defense) ──────────────────────────
+     if [ "${AGENTTEAMS_NON_INTERACTIVE}" = "1" ]; then
+         AGENTTEAMS_DATA_DIR="${AGENTTEAMS_DATA_DIR:-$(detect_installed_data_volume)}"
+-        AGENTTEAMS_DATA_DIR="${AGENTTEAMS_DATA_DIR:-agentteams-data}"
++        AGENTTEAMS_DATA_DIR="${AGENTTEAMS_DATA_DIR:-${DATA_NAME:-agentteams-data}}"
+         log "  $(msg data.volume_using "${AGENTTEAMS_DATA_DIR}") (non-interactive, skipped)"
+         export AGENTTEAMS_DATA_DIR
+         return 0
+     fi
+     # ─────────────────────────────────────────────────────────────────
+     if [ -z "${AGENTTEAMS_DATA_DIR+x}" ]; then
+-        local _input _vol_default="agentteams-data"
++        local _input _vol_default="${DATA_NAME:-agentteams-data}"
+         _vol_default="$(detect_installed_data_volume)"
+         if [ -n "${_vol_default}" ]; then
+             log "$(msg data.volume_existing "${_vol_default}")"
+         else
+-            _vol_default="agentteams-data"
++            _vol_default="${DATA_NAME:-agentteams-data}"
+         fi
+         read -e -p "$(msg data.volume_prompt): " _input
+         if [ "${_input}" = "b" ]; then STEP_RESULT="back"; return 0; fi
+         AGENTTEAMS_DATA_DIR="${_input:-${_vol_default}}"
+         export AGENTTEAMS_DATA_DIR
+     fi
+-    AGENTTEAMS_DATA_DIR="${AGENTTEAMS_DATA_DIR:-agentteams-data}"
++    AGENTTEAMS_DATA_DIR="${AGENTTEAMS_DATA_DIR:-${DATA_NAME:-agentteams-data}}"
+     log "$(msg data.volume_using "${AGENTTEAMS_DATA_DIR}")"
+ }
+ 
+@@ -2852,7 +2862,7 @@ step_workspace() {
+     log "$(msg workspace.title)"
+     # ── Non-interactive guard (deep defense) ──────────────────────────
+     if [ "${AGENTTEAMS_NON_INTERACTIVE}" = "1" ]; then
+-        AGENTTEAMS_WORKSPACE_DIR="${AGENTTEAMS_WORKSPACE_DIR:-${HOME}/agentteams-manager}"
++        AGENTTEAMS_WORKSPACE_DIR="${AGENTTEAMS_WORKSPACE_DIR:-${HOME}/${MANAGER_NAME:-agentteams-manager}}"
+         AGENTTEAMS_WORKSPACE_DIR="$(cd "${AGENTTEAMS_WORKSPACE_DIR}" 2>/dev/null && pwd || echo "${AGENTTEAMS_WORKSPACE_DIR}")"
+         mkdir -p "${AGENTTEAMS_WORKSPACE_DIR}"
+         log "  $(msg workspace.dir_label "${AGENTTEAMS_WORKSPACE_DIR}") (non-interactive, skipped)"
+@@ -2862,19 +2872,19 @@ step_workspace() {
+     # ─────────────────────────────────────────────────────────────────
+     local _input
+     if [ "${AGENTTEAMS_UPGRADE}" = "1" ] && [ "${AGENTTEAMS_UPGRADE_KEEP_ALL}" = "1" ]; then
+-        log "$(msg prompt.upgrade_keep "$(msg workspace.dir_prompt "${HOME}/agentteams-manager")" "${AGENTTEAMS_WORKSPACE_DIR}")"
++        log "$(msg prompt.upgrade_keep "$(msg workspace.dir_prompt "${HOME}/${MANAGER_NAME:-agentteams-manager}")" "${AGENTTEAMS_WORKSPACE_DIR}")"
+         _input="${AGENTTEAMS_WORKSPACE_DIR}"
+     else
+         local _current="${AGENTTEAMS_WORKSPACE_DIR}"
+         if [ -n "${_current}" ]; then
+-            read -e -p "$(msg workspace.dir_prompt "${HOME}/agentteams-manager") [${_current}]: " _input
++            read -e -p "$(msg workspace.dir_prompt "${HOME}/${MANAGER_NAME:-agentteams-manager}") [${_current}]: " _input
+         else
+-            read -e -p "$(msg workspace.dir_prompt "${HOME}/agentteams-manager"): " _input
++            read -e -p "$(msg workspace.dir_prompt "${HOME}/${MANAGER_NAME:-agentteams-manager}"): " _input
+         fi
+         if [ "${_input}" = "b" ]; then STEP_RESULT="back"; return 0; fi
+         _input="${_input:-${_current}}"
+     fi
+-    AGENTTEAMS_WORKSPACE_DIR="${_input:-${HOME}/agentteams-manager}"
++    AGENTTEAMS_WORKSPACE_DIR="${_input:-${HOME}/${MANAGER_NAME:-agentteams-manager}}"
+     export AGENTTEAMS_WORKSPACE_DIR
+     AGENTTEAMS_WORKSPACE_DIR="$(cd "${AGENTTEAMS_WORKSPACE_DIR}" 2>/dev/null && pwd || echo "${AGENTTEAMS_WORKSPACE_DIR}")"
+     mkdir -p "${AGENTTEAMS_WORKSPACE_DIR}"
+@@ -2912,7 +2922,7 @@ step_dashboard() {
+     # But preserves truly custom images (same repo but custom tag like :canary)
+     # because they won't match the old-version default exactly.
+     local _old_saved_version=""
+-    local _env_file="${AGENTTEAMS_ENV_FILE:-${HOME}/agentteams-manager.env}"
++    local _env_file="${AGENTTEAMS_ENV_FILE:-${HOME}/${MANAGER_NAME:-agentteams-manager}.env}"
+     if [ -f "${_env_file}" ]; then
+         _old_saved_version="$(grep '^AGENTTEAMS_DASHBOARD_VERSION=' "${_env_file}" 2>/dev/null | cut -d= -f2- | tr -d '\r')"
+     fi
+@@ -3030,9 +3040,9 @@ step_dashboard() {
+     # Higress Console URL (explicit config takes priority; auto-detect as fallback)
+     local _higress_url="${AGENTTEAMS_AI_GATEWAY_ADMIN_URL}"
+     if [ "${AGENTTEAMS_HIGRESS_ADAPTER_MODE}" != "external" ] && [ -z "${_higress_url}" ]; then
+-        if ${DOCKER_CMD} ps --format '{{.Names}}' | grep -q "^agentteams-controller$"; then
+-            if ${DOCKER_CMD} exec agentteams-controller curl -sf --max-time 2 http://127.0.0.1:8001/ >/dev/null 2>&1; then
+-                _higress_url="http://agentteams-controller:8001"
++        if ${DOCKER_CMD} ps --format '{{.Names}}' | grep -q "^${CTRL_NAME:-agentteams-controller}$"; then
++            if ${DOCKER_CMD} exec ${CTRL_NAME:-agentteams-controller} curl -sf --max-time 2 http://127.0.0.1:8001/ >/dev/null 2>&1; then
++                _higress_url="http://${CTRL_NAME:-agentteams-controller}:8001"
+                 log "$(msg dash.auto_url): ${_higress_url}"
+             else
+                 log "$(msg dash.auto_url_fail)"
+@@ -3049,17 +3059,17 @@ step_dashboard() {
+     if [ -n "${AGENTTEAMS_AI_GATEWAY_ADMIN_URL}" ]; then
+         local _gw_reachable=0
+         # If the URL points to the controller container, test from inside the container
+-        if echo "${AGENTTEAMS_AI_GATEWAY_ADMIN_URL}" | grep -qE "(agentteams-controller|hiclaw-controller|127\.0\.0\.1|localhost)"; then
+-            if ${DOCKER_CMD} ps --format '{{.Names}}' | grep -q "^agentteams-controller$"; then
+-                if ${DOCKER_CMD} exec agentteams-controller curl -sf --max-time 3 "${AGENTTEAMS_AI_GATEWAY_ADMIN_URL}/" >/dev/null 2>&1; then
++        if echo "${AGENTTEAMS_AI_GATEWAY_ADMIN_URL}" | grep -qE "(${CTRL_NAME:-agentteams-controller}|hiclaw-controller|127\.0\.0\.1|localhost)"; then
++            if ${DOCKER_CMD} ps --format '{{.Names}}' | grep -q "^${CTRL_NAME:-agentteams-controller}$"; then
++                if ${DOCKER_CMD} exec ${CTRL_NAME:-agentteams-controller} curl -sf --max-time 3 "${AGENTTEAMS_AI_GATEWAY_ADMIN_URL}/" >/dev/null 2>&1; then
+                     _gw_reachable=1
+                 fi
+             fi
+         else
+             # External URL — probe from inside the controller (same network as
+             # the Dashboard container) when possible; fall back to the host.
+-            if ${DOCKER_CMD} ps --format '{{.Names}}' | grep -q "^agentteams-controller$"; then
+-                if ${DOCKER_CMD} exec agentteams-controller curl -sf --max-time 3 "${AGENTTEAMS_AI_GATEWAY_ADMIN_URL}/" >/dev/null 2>&1; then
++            if ${DOCKER_CMD} ps --format '{{.Names}}' | grep -q "^${CTRL_NAME:-agentteams-controller}$"; then
++                if ${DOCKER_CMD} exec ${CTRL_NAME:-agentteams-controller} curl -sf --max-time 3 "${AGENTTEAMS_AI_GATEWAY_ADMIN_URL}/" >/dev/null 2>&1; then
+                     _gw_reachable=1
+                 fi
+             elif curl -sf --max-time 3 "${AGENTTEAMS_AI_GATEWAY_ADMIN_URL}/" >/dev/null 2>&1; then
+@@ -3508,8 +3518,8 @@ WantedBy=default.target"
+ 
+ _start_dashboard() {
+     AGENTTEAMS_DASHBOARD_READY=0
+-    local CTRL_CONTAINER="agentteams-controller"
+-    local DASHBOARD_CONTAINER="agentteams-dashboard"
++    local CTRL_CONTAINER="${CTRL_NAME:-agentteams-controller}"
++    local DASHBOARD_CONTAINER="${DASHBOARD_NAME:-agentteams-dashboard}"
+ 
+     if [ "${AGENTTEAMS_DASHBOARD:-0}" != "1" ]; then
+         # Stop and remove the existing dashboard container if present.
+@@ -3525,8 +3535,8 @@ _start_dashboard() {
+     # Dashboard requires the embedded architecture (controller container).
+     # In legacy all-in-one mode the controller API is not available.
+     if [ "${AGENTTEAMS_USE_EMBEDDED:-0}" != "1" ]; then
+-        log "Skipping Dashboard: requires embedded architecture (agentteams-controller), not available in legacy mode."
+-        log "Use Quick Start (embedded) mode to enable agentteams-dashboard."
++        log "Skipping Dashboard: requires embedded architecture (${CTRL_NAME:-agentteams-controller}), not available in legacy mode."
++        log "Use Quick Start (embedded) mode to enable ${DASHBOARD_NAME:-agentteams-dashboard}."
+         return 0
+     fi
+ 
+@@ -3570,13 +3580,13 @@ _start_dashboard() {
+     _dashboard_merge_console_host
+ 
+     log ""
+-    log "Starting agentteams-dashboard..."
++    log "Starting ${DASHBOARD_NAME:-agentteams-dashboard}..."
+ 
+     local BIND_ADDR="127.0.0.1"
+     [ "${AGENTTEAMS_LOCAL_ONLY:-1}" = "0" ] && BIND_ADDR="0.0.0.0"
+ 
+     # Remember whether an old container exists so we can export its writable
+-    # /data/agentteams-dashboard layer before removal. Do not rm yet.
++    # /data/${DASHBOARD_NAME:-agentteams-dashboard} layer before removal. Do not rm yet.
+     local _old_dashboard_present=0
+     if ${DOCKER_CMD} ps -a --format '{{.Names}}' | grep -qx "${DASHBOARD_CONTAINER}"; then
+         _old_dashboard_present=1
+@@ -3599,7 +3609,7 @@ _start_dashboard() {
+     env_args+=(-e AGENTTEAMS_AI_GATEWAY_URL="${AGENTTEAMS_AI_GATEWAY_URL:-}")
+     env_args+=(-e AGENTTEAMS_AI_GATEWAY_ADMIN_ALLOWED_HOSTS="${AGENTTEAMS_AI_GATEWAY_ADMIN_ALLOWED_HOSTS:-}")
+     env_args+=(-e MATRIX_HOMESERVER_ALLOWLIST="${CTRL_CONTAINER},matrix-local.agentteams.io,matrix.org")
+-    env_args+=(-e DASHBOARD_CONFIG_FILE="/data/agentteams-dashboard/config.json")
++    env_args+=(-e DASHBOARD_CONFIG_FILE="/data/${DASHBOARD_NAME:-agentteams-dashboard}/config.json")
+     env_args+=(-e AGENTTEAMS_DEPLOYMENT_MODE="${AGENTTEAMS_DEPLOYMENT_MODE}")
+ 
+     # Session secret for dashboard multi-user login (issue #1311): the
+@@ -3608,7 +3618,7 @@ _start_dashboard() {
+     # Persist the resolved value whenever the stored field is missing, empty,
+     # or stale (explicit env override), keeping exactly one field, so a later
+     # process reuses this secret instead of generating a different one.
+-    local _dash_env="${AGENTTEAMS_ENV_FILE:-${HOME}/agentteams-manager.env}"
++    local _dash_env="${AGENTTEAMS_ENV_FILE:-${HOME}/${MANAGER_NAME:-agentteams-manager}.env}"
+     if [ -z "${DASHBOARD_SESSION_SECRET:-}" ]; then
+         DASHBOARD_SESSION_SECRET="$(grep '^DASHBOARD_SESSION_SECRET=' "${_dash_env}" 2>/dev/null | head -n1 | cut -d= -f2- | tr -d '\r')"
+     fi
+@@ -3755,12 +3765,12 @@ _start_dashboard() {
+ 
+     # Create persistent data volume (F-1): the dashboard process reads
+     # config.json and writes .session-secret / .setup-token under
+-    # /data/agentteams-dashboard — must match configFilePath() in
++    # /data/${DASHBOARD_NAME:-agentteams-dashboard} — must match configFilePath() in
+     # src/lib/backend-config.ts.
+-    ${DOCKER_CMD} volume create agentteams-dashboard-data >/dev/null 2>&1 || true
++    ${DOCKER_CMD} volume create ${DASHBOARD_NAME:-agentteams-dashboard}-data >/dev/null 2>&1 || true
+     local _vol_args=()
+-    _vol_args+=(-v "agentteams-dashboard-data:/data/agentteams-dashboard")
+-    local DASHBOARD_VOLUME="agentteams-dashboard-data"
++    _vol_args+=(-v "${DASHBOARD_NAME:-agentteams-dashboard}-data:/data/${DASHBOARD_NAME:-agentteams-dashboard}")
++    local DASHBOARD_VOLUME="${DASHBOARD_NAME:-agentteams-dashboard}-data"
+ 
+     # Dashboard image runs as uid 1001 (Dockerfile USER nextjs). A brand-new
+     # volume is root-owned, so the process cannot write config/session/setup
+@@ -3800,7 +3810,7 @@ _start_dashboard() {
+             return 0
+         fi
+         local _parent
+-        _parent=$(mktemp -d "${TMPDIR:-/tmp}/agentteams-dashboard-cp.XXXXXX") || return 1
++        _parent=$(mktemp -d "${TMPDIR:-/tmp}/${DASHBOARD_NAME:-agentteams-dashboard}-cp.XXXXXX") || return 1
+         local _rc=1
+         if ${DOCKER_CMD} cp "${_container}:${_src}" "${_parent}/" >/dev/null 2>&1; then
+             local _copied
+@@ -3824,7 +3834,7 @@ _start_dashboard() {
+     # exit 1 = confirmed absent (both queries answered and neither shows it),
+     # exit 2 = unknown (a query failed, so absence cannot be trusted).
+     # A mount covering the queried path (equal to it or a parent directory,
+-    # e.g. /data covering /data/agentteams-dashboard) counts as present:
++    # e.g. /data covering /data/${DASHBOARD_NAME:-agentteams-dashboard}) counts as present:
+     # writes inside such a volume never show up in the writable-layer diff.
+     _dashboard_path_present() {
+         local _container="$1" _src="$2"
+@@ -3858,7 +3868,7 @@ _start_dashboard() {
+     local _export_dir=""
+     if [ "${_old_dashboard_present}" = "1" ]; then
+         ${DOCKER_CMD} stop "${DASHBOARD_CONTAINER}" >/dev/null 2>&1 || true
+-        _export_dir=$(mktemp -d "${TMPDIR:-/tmp}/agentteams-dashboard-export.XXXXXX")
++        _export_dir=$(mktemp -d "${TMPDIR:-/tmp}/${DASHBOARD_NAME:-agentteams-dashboard}-export.XXXXXX")
+         local _overlay_dir="${_export_dir}/overlay"
+         local _legacy_dir="${_export_dir}/legacy"
+         local _overlay_exists="${_export_dir}/overlay.exists"
+@@ -3866,7 +3876,7 @@ _start_dashboard() {
+         # Failures are reported through the exists flag plus
+         # _dashboard_path_present below; keep set -e from aborting here so the
+         # old container can be restarted and left in place.
+-        _dashboard_export_dir "${DASHBOARD_CONTAINER}" "/data/agentteams-dashboard" "${_overlay_dir}" "${_overlay_exists}" || true
++        _dashboard_export_dir "${DASHBOARD_CONTAINER}" "/data/${DASHBOARD_NAME:-agentteams-dashboard}" "${_overlay_dir}" "${_overlay_exists}" || true
+         _dashboard_export_dir "${DASHBOARD_CONTAINER}" "/app/db" "${_legacy_dir}" "${_legacy_exists}" || true
+ 
+         local _keep_old=0
+@@ -3876,10 +3886,10 @@ _start_dashboard() {
+         # unverified export must never lead to data loss.
+         if [ ! -f "${_overlay_exists}" ]; then
+             local _overlay_state=0
+-            _dashboard_path_present "${DASHBOARD_CONTAINER}" "/data/agentteams-dashboard" || _overlay_state=$?
++            _dashboard_path_present "${DASHBOARD_CONTAINER}" "/data/${DASHBOARD_NAME:-agentteams-dashboard}" || _overlay_state=$?
+             if [ "${_overlay_state}" != "1" ]; then
+                 _keep_old=1
+-                _keep_where="/data/agentteams-dashboard"
++                _keep_where="/data/${DASHBOARD_NAME:-agentteams-dashboard}"
+             fi
+         fi
+         if [ "${_keep_old}" = "0" ] && [ ! -f "${_legacy_exists}" ]; then
+@@ -3930,7 +3940,7 @@ _start_dashboard() {
+     ${DOCKER_CMD} run -d \
+         --name "${DASHBOARD_CONTAINER}" \
+         --restart unless-stopped \
+-        --network "${AGENTTEAMS_NETWORK:-agentteams-net}" \
++        --network "${AGENTTEAMS_NETWORK:-${NET_NAME:-agentteams-net}}" \
+         --network-alias dashboard.agentteams.io \
+         -p "${BIND_ADDR}:${AGENTTEAMS_PORT_DASHBOARD}:3000" \
+         "${env_args[@]}" \
+@@ -3979,10 +3989,10 @@ install_manager() {
+     fi
+ 
+     # Migrate legacy env file location before checks
+-    local existing_env="${AGENTTEAMS_ENV_FILE:-${HOME}/agentteams-manager.env}"
+-    if [ ! -f "${existing_env}" ] && [ -f "./agentteams-manager.env" ]; then
+-        log "Migrating agentteams-manager.env from current directory to ${existing_env}..."
+-        mv "./agentteams-manager.env" "${existing_env}"
++    local existing_env="${AGENTTEAMS_ENV_FILE:-${HOME}/${MANAGER_NAME:-agentteams-manager}.env}"
++    if [ ! -f "${existing_env}" ] && [ -f "./${MANAGER_NAME:-agentteams-manager}.env" ]; then
++        log "Migrating ${MANAGER_NAME:-agentteams-manager}.env from current directory to ${existing_env}..."
++        mv "./${MANAGER_NAME:-agentteams-manager}.env" "${existing_env}"
+     fi
+ 
+     # Recover metadata from existing containers; never discard orphaned data.
+@@ -4041,7 +4051,7 @@ install_manager() {
+             log "$(msg data.volume_detected "${AGENTTEAMS_DATA_DIR}")"
+         fi
+     fi
+-    AGENTTEAMS_DATA_DIR="${AGENTTEAMS_DATA_DIR:-agentteams-data}"
++    AGENTTEAMS_DATA_DIR="${AGENTTEAMS_DATA_DIR:-${DATA_NAME:-agentteams-data}}"
+     if [ -n "${_detected_data_vol}" ] && [ "${AGENTTEAMS_DATA_DIR}" != "${_detected_data_vol}" ]; then
+         echo -e "\033[31m$(msg data.volume_mismatch_warning "${_detected_data_vol}")\033[0m"
+         [ "${AGENTTEAMS_UPGRADE:-0}" != "1" ] || die "$(msg data.volume_mismatch_abort)"
+@@ -4055,7 +4065,7 @@ install_manager() {
+         fi
+     fi
+     if [ -z "${AGENTTEAMS_WORKSPACE_DIR+x}" ] || [ -z "${AGENTTEAMS_WORKSPACE_DIR}" ]; then
+-        AGENTTEAMS_WORKSPACE_DIR="${HOME}/agentteams-manager"
++        AGENTTEAMS_WORKSPACE_DIR="${HOME}/${MANAGER_NAME:-agentteams-manager}"
+         export AGENTTEAMS_WORKSPACE_DIR
+     fi
+     AGENTTEAMS_WORKSPACE_DIR="$(cd "${AGENTTEAMS_WORKSPACE_DIR}" 2>/dev/null && pwd || echo "${AGENTTEAMS_WORKSPACE_DIR}")"
+@@ -4139,7 +4149,7 @@ install_manager() {
+         fi
+     fi
+ 
+-    # Manager workspace mount (always a host directory, defaulting to ~/agentteams-manager)
++    # Manager workspace mount (always a host directory, defaulting to ~/${MANAGER_NAME:-agentteams-manager})
+     WORKSPACE_MOUNT_ARGS="-v ${AGENTTEAMS_WORKSPACE_DIR}:/root/manager-workspace"
+ 
+     # Pass host timezone to container so date/time commands reflect local time
+@@ -4233,7 +4243,7 @@ install_manager() {
+ 
+     # Write .env file
+     AGENTTEAMS_HIGRESS_WASM_PLUGIN_REGISTRY="${AGENTTEAMS_HIGRESS_WASM_PLUGIN_REGISTRY:-higress-registry.cn-hangzhou.cr.aliyuncs.com}"
+-    ENV_FILE="${AGENTTEAMS_ENV_FILE:-${HOME}/agentteams-manager.env}"
++    ENV_FILE="${AGENTTEAMS_ENV_FILE:-${HOME}/${MANAGER_NAME:-agentteams-manager}.env}"
+     if [ "${AGENTTEAMS_UPGRADE:-0}" = "1" ] && [ -f "${ENV_FILE}" ]; then
+         local backup="${ENV_FILE}.before-upgrade-$(date +%Y%m%d%H%M%S)"
+         cp -p "${ENV_FILE}" "${backup}"
+@@ -4314,7 +4324,7 @@ AGENTTEAMS_CMS_ENDPOINT=${AGENTTEAMS_CMS_ENDPOINT:-}
+ AGENTTEAMS_CMS_LICENSE_KEY=${AGENTTEAMS_CMS_LICENSE_KEY:-}
+ AGENTTEAMS_CMS_PROJECT=${AGENTTEAMS_CMS_PROJECT:-}
+ AGENTTEAMS_CMS_WORKSPACE=${AGENTTEAMS_CMS_WORKSPACE:-}
+-AGENTTEAMS_CMS_SERVICE_NAME=${AGENTTEAMS_CMS_SERVICE_NAME:-agentteams-manager}
++AGENTTEAMS_CMS_SERVICE_NAME=${AGENTTEAMS_CMS_SERVICE_NAME:-${MANAGER_NAME:-agentteams-manager}}
+ AGENTTEAMS_CMS_METRICS_ENABLED=${AGENTTEAMS_CMS_METRICS_ENABLED:-false}
+ 
+ # Worker images (for direct container creation)
+@@ -4357,13 +4367,13 @@ AGENTTEAMS_HIGRESS_WASM_PLUGIN_REGISTRY=${AGENTTEAMS_HIGRESS_WASM_PLUGIN_REGISTR
+ HIGRESS_ADMIN_WASM_PLUGIN_IMAGE_REGISTRY=${AGENTTEAMS_HIGRESS_WASM_PLUGIN_REGISTRY}
+ 
+ # Data persistence
+-AGENTTEAMS_DATA_DIR=${AGENTTEAMS_DATA_DIR:-agentteams-data}
++AGENTTEAMS_DATA_DIR=${AGENTTEAMS_DATA_DIR:-${DATA_NAME:-agentteams-data}}
+ # Manager workspace (skills, memory, state — host-editable)
+ AGENTTEAMS_WORKSPACE_DIR=${AGENTTEAMS_WORKSPACE_DIR:-}
+ # Host directory sharing
+ AGENTTEAMS_HOST_SHARE_DIR=${AGENTTEAMS_HOST_SHARE_DIR:-}
+ 
+-# agentteams-dashboard (management UI)
++# ${DASHBOARD_NAME:-agentteams-dashboard} (management UI)
+ AGENTTEAMS_DASHBOARD=${AGENTTEAMS_DASHBOARD:-1}
+ AGENTTEAMS_DASHBOARD_VERSION=${AGENTTEAMS_DASHBOARD_VERSION:-v1.4.0}
+ AGENTTEAMS_PORT_DASHBOARD=${AGENTTEAMS_PORT_DASHBOARD:-13000}
+@@ -4396,34 +4406,34 @@ EOF
+     # correct room IDs — we must NOT overwrite them.
+     _creds_tmp=""
+     if [ "${AGENTTEAMS_UPGRADE:-0}" = "1" ] && [ "${AGENTTEAMS_USE_EMBEDDED}" = "1" ]; then
+-        # Detect if upgrading from old arch: old arch has no agentteams-controller container
++        # Detect if upgrading from old arch: old arch has no ${CTRL_NAME:-agentteams-controller} container
+         # (or has it as a docker-proxy only, not embedded). Check if the existing
+-        # agentteams-controller is an embedded image (has supervisord) or just a proxy.
++        # ${CTRL_NAME:-agentteams-controller} is an embedded image (has supervisord) or just a proxy.
+         _is_old_arch=0
+-        if ! ${DOCKER_CMD} ps -a --format '{{.Names}}' 2>/dev/null | grep -q "^agentteams-controller$"; then
++        if ! ${DOCKER_CMD} ps -a --format '{{.Names}}' 2>/dev/null | grep -q "^${CTRL_NAME:-agentteams-controller}$"; then
+             _is_old_arch=1
+-        elif ${DOCKER_CMD} ps -a --format '{{.Names}} {{.Image}}' 2>/dev/null | grep "^agentteams-controller " | grep -qv "embedded"; then
++        elif ${DOCKER_CMD} ps -a --format '{{.Names}} {{.Image}}' 2>/dev/null | grep "^${CTRL_NAME:-agentteams-controller} " | grep -qv "embedded"; then
+             _is_old_arch=1
+         fi
+ 
+         if [ "${_is_old_arch}" = "1" ]; then
+         _creds_tmp=$(mktemp -d)
+ 
+-        # docker exec for Matrix/minio paths only works while agentteams-manager is running.
++        # docker exec for Matrix/minio paths only works while ${MANAGER_NAME:-agentteams-manager} is running.
+         _mgr_creds_tempstart=0
+-        if ${DOCKER_CMD} ps -a --format '{{.Names}}' 2>/dev/null | grep -q '^agentteams-manager$'; then
+-            if ! ${DOCKER_CMD} ps --format '{{.Names}}' 2>/dev/null | grep -q '^agentteams-manager$'; then
+-                log "agentteams-manager is stopped; starting it temporarily to extract Matrix credentials for upgrade..."
+-                ${DOCKER_CMD} start agentteams-manager 2>/dev/null || true
+-                wait_matrix_ready "agentteams-manager"
++        if ${DOCKER_CMD} ps -a --format '{{.Names}}' 2>/dev/null | grep -q '^${MANAGER_NAME:-agentteams-manager}$'; then
++            if ! ${DOCKER_CMD} ps --format '{{.Names}}' 2>/dev/null | grep -q '^${MANAGER_NAME:-agentteams-manager}$'; then
++                log "${MANAGER_NAME:-agentteams-manager} is stopped; starting it temporarily to extract Matrix credentials for upgrade..."
++                ${DOCKER_CMD} start ${MANAGER_NAME:-agentteams-manager} 2>/dev/null || true
++                wait_matrix_ready "${MANAGER_NAME:-agentteams-manager}"
+                 _mgr_creds_tempstart=1
+             fi
+         fi
+ 
+         # Manager password (container Config.Env, then secrets file inside running manager, then data volume)
+-        _mgr_pw=$(${DOCKER_CMD} inspect agentteams-manager --format '{{range .Config.Env}}{{println .}}{{end}}' 2>/dev/null | grep '^AGENTTEAMS_MANAGER_PASSWORD=' | cut -d= -f2-)
+-        if [ -z "${_mgr_pw}" ] && ${DOCKER_CMD} ps --format '{{.Names}}' 2>/dev/null | grep -q '^agentteams-manager$'; then
+-            _mgr_pw=$(${DOCKER_CMD} exec agentteams-manager bash -c 'source /data/agentteams-secrets.env 2>/dev/null && echo "${AGENTTEAMS_MANAGER_PASSWORD}"' 2>/dev/null)
++        _mgr_pw=$(${DOCKER_CMD} inspect ${MANAGER_NAME:-agentteams-manager} --format '{{range .Config.Env}}{{println .}}{{end}}' 2>/dev/null | grep '^AGENTTEAMS_MANAGER_PASSWORD=' | cut -d= -f2-)
++        if [ -z "${_mgr_pw}" ] && ${DOCKER_CMD} ps --format '{{.Names}}' 2>/dev/null | grep -q '^${MANAGER_NAME:-agentteams-manager}$'; then
++            _mgr_pw=$(${DOCKER_CMD} exec ${MANAGER_NAME:-agentteams-manager} bash -c 'source /data/agentteams-secrets.env 2>/dev/null && echo "${AGENTTEAMS_MANAGER_PASSWORD}"' 2>/dev/null)
+         fi
+         if [ -z "${_mgr_pw}" ] && ${DOCKER_CMD} volume ls -q 2>/dev/null | grep -q "^${AGENTTEAMS_DATA_DIR}$"; then
+             _mgr_pw=$(agentteams_read_secret_from_data_volume "${AGENTTEAMS_DATA_DIR}" AGENTTEAMS_MANAGER_PASSWORD)
+@@ -4432,16 +4442,16 @@ EOF
+         # Manager admin DM room ID: login as admin, find DM room with @manager
+         _mgr_room=""
+         if [ -n "${_mgr_pw}" ]; then
+-            _admin_pw=$(grep AGENTTEAMS_ADMIN_PASSWORD "${AGENTTEAMS_ENV_FILE:-${HOME}/agentteams-manager.env}" 2>/dev/null | cut -d= -f2-)
+-            _admin_user=$(grep AGENTTEAMS_ADMIN_USER "${AGENTTEAMS_ENV_FILE:-${HOME}/agentteams-manager.env}" 2>/dev/null | cut -d= -f2-)
++            _admin_pw=$(grep AGENTTEAMS_ADMIN_PASSWORD "${AGENTTEAMS_ENV_FILE:-${HOME}/${MANAGER_NAME:-agentteams-manager}.env}" 2>/dev/null | cut -d= -f2-)
++            _admin_user=$(grep AGENTTEAMS_ADMIN_USER "${AGENTTEAMS_ENV_FILE:-${HOME}/${MANAGER_NAME:-agentteams-manager}.env}" 2>/dev/null | cut -d= -f2-)
+             _admin_user="${_admin_user:-admin}"
+-            _matrix_domain=$(grep AGENTTEAMS_MATRIX_DOMAIN "${AGENTTEAMS_ENV_FILE:-${HOME}/agentteams-manager.env}" 2>/dev/null | cut -d= -f2-)
+-            if [ -n "${_admin_pw}" ] && ${DOCKER_CMD} ps --format '{{.Names}}' 2>/dev/null | grep -q '^agentteams-manager$'; then
+-                _admin_token=$(${DOCKER_CMD} exec agentteams-manager curl -sf -X POST http://127.0.0.1:6167/_matrix/client/v3/login \
++            _matrix_domain=$(grep AGENTTEAMS_MATRIX_DOMAIN "${AGENTTEAMS_ENV_FILE:-${HOME}/${MANAGER_NAME:-agentteams-manager}.env}" 2>/dev/null | cut -d= -f2-)
++            if [ -n "${_admin_pw}" ] && ${DOCKER_CMD} ps --format '{{.Names}}' 2>/dev/null | grep -q '^${MANAGER_NAME:-agentteams-manager}$'; then
++                _admin_token=$(${DOCKER_CMD} exec ${MANAGER_NAME:-agentteams-manager} curl -sf -X POST http://127.0.0.1:6167/_matrix/client/v3/login \
+                     -H "Content-Type: application/json" \
+                     -d '{"type":"m.login.password","identifier":{"type":"m.id.user","user":"'"${_admin_user}"'"},"password":"'"${_admin_pw}"'"}' 2>/dev/null | python3 -c "import sys,json; print(json.load(sys.stdin).get('access_token',''))" 2>/dev/null || true)
+                 if [ -n "${_admin_token}" ]; then
+-                    _mgr_room=$(${DOCKER_CMD} exec agentteams-manager curl -sf -X GET \
++                    _mgr_room=$(${DOCKER_CMD} exec ${MANAGER_NAME:-agentteams-manager} curl -sf -X GET \
+                         -H "Authorization: Bearer ${_admin_token}" \
+                         "http://127.0.0.1:6167/_matrix/client/v3/joined_rooms" 2>/dev/null | python3 -c "
+ import sys,json,subprocess
+@@ -4449,7 +4459,7 @@ rooms = json.load(sys.stdin).get('joined_rooms',[])
+ for room_id in rooms:
+     enc = room_id.replace('!','%21')
+     members = json.loads(subprocess.check_output([
+-        'docker','exec','agentteams-manager','curl','-sf','-X','GET',
++        'docker','exec','${MANAGER_NAME:-agentteams-manager}','curl','-sf','-X','GET',
+         '-H','Authorization: Bearer ${_admin_token}',
+         'http://127.0.0.1:6167/_matrix/client/v3/rooms/'+enc+'/members'
+     ]).decode()).get('chunk',[])
+@@ -4478,8 +4488,8 @@ CREDEOF
+             _worker_names=$(python3 -c "import json; d=json.load(open('${AGENTTEAMS_WORKSPACE_DIR}/workers-registry.json')); print(' '.join(d.get('workers',{}).keys()))" 2>/dev/null || true)
+             for _wname in ${_worker_names}; do
+                 _wpw=""
+-                if ${DOCKER_CMD} ps --format '{{.Names}}' 2>/dev/null | grep -q '^agentteams-manager$'; then
+-                    _wpw=$(${DOCKER_CMD} exec agentteams-manager cat "/root/agentteams-fs/agents/${_wname}/credentials/matrix/password" 2>/dev/null || true)
++                if ${DOCKER_CMD} ps --format '{{.Names}}' 2>/dev/null | grep -q '^${MANAGER_NAME:-agentteams-manager}$'; then
++                    _wpw=$(${DOCKER_CMD} exec ${MANAGER_NAME:-agentteams-manager} cat "/root/agentteams-fs/agents/${_wname}/credentials/matrix/password" 2>/dev/null || true)
+                 fi
+                 if [ -z "${_wpw}" ] && ${DOCKER_CMD} volume ls -q 2>/dev/null | grep -q "^${AGENTTEAMS_DATA_DIR}$"; then
+                     _wpw=$(agentteams_read_worker_creds_value_from_volume "${AGENTTEAMS_DATA_DIR}" "${_wname}" WORKER_PASSWORD)
+@@ -4501,21 +4511,21 @@ CREDEOF
+         fi
+ 
+         if [ "${_mgr_creds_tempstart}" = "1" ]; then
+-            log "Stopping agentteams-manager after credential extraction (upgrade will recreate containers)..."
+-            ${DOCKER_CMD} stop agentteams-manager 2>/dev/null || true
++            log "Stopping ${MANAGER_NAME:-agentteams-manager} after credential extraction (upgrade will recreate containers)..."
++            ${DOCKER_CMD} stop ${MANAGER_NAME:-agentteams-manager} 2>/dev/null || true
+         fi
+         fi  # _is_old_arch
+     fi
+ 
+     # --- Stop and remove existing containers ---
+-    if ${DOCKER_CMD} ps -a --format '{{.Names}}' | grep -q "^agentteams-controller$"; then
+-        ${DOCKER_CMD} stop agentteams-controller 2>/dev/null || true
+-        ${DOCKER_CMD} rm agentteams-controller 2>/dev/null || true
++    if ${DOCKER_CMD} ps -a --format '{{.Names}}' | grep -q "^${CTRL_NAME:-agentteams-controller}$"; then
++        ${DOCKER_CMD} stop ${CTRL_NAME:-agentteams-controller} 2>/dev/null || true
++        ${DOCKER_CMD} rm ${CTRL_NAME:-agentteams-controller} 2>/dev/null || true
+     fi
+-    if ${DOCKER_CMD} ps -a --format '{{.Names}}' | grep -q "^agentteams-manager$"; then
++    if ${DOCKER_CMD} ps -a --format '{{.Names}}' | grep -q "^${MANAGER_NAME:-agentteams-manager}$"; then
+         log "$(msg install.removing_existing)"
+-        ${DOCKER_CMD} stop agentteams-manager 2>/dev/null || true
+-        ${DOCKER_CMD} rm agentteams-manager 2>/dev/null || true
++        ${DOCKER_CMD} stop ${MANAGER_NAME:-agentteams-manager} 2>/dev/null || true
++        ${DOCKER_CMD} rm ${MANAGER_NAME:-agentteams-manager} 2>/dev/null || true
+     fi
+ 
+     # Only legacy architecture migration needs Worker containers to be recreated.
+@@ -4565,12 +4575,12 @@ CREDEOF
+         _port_prefix=""
+     fi
+ 
+-    # Ensure agentteams-net Docker network exists
+-    ${DOCKER_CMD} network inspect agentteams-net >/dev/null 2>&1 || ${DOCKER_CMD} network create agentteams-net
++    # Ensure ${NET_NAME:-agentteams-net} Docker network exists
++    ${DOCKER_CMD} network inspect ${NET_NAME:-agentteams-net} >/dev/null 2>&1 || ${DOCKER_CMD} network create ${NET_NAME:-agentteams-net}
+ 
+     if [ "${AGENTTEAMS_USE_EMBEDDED}" != "1" ] && [ "${AGENTTEAMS_UPGRADE:-0}" = "1" ]; then
+         # Check if current installation is embedded — downgrade to legacy is not supported
+-        if ${DOCKER_CMD} ps -a --format '{{.Names}} {{.Image}}' 2>/dev/null | grep "^agentteams-controller " | grep -q "embedded"; then
++        if ${DOCKER_CMD} ps -a --format '{{.Names}} {{.Image}}' 2>/dev/null | grep "^${CTRL_NAME:-agentteams-controller} " | grep -q "embedded"; then
+             error "Downgrade from embedded architecture to legacy version (${AGENTTEAMS_VERSION}) is not supported."
+             error "Please use 'make uninstall-embedded' first, then do a clean install of the target version."
+             exit 1
+@@ -4632,8 +4642,8 @@ CREDEOF
+             -e "${_ctrl_env_prefix}STORAGE_PREFIX=${_storage_prefix}"
+             -e "${_ctrl_env_prefix}FS_ENDPOINT=http://127.0.0.1:9000"
+             -e "${_ctrl_env_prefix}AI_GATEWAY_URL=${_ai_gateway_url}"
+-            -e "${_ctrl_env_prefix}CONTROLLER_URL=http://agentteams-controller:8090"
+-            -e "${_ctrl_env_prefix}DOCKER_NETWORK=agentteams-net"
++            -e "${_ctrl_env_prefix}CONTROLLER_URL=http://${CTRL_NAME:-agentteams-controller}:8090"
++            -e "${_ctrl_env_prefix}DOCKER_NETWORK=${NET_NAME:-agentteams-net}"
+             -e "${_ctrl_env_prefix}WORKSPACE_DIR=${AGENTTEAMS_WORKSPACE_DIR}"
+             -e "${_ctrl_env_prefix}HOST_SHARE_DIR=${AGENTTEAMS_HOST_SHARE_DIR}"
+             -e "${_ctrl_env_prefix}MANAGER_ENABLED=true"
+@@ -4650,10 +4660,11 @@ CREDEOF
+         if _use_legacy_image_env "${AGENTTEAMS_VERSION}"; then
+             _ctrl_env_args+=(
+                 -e "${_ctrl_env_prefix}FS_BUCKET=agentteams-storage"
+-                -e "${_ctrl_env_prefix}RESOURCE_PREFIX=agentteams-"
++                -e "${_ctrl_env_prefix}RESOURCE_PREFIX=${AGENTTEAMS_INSTALL_NAMESPACE}-"
+             )
+         else
+             _ctrl_env_args+=(
++                -e "${_ctrl_env_prefix}RESOURCE_PREFIX=${AGENTTEAMS_INSTALL_NAMESPACE}-"
+                 -e "${_ctrl_env_prefix}MATRIX_APPSERVICE_ENABLED=${AGENTTEAMS_MATRIX_APPSERVICE_ENABLED:-true}"
+                 -e "${_ctrl_env_prefix}MATRIX_APPSERVICE_AS_TOKEN=${AGENTTEAMS_MATRIX_APPSERVICE_AS_TOKEN:-}"
+                 -e "${_ctrl_env_prefix}MATRIX_APPSERVICE_HS_TOKEN=${AGENTTEAMS_MATRIX_APPSERVICE_HS_TOKEN:-}"
+@@ -4717,7 +4728,7 @@ CREDEOF
+         # Optional: CMS/ARMS observability. In embedded mode the controller
+         # spawns the Manager and Workers, so it must receive these settings.
+         _ctrl_env_args+=(-e "${_ctrl_env_prefix}CMS_TRACES_ENABLED=${AGENTTEAMS_CMS_TRACES_ENABLED:-false}")
+-        _ctrl_env_args+=(-e "${_ctrl_env_prefix}CMS_SERVICE_NAME=${AGENTTEAMS_CMS_SERVICE_NAME:-agentteams-manager}")
++        _ctrl_env_args+=(-e "${_ctrl_env_prefix}CMS_SERVICE_NAME=${AGENTTEAMS_CMS_SERVICE_NAME:-${MANAGER_NAME:-agentteams-manager}}")
+         _ctrl_env_args+=(-e "${_ctrl_env_prefix}CMS_METRICS_ENABLED=${AGENTTEAMS_CMS_METRICS_ENABLED:-false}")
+         if [ -n "${AGENTTEAMS_CMS_ENDPOINT:-}" ]; then
+             _ctrl_env_args+=(-e "${_ctrl_env_prefix}CMS_ENDPOINT=${AGENTTEAMS_CMS_ENDPOINT}")
+@@ -4735,7 +4746,7 @@ CREDEOF
+         # The Controller advertises its own in-network URL to the Manager and
+         # Workers it provisions; the image default (127.0.0.1) only resolves
+         # inside the Controller container itself.
+-        _ctrl_env_args+=(-e "${_ctrl_env_prefix}CONTROLLER_URL=http://agentteams-controller:8090")
++        _ctrl_env_args+=(-e "${_ctrl_env_prefix}CONTROLLER_URL=http://${CTRL_NAME:-agentteams-controller}:8090")
+         # Presigned download origin (#1501): every URL handed to a client
+         # carries this host, so it must be reachable from the CALLER's
+         # browser. The embedded Controller runs on a bridge network and
+@@ -4748,8 +4759,8 @@ CREDEOF
+ 
+         # shellcheck disable=SC2086
+         ${DOCKER_CMD} run -d \
+-            --name agentteams-controller \
+-            --network agentteams-net \
++            --name ${CTRL_NAME:-agentteams-controller} \
++            --network ${NET_NAME:-agentteams-net} \
+             --network-alias matrix-local.agentteams.io \
+             --network-alias aigw-local.agentteams.io \
+             --network-alias fs-local.agentteams.io \
+@@ -4764,7 +4775,7 @@ CREDEOF
+             --restart unless-stopped \
+             "${EMBEDDED_IMAGE}"
+ 
+-        log "Embedded controller started: agentteams-controller"
++        log "Embedded controller started: ${CTRL_NAME:-agentteams-controller}"
+ 
+         # Wait for infrastructure inside the controller container
+         _wait_for_url() {
+@@ -4783,16 +4794,16 @@ CREDEOF
+             return 1
+         }
+ 
+-        _wait_for_url "http://127.0.0.1:6167/_tuwunel/server_version" agentteams-controller 120 "Tuwunel (Matrix)" || exit 1
+-        _wait_for_url "http://127.0.0.1:9000/minio/health/live" agentteams-controller 60 "MinIO" || exit 1
+-        _wait_for_url "http://127.0.0.1:8080/status" agentteams-controller 120 "Higress Gateway" || exit 1
++        _wait_for_url "http://127.0.0.1:6167/_tuwunel/server_version" ${CTRL_NAME:-agentteams-controller} 120 "Tuwunel (Matrix)" || exit 1
++        _wait_for_url "http://127.0.0.1:9000/minio/health/live" ${CTRL_NAME:-agentteams-controller} 60 "MinIO" || exit 1
++        _wait_for_url "http://127.0.0.1:8080/status" ${CTRL_NAME:-agentteams-controller} 120 "Higress Gateway" || exit 1
+ 
+         # Wait for controller to create Manager Agent container
+         log "Waiting for Manager Agent container..."
+         local _mgr_wait=0
+         local _mgr_max=300
+         while [ $_mgr_wait -lt $_mgr_max ]; do
+-            if ${DOCKER_CMD} ps --format '{{.Names}}' 2>/dev/null | grep -q "^agentteams-manager$"; then
++            if ${DOCKER_CMD} ps --format '{{.Names}}' 2>/dev/null | grep -q "^${MANAGER_NAME:-agentteams-manager}$"; then
+                 log "Manager Agent container detected (${_mgr_wait}s)"
+                 break
+             fi
+@@ -4802,7 +4813,7 @@ CREDEOF
+         if [ $_mgr_wait -ge $_mgr_max ]; then
+             log "ERROR: Manager Agent container not created after ${_mgr_max}s"
+             log "Controller logs:"
+-            ${DOCKER_CMD} exec agentteams-controller tail -30 /var/log/agentteams/agentteams-controller-error.log 2>/dev/null || true
++            ${DOCKER_CMD} exec ${CTRL_NAME:-agentteams-controller} tail -30 /var/log/agentteams/${CTRL_NAME:-agentteams-controller}-error.log 2>/dev/null || true
+             exit 1
+         fi
+ 
+@@ -4811,7 +4822,7 @@ CREDEOF
+         local _agent_wait=0
+         while [ $_agent_wait -lt 120 ]; do
+             local _state
+-            _state=$(${DOCKER_CMD} inspect --format '{{.State.Status}}' agentteams-manager 2>/dev/null || echo "missing")
++            _state=$(${DOCKER_CMD} inspect --format '{{.State.Status}}' ${MANAGER_NAME:-agentteams-manager} 2>/dev/null || echo "missing")
+             if [ "${_state}" = "running" ]; then
+                 log "Manager Agent is running"
+                 break
+@@ -4822,7 +4833,7 @@ CREDEOF
+ 
+         # Enable yolo mode in agent if requested
+         if [ "${AGENTTEAMS_YOLO:-}" = "1" ]; then
+-            ${DOCKER_CMD} exec agentteams-manager touch /root/manager-workspace/yolo-mode 2>/dev/null || true
++            ${DOCKER_CMD} exec ${MANAGER_NAME:-agentteams-manager} touch /root/manager-workspace/yolo-mode 2>/dev/null || true
+         fi
+ 
+         # Wait for the controller to send the first-boot welcome message.
+@@ -4830,21 +4841,21 @@ CREDEOF
+         # (b) Higress WASM key-auth propagation actually clearing /v1/chat/completions
+         # for the Manager's gateway key — typically ~45-90s on a fresh install.
+         # We poll Manager CR Status.WelcomeSent via the in-container agt CLI,
+-        # exec'd inside agentteams-controller (the source-of-truth container — its
++        # exec'd inside ${CTRL_NAME:-agentteams-controller} (the source-of-truth container — its
+         # bundled CLI binary is always in lockstep with whatever controller
+         # binary is currently serving the HTTP API, since they're the same
+-        # `go build` output. The agentteams-manager container's CLI may lag the
++        # `go build` output. The ${MANAGER_NAME:-agentteams-manager} container's CLI may lag the
+         # controller across image upgrades and silently drop the welcomeSent
+         # field, leaving this loop hung). The controller container mints a
+         # long-lived admin SA token at startup and writes it to
+         # AGENTTEAMS_AUTH_TOKEN_FILE=/var/run/agentteams/cli-token (set as a Dockerfile
+-        # ENV default), so a bare `docker exec agentteams-controller agt …`
++        # ENV default), so a bare `docker exec ${CTRL_NAME:-agentteams-controller} agt …`
+         # auto-discovers both the endpoint and the token. There is a brief
+         # window after container start before bootstrapAdminCLIToken completes
+         # where the file may be empty / absent — the loop's silent retry
+         # handles that the same way it handles the manager-not-yet-running
+         # case below.
+-        if [ "${AGENTTEAMS_QUICKSTART:-0}" != "1" ] && [ -n "${AGENTTEAMS_LLM_API_KEY:-}" ] && ${DOCKER_CMD} exec agentteams-controller sh -c 'command -v agt' >/dev/null 2>&1; then
++        if [ "${AGENTTEAMS_QUICKSTART:-0}" != "1" ] && [ -n "${AGENTTEAMS_LLM_API_KEY:-}" ] && ${DOCKER_CMD} exec ${CTRL_NAME:-agentteams-controller} sh -c 'command -v agt' >/dev/null 2>&1; then
+             log "$(msg install.welcome_msg.waiting)"
+             local _welcome_wait=0
+             local _welcome_max="${AGENTTEAMS_WELCOME_TIMEOUT:-300}"
+@@ -4853,7 +4864,7 @@ CREDEOF
+                 # `tr -d` strips whitespace/CR so the grep stays robust to
+                 # any future change in go-json field ordering or formatting.
+                 local _wjson
+-                _wjson=$(${DOCKER_CMD} exec agentteams-controller \
++                _wjson=$(${DOCKER_CMD} exec ${CTRL_NAME:-agentteams-controller} \
+                     agt get managers default -o json 2>/dev/null || true)
+                 if [ -n "${_wjson}" ] && printf '%s' "${_wjson}" | tr -d ' \r\n' | grep -q '"welcomeSent":true'; then
+                     log "$(msg install.welcome_msg.confirmed "${_welcome_wait}")"
+@@ -4880,7 +4891,7 @@ CREDEOF
+         # Legacy architecture: all-in-one manager container
+         # ============================================================
+ 
+-        NETWORK_ARGS="--network agentteams-net"
++        NETWORK_ARGS="--network ${NET_NAME:-agentteams-net}"
+         NETWORK_ALIAS_ARGS="--network-alias matrix-local.agentteams.io --network-alias aigw-local.agentteams.io --network-alias fs-local.agentteams.io"
+         for _domain in "${AGENTTEAMS_MATRIX_CLIENT_DOMAIN:-}" "${AGENTTEAMS_CONSOLE_DOMAIN:-}"; do
+             if [ -n "${_domain}" ] && [[ "${_domain}" == *-local.agentteams.io ]]; then
+@@ -4903,7 +4914,7 @@ CREDEOF
+                 log "Starting Docker API proxy..."
+                 ${DOCKER_CMD} run -d \
+                     --name agentteams-docker-proxy \
+-                    --network agentteams-net \
++                    --network ${NET_NAME:-agentteams-net} \
+                     -v "${CONTAINER_SOCK}:/var/run/docker.sock" \
+                     --security-opt label=disable \
+                     -e AGENTTEAMS_WORKER_IMAGE="${WORKER_IMAGE}" \
+@@ -4939,7 +4950,7 @@ CREDEOF
+ 
+         # shellcheck disable=SC2086
+         ${DOCKER_CMD} run -d \
+-            --name agentteams-manager \
++            --name ${MANAGER_NAME:-agentteams-manager} \
+             --env-file "${ENV_FILE}" \
+             -e HOME=/root/manager-workspace \
+             -w /root/manager-workspace \
+@@ -4964,16 +4975,16 @@ CREDEOF
+             "${_selected_manager_image}"
+ 
+         # Wait for Manager agent to be ready
+-        wait_manager_ready "agentteams-manager"
++        wait_manager_ready "${MANAGER_NAME:-agentteams-manager}"
+ 
+         # Wait for Matrix server to be ready
+-        wait_matrix_ready "agentteams-manager"
++        wait_matrix_ready "${MANAGER_NAME:-agentteams-manager}"
+ 
+         # Post-install verification (non-fatal: warnings only)
+         local _verify_script
+         _verify_script="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/agentteams-verify.sh"
+         if [ -f "${_verify_script}" ]; then
+-            bash "${_verify_script}" "agentteams-manager" || {
++            bash "${_verify_script}" "${MANAGER_NAME:-agentteams-manager}" || {
+                 log "WARNING: Some post-install checks failed. Re-run: bash install/agentteams-verify.sh"
+             }
+         fi
+@@ -5095,7 +5106,7 @@ install_worker() {
+     [ -z "${FS_KEY}" ] && die "$(msg error.fs_key_required)"
+     [ -z "${FS_SECRET}" ] && die "$(msg error.fs_secret_required)"
+ 
+-    local CONTAINER_NAME="agentteams-worker-${WORKER_NAME}"
++    local CONTAINER_NAME="${WORKER_PREFIX:-agentteams-worker-}${WORKER_NAME}"
+ 
+     # Handle reset
+     if [ "${RESET}" = true ]; then
+@@ -5263,18 +5274,18 @@ uninstall_agentteams() {
+ 
+     # Capture manager image before removing (needed for workspace cleanup on Linux)
+     local manager_image=""
+-    manager_image=$(${DOCKER_CMD} inspect agentteams-manager --format '{{.Config.Image}}' 2>/dev/null || true)
++    manager_image=$(${DOCKER_CMD} inspect ${MANAGER_NAME:-agentteams-manager} --format '{{.Config.Image}}' 2>/dev/null || true)
+ 
+     # Stop and remove manager
+-    if ${DOCKER_CMD} ps -a --format '{{.Names}}' 2>/dev/null | grep -q "^agentteams-manager$"; then
++    if ${DOCKER_CMD} ps -a --format '{{.Names}}' 2>/dev/null | grep -q "^${MANAGER_NAME:-agentteams-manager}$"; then
+         log "$(msg uninstall.stopping_manager)"
+-        ${DOCKER_CMD} stop agentteams-manager >/dev/null 2>&1 || true
+-        ${DOCKER_CMD} rm agentteams-manager >/dev/null 2>&1 || true
++        ${DOCKER_CMD} stop ${MANAGER_NAME:-agentteams-manager} >/dev/null 2>&1 || true
++        ${DOCKER_CMD} rm ${MANAGER_NAME:-agentteams-manager} >/dev/null 2>&1 || true
+     fi
+ 
+     # Stop and remove workers
+     local workers
+-    workers=$(${DOCKER_CMD} ps -a --filter "name=agentteams-worker-" --format '{{.Names}}' 2>/dev/null || true)
++    workers=$(${DOCKER_CMD} ps -a --filter "name=${WORKER_PREFIX:-agentteams-worker-}" --format '{{.Names}}' 2>/dev/null || true)
+     if [ -n "${workers}" ]; then
+         log "$(msg uninstall.stopping_workers)"
+         echo "${workers}" | while read -r w; do
+@@ -5284,18 +5295,18 @@ uninstall_agentteams() {
+     fi
+ 
+     # Stop and remove the dashboard container (installed via step_dashboard)
+-    if ${DOCKER_CMD} ps -a --format '{{.Names}}' 2>/dev/null | grep -q "^agentteams-dashboard$"; then
+-        log "Stopping and removing agentteams-dashboard..."
+-        ${DOCKER_CMD} stop agentteams-dashboard >/dev/null 2>&1 || true
+-        ${DOCKER_CMD} rm agentteams-dashboard >/dev/null 2>&1 || true
++    if ${DOCKER_CMD} ps -a --format '{{.Names}}' 2>/dev/null | grep -q "^${DASHBOARD_NAME:-agentteams-dashboard}$"; then
++        log "Stopping and removing ${DASHBOARD_NAME:-agentteams-dashboard}..."
++        ${DOCKER_CMD} stop ${DASHBOARD_NAME:-agentteams-dashboard} >/dev/null 2>&1 || true
++        ${DOCKER_CMD} rm ${DASHBOARD_NAME:-agentteams-dashboard} >/dev/null 2>&1 || true
+     fi
+-    if ${DOCKER_CMD} volume inspect agentteams-dashboard-data >/dev/null 2>&1; then
+-        log "Removing dashboard data volume: agentteams-dashboard-data"
+-        ${DOCKER_CMD} volume rm agentteams-dashboard-data >/dev/null 2>&1 || true
++    if ${DOCKER_CMD} volume inspect ${DASHBOARD_NAME:-agentteams-dashboard}-data >/dev/null 2>&1; then
++        log "Removing dashboard data volume: ${DASHBOARD_NAME:-agentteams-dashboard}-data"
++        ${DOCKER_CMD} volume rm ${DASHBOARD_NAME:-agentteams-dashboard}-data >/dev/null 2>&1 || true
+     fi
+ 
+     # Stop and remove docker-proxy (legacy ≤ v1.0.x; current arch uses
+-    # agentteams-controller for the same role)
++    # ${CTRL_NAME:-agentteams-controller} for the same role)
+     if ${DOCKER_CMD} ps -a --format '{{.Names}}' 2>/dev/null | grep -q "^agentteams-docker-proxy$"; then
+         log "$(msg uninstall.removing_proxy)"
+         ${DOCKER_CMD} stop agentteams-docker-proxy >/dev/null 2>&1 || true
+@@ -5303,21 +5314,21 @@ uninstall_agentteams() {
+     fi
+ 
+     # Stop and remove the embedded controller container. MUST happen
+-    # before the `docker volume rm agentteams-data` step below — in embedded
+-    # mode agentteams-controller mounts agentteams-data at /data (Tuwunel DB,
++    # before the `docker volume rm ${DATA_NAME:-agentteams-data}` step below — in embedded
++    # mode ${CTRL_NAME:-agentteams-controller} mounts ${DATA_NAME:-agentteams-data} at /data (Tuwunel DB,
+     # MinIO state, Higress state, all the room messages), and `volume
+     # rm` against an in-use volume fails silently because of the trailing
+     # `|| true`. Skipping this used to leave room/message history behind
+     # across "uninstall + reinstall" cycles. See PR #692.
+-    if ${DOCKER_CMD} ps -a --format '{{.Names}}' 2>/dev/null | grep -q "^agentteams-controller$"; then
++    if ${DOCKER_CMD} ps -a --format '{{.Names}}' 2>/dev/null | grep -q "^${CTRL_NAME:-agentteams-controller}$"; then
+         log "$(msg uninstall.stopping_controller)"
+-        ${DOCKER_CMD} stop agentteams-controller >/dev/null 2>&1 || true
+-        ${DOCKER_CMD} rm agentteams-controller >/dev/null 2>&1 || true
++        ${DOCKER_CMD} stop ${CTRL_NAME:-agentteams-controller} >/dev/null 2>&1 || true
++        ${DOCKER_CMD} rm ${CTRL_NAME:-agentteams-controller} >/dev/null 2>&1 || true
+     fi
+ 
+     # Read env file for data/workspace info before removing
+-    local env_file="${AGENTTEAMS_ENV_FILE:-${HOME}/agentteams-manager.env}"
+-    [ ! -f "${env_file}" ] && [ -f "./agentteams-manager.env" ] && env_file="./agentteams-manager.env"
++    local env_file="${AGENTTEAMS_ENV_FILE:-${HOME}/${MANAGER_NAME:-agentteams-manager}.env}"
++    [ ! -f "${env_file}" ] && [ -f "./${MANAGER_NAME:-agentteams-manager}.env" ] && env_file="./${MANAGER_NAME:-agentteams-manager}.env"
+ 
+     local data_dir="" workspace_dir=""
+     if [ -f "${env_file}" ]; then
+@@ -5326,16 +5337,16 @@ uninstall_agentteams() {
+     fi
+ 
+     # Remove Docker volume
+-    local vol="${data_dir:-agentteams-data}"
++    local vol="${data_dir:-${DATA_NAME:-agentteams-data}}"
+     if ${DOCKER_CMD} volume inspect "${vol}" >/dev/null 2>&1; then
+         log "$(msg uninstall.removing_volume "${vol}")"
+         ${DOCKER_CMD} volume rm "${vol}" >/dev/null 2>&1 || true
+     fi
+ 
+     # Remove Docker network
+-    if ${DOCKER_CMD} network ls --format '{{.Name}}' 2>/dev/null | grep -q "^agentteams-net$"; then
++    if ${DOCKER_CMD} network ls --format '{{.Name}}' 2>/dev/null | grep -q "^${NET_NAME:-agentteams-net}$"; then
+         log "$(msg uninstall.removing_network)"
+-        ${DOCKER_CMD} network rm agentteams-net >/dev/null 2>&1 || true
++        ${DOCKER_CMD} network rm ${NET_NAME:-agentteams-net} >/dev/null 2>&1 || true
+     fi
+ 
+     # Remove workspace directory
+@@ -5497,7 +5508,7 @@ case "${1:-}" in
+         echo "  --manual             Customize installation interactively"
+         echo "  reinstall            Erase an existing installation (requires typed confirmation)"
+         echo "  worker               Worker installation (requires --name and connection params)"
+-        echo "  dashboard            Start/stop agentteams-dashboard (use with AGENTTEAMS_DASHBOARD=0 to stop)"
++        echo "  dashboard            Start/stop ${DASHBOARD_NAME:-agentteams-dashboard} (use with AGENTTEAMS_DASHBOARD=0 to stop)"
+         echo "  uninstall            Stop and remove Manager + all Worker containers"
+         echo ""
+         echo "Quick Start (fastest):"
