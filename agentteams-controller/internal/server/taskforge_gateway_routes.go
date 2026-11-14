@@ -66,7 +66,10 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 	reg("POST /api/v1/tasks/{id}/accept", authpkg.ActionUpdate, "task", id)
 	reg("POST /api/v1/tasks/{id}/reject", authpkg.ActionUpdate, "task", id)
 	reg("POST /api/v1/tasks/{id}/cancel", authpkg.ActionUpdate, "task", id)
-	reg("POST /api/v1/tasks/{id}/restore", authpkg.ActionUpdate, "task", id)
+	// restore is a sensitive action gated by the approvals surface; the
+	// controller-side gate therefore maps it to the delete action so only
+	// admins can call it directly.
+	reg("POST /api/v1/tasks/{id}/restore", authpkg.ActionDelete, "task", id)
 	reg("GET /api/v1/tasks/{id}/timeline", authpkg.ActionGet, "task", id)
 	reg("GET /api/v1/tasks/{id}/checkpoints", authpkg.ActionGet, "checkpoint", id)
 	reg("GET /api/v1/tasks/{id}/artifacts", authpkg.ActionGet, "task", id)

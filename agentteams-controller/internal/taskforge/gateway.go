@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"runtime/debug"
 	"strings"
 	"time"
 )
@@ -179,9 +180,20 @@ func (g *Gateway) status(w http.ResponseWriter, r *http.Request) {
 	healthy := g.Healthy(r.Context(), Claims{}) == nil
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"enabled": true, "healthy": healthy, "protocol": "v1",
+		"enabled": true, "healthy": healthy, "version": gatewayVersion(), "protocol": "v1",
 		"checked_at": g.now().UTC().Format(time.RFC3339),
 	})
+}
+
+// gatewayVersion reports the controller build version, or "devel" for an
+// unversioned build (go run / test binaries).
+func gatewayVersion() string {
+	if info, ok := debug.ReadBuildInfo(); ok {
+		if v := info.Main.Version; v != "" && v != "(devel)" {
+			return v
+		}
+	}
+	return "devel"
 }
 
 func (g *Gateway) now() time.Time {
