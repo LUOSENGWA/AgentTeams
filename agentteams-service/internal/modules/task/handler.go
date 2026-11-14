@@ -41,8 +41,8 @@ func (h *Handler) RegisterAt(m *http.ServeMux, prefix string) {
 	m.HandleFunc("POST "+prefix+"/workflows/{uid}/sync", h.syncWorkflow)
 	m.HandleFunc("POST "+prefix+"/tasks/{id}/approvals", h.requestRestore)
 	m.HandleFunc("POST "+prefix+"/approvals/{id}/decide", h.decideApprovalHTTP)
-	m.HandleFunc("POST "+prefix+"/tasks", h.createTask)
-	m.HandleFunc("POST "+prefix+"/tasks/{id}/reassign", h.reassign)
+	m.HandleFunc("POST "+prefix+"/tasks", h.idempotent(h.createTask))
+	m.HandleFunc("POST "+prefix+"/tasks/{id}/reassign", h.idempotent(h.reassign))
 	m.HandleFunc("GET "+prefix+"/projects/{uid}/acl", h.getProjectACL)
 	m.HandleFunc("PUT "+prefix+"/projects/{uid}/acl", h.putProjectACL)
 	m.HandleFunc("POST "+prefix+"/projects", h.createProject)
@@ -81,9 +81,9 @@ func (h *Handler) RegisterAt(m *http.ServeMux, prefix string) {
 	m.HandleFunc("POST "+prefix+"/tasks/{id}/claim", h.claim)
 	for action := range actionRoutes {
 		a := action
-		m.HandleFunc("POST "+prefix+"/tasks/{id}/"+string(a), func(w http.ResponseWriter, r *http.Request) {
+		m.HandleFunc("POST "+prefix+"/tasks/{id}/"+string(a), h.idempotent(func(w http.ResponseWriter, r *http.Request) {
 			h.transition(w, r, a)
-		})
+		}))
 	}
 	m.HandleFunc("POST "+prefix+"/tasks/{id}/unblock", h.unblock)
 }
@@ -340,6 +340,8 @@ func writeTaskError(w http.ResponseWriter, err error) {
 		status, code = http.StatusForbidden, "forbidden"
 	case errors.Is(err, ErrInvalidACL):
 		status, code = http.StatusBadRequest, "invalid_acl"
+	case errors.Is(err, ErrIdempotencyConflict):
+		status, code = http.StatusConflict, "idempotency_conflict"
 	case errors.Is(err, ErrConditionNotManual):
 		status, code = http.StatusConflict, "condition_not_manual"
 	case errors.Is(err, ErrNotBlocked), errors.Is(err, ErrConditionNotMet):
@@ -347,7 +349,7 @@ func writeTaskError(w http.ResponseWriter, err error) {
 	case errors.Is(err, ErrNotFound), errors.Is(err, ErrProjectNotFound), errors.Is(err, ErrLoopNotFound), errors.Is(err, ErrCheckpointNotFound), errors.Is(err, ErrOccurrenceNotFound), errors.Is(err, ErrIterationNotFound), errors.Is(err, ErrConditionNotFound):
 		status, code = http.StatusNotFound, "not_found"
 	case errors.Is(err, ErrVersionConflict):
-		status, code = http.StatusConflict, "version_conflict"
+		status, code = http.StatusConflict, "conflict_version"
 	case errors.Is(err, ErrTerminalTask):
 		status, code = http.StatusConflict, "invalid_transition"
 	case errors.Is(err, ErrLeaseHeld):

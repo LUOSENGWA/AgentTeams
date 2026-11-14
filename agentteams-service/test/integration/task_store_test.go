@@ -61,13 +61,19 @@ func newTaskStore(t *testing.T) (*task.Store, *sql.DB) {
 	t.Cleanup(func() { work.Close() })
 	for _, stmt := range []string{
 		"DELETE FROM tasks", "DELETE FROM task_events", "DELETE FROM task_dependencies",
-		"DELETE FROM approvals", "DELETE FROM ops.audit_events",
+		"DELETE FROM approvals", "DELETE FROM ops.audit_events", "DELETE FROM ops.idempotency_keys",
 	} {
 		if _, err := work.ExecContext(ctx, stmt); err != nil {
 			t.Fatalf("clean %q: %v", stmt, err)
 		}
 	}
+	ops, err := db.Open(ctx, opsDSN)
+	if err != nil {
+		t.Fatalf("open ops: %v", err)
+	}
+	t.Cleanup(func() { ops.Close() })
 	s := task.NewStore(work)
+	s.Ops = ops
 	s.Now = func() time.Time { return time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC) }
 	return s, work
 }
