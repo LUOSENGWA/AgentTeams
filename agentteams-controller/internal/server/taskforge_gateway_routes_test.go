@@ -143,9 +143,12 @@ func TestTaskForgeClaimsDerivation(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := taskForgeClaims(tc.caller, req)
+			got := taskForgeClaims(tc.caller, req, "agentteams-service")
 			if got.ActorType != tc.wantType || got.ActorID != tc.wantID || got.TeamID != tc.wantTeam {
 				t.Fatalf("claims = %+v, want type=%s id=%q team=%q", got, tc.wantType, tc.wantID, tc.wantTeam)
+			}
+			if got.Audience != "agentteams-service" {
+				t.Fatalf("audience = %q", got.Audience)
 			}
 			if got.RequestID != "req-1" || got.TraceID != "trace-1" {
 				t.Fatalf("request/trace = %q/%q", got.RequestID, got.TraceID)

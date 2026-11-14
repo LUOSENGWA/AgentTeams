@@ -70,8 +70,10 @@ type ServerDeps struct {
 	// legacy registration is skipped only when both this flag and the gateway
 	// are enabled.
 	TaskForgeTaskListCutover bool
-	WorkerAgentDir           string // source of builtin agent templates (skill catalog)
-	PluginDir                string // bundled plugin packages (skill catalog plugin source); empty = no plugin entries
+	// TaskForgeClaimsAudience scopes v1 claims (empty = legacy v0).
+	TaskForgeClaimsAudience string
+	WorkerAgentDir          string // source of builtin agent templates (skill catalog)
+	PluginDir               string // bundled plugin packages (skill catalog plugin source); empty = no plugin entries
 }
 
 // HTTPServer serves the unified controller REST API.
@@ -614,7 +616,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// Registered after the public surface; never routed by Higress. The
 	// guard is the shared bearer + replay window, not the public claims
 	// chain (58 §5).
-	registerTaskForgeGateway(mux, mw, deps.TaskForgeGateway, deps.TaskForgeTaskListCutover)
+	registerTaskForgeGateway(mux, mw, deps.TaskForgeGateway, deps.TaskForgeTaskListCutover, deps.TaskForgeClaimsAudience)
 	registerInternalRoutes(mux, deps)
 
 	return s

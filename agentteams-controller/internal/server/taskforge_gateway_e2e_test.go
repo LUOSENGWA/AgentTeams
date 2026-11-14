@@ -52,6 +52,8 @@ func newStubTaskForge(t *testing.T) (*stubTaskForge, *httptest.Server) {
 		raw, _ := io.ReadAll(r.Body)
 		issued, _ := strconv.ParseInt(r.Header.Get("X-Atf-Issued-At"), 10, 64)
 		cl := taskforge.Claims{
+			Audience:   r.Header.Get("X-Atf-Audience"),
+			ProjectUID: r.Header.Get("X-Atf-Project"),
 			ActorType:  taskforge.ActorType(r.Header.Get("X-Atf-Actor-Type")),
 			ActorID:    r.Header.Get("X-Atf-Actor"),
 			OnBehalfOf: r.Header.Get("X-Atf-On-Behalf-Of"),
@@ -114,6 +116,7 @@ func newTaskForgeE2E(t *testing.T, cutover bool) (*stubTaskForge, *httptest.Serv
 	srv := NewHTTPServer(":0", ServerDeps{
 		Client: k8s, Namespace: "default", KubeMode: "embedded",
 		AuthMw: mw, TaskForgeGateway: gw, TaskForgeTaskListCutover: cutover,
+		TaskForgeClaimsAudience: "agentteams-service",
 	})
 	ts := httptest.NewServer(srv.Mux)
 	t.Cleanup(ts.Close)
@@ -269,7 +272,7 @@ func TestTaskForgeGatewayE2E_Unhealthy(t *testing.T) {
 	gw := taskforge.NewGateway(client)
 	k8s := fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).Build()
 	mw := authpkg.NewMiddleware(&internalStaticAuth{token: "public-token", id: &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"}}, nil, authpkg.NewAuthorizer(), k8s, "default")
-	srv := NewHTTPServer(":0", ServerDeps{Client: k8s, Namespace: "default", KubeMode: "embedded", AuthMw: mw, TaskForgeGateway: gw, TaskForgeTaskListCutover: true})
+	srv := NewHTTPServer(":0", ServerDeps{Client: k8s, Namespace: "default", KubeMode: "embedded", AuthMw: mw, TaskForgeGateway: gw, TaskForgeTaskListCutover: true, TaskForgeClaimsAudience: "agentteams-service"})
 	ts := httptest.NewServer(srv.Mux)
 	t.Cleanup(ts.Close)
 
