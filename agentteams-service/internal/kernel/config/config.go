@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -47,6 +48,9 @@ const (
 	EnvDefaultWorkerRuntime = EnvPrefix + "_DEFAULT_WORKER_RUNTIME"
 	EnvDefaultModel         = EnvPrefix + "_DEFAULT_MODEL"
 	EnvOutboxInterval       = EnvPrefix + "_OUTBOX_INTERVAL"
+	EnvSchedulerEnabled     = EnvPrefix + "_SCHEDULER_ENABLED"
+	EnvSchedulerInterval    = EnvPrefix + "_SCHEDULER_INTERVAL"
+	EnvSchedulerGrace       = EnvPrefix + "_SCHEDULER_GRACE"
 	EnvLogLevel             = EnvPrefix + "_LOG_LEVEL"
 	EnvShutdownTimeout      = EnvPrefix + "_SHUTDOWN_TIMEOUT"
 )
@@ -61,6 +65,10 @@ const (
 	DefaultWorkerRuntime = "openclaw"
 	// DefaultOutboxInterval is the dispatcher poll period (R1 value).
 	DefaultOutboxInterval = 5 * time.Second
+	// DefaultSchedulerInterval is the task scheduler tick period (T5).
+	DefaultSchedulerInterval = 10 * time.Second
+	// DefaultSchedulerGrace is the cron/interval misfire grace (23 §1).
+	DefaultSchedulerGrace = 10 * time.Minute
 	// DefaultServiceID identifies the instance in ops.upgrade_leases and
 	// audit rows when AGENTTEAMS_SERVICE_SERVICE_ID is not set.
 	DefaultServiceID = "agentteams-service"
@@ -118,6 +126,12 @@ type Config struct {
 	DefaultModel string
 	// OutboxInterval is the outbox dispatcher poll period.
 	OutboxInterval time.Duration
+	// SchedulerEnabled starts the task scheduler/scanner loop (T5/T6).
+	SchedulerEnabled bool
+	// SchedulerInterval is the tick period.
+	SchedulerInterval time.Duration
+	// SchedulerGrace is the misfire grace.
+	SchedulerGrace time.Duration
 	// LogLevel is one of debug, info, warn, error.
 	LogLevel string
 	// ShutdownTimeout bounds graceful shutdown (HTTP drain + module stop + DB close).
@@ -136,6 +150,8 @@ func Load(args []string) (*Config, error) {
 	cfg.ServiceID = DefaultServiceID
 	cfg.DefaultWorkerRuntime = DefaultWorkerRuntime
 	cfg.OutboxInterval = DefaultOutboxInterval
+	cfg.SchedulerInterval = DefaultSchedulerInterval
+	cfg.SchedulerGrace = DefaultSchedulerGrace
 
 	fs := flag.NewFlagSet("agentteams-service", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
@@ -155,6 +171,9 @@ func Load(args []string) (*Config, error) {
 	fs.StringVar(&cfg.DefaultWorkerRuntime, "default-worker-runtime", cfg.DefaultWorkerRuntime, "runtime applied when a create request omits it (env "+EnvDefaultWorkerRuntime+")")
 	fs.StringVar(&cfg.DefaultModel, "default-model", cfg.DefaultModel, "model applied when a create request omits it (env "+EnvDefaultModel+")")
 	fs.DurationVar(&cfg.OutboxInterval, "outbox-interval", cfg.OutboxInterval, "outbox dispatcher poll period (env "+EnvOutboxInterval+")")
+	fs.BoolVar(&cfg.SchedulerEnabled, "scheduler-enabled", cfg.SchedulerEnabled, "start the task scheduler/scanner (env "+EnvSchedulerEnabled+")")
+	fs.DurationVar(&cfg.SchedulerInterval, "scheduler-interval", cfg.SchedulerInterval, "scheduler tick period (env "+EnvSchedulerInterval+")")
+	fs.DurationVar(&cfg.SchedulerGrace, "scheduler-grace", cfg.SchedulerGrace, "scheduler misfire grace (env "+EnvSchedulerGrace+")")
 	fs.StringVar(&cfg.LogLevel, "log-level", cfg.LogLevel, "log level: debug|info|warn|error (env "+EnvLogLevel+")")
 	fs.DurationVar(&cfg.ShutdownTimeout, "shutdown-timeout", cfg.ShutdownTimeout, "graceful shutdown deadline (env "+EnvShutdownTimeout+")")
 
@@ -224,6 +243,27 @@ func Load(args []string) (*Config, error) {
 			return nil, fmt.Errorf("%s=%q: %w", EnvOutboxInterval, v, err)
 		}
 		cfg.OutboxInterval = d
+	}
+	if v, ok := envIfNotSet(explicit, "scheduler-enabled", EnvSchedulerEnabled); ok {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return nil, fmt.Errorf("%s=%q: %w", EnvSchedulerEnabled, v, err)
+		}
+		cfg.SchedulerEnabled = b
+	}
+	if v, ok := envIfNotSet(explicit, "scheduler-interval", EnvSchedulerInterval); ok {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			return nil, fmt.Errorf("%s=%q: %w", EnvSchedulerInterval, v, err)
+		}
+		cfg.SchedulerInterval = d
+	}
+	if v, ok := envIfNotSet(explicit, "scheduler-grace", EnvSchedulerGrace); ok {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			return nil, fmt.Errorf("%s=%q: %w", EnvSchedulerGrace, v, err)
+		}
+		cfg.SchedulerGrace = d
 	}
 	if v, ok := envIfNotSet(explicit, "log-level", EnvLogLevel); ok {
 		cfg.LogLevel = v

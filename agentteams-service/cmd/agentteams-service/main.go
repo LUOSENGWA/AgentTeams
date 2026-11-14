@@ -29,6 +29,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/httpapi"
 	idemstore "github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/idem"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/identity"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/lease"
 	klog "github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/log"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/module"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/outbox"
@@ -189,8 +190,21 @@ func run(args []string) int {
 	if pools.Work != nil || pools.Cfg != nil {
 		internalMux := http.NewServeMux()
 		if pools.Work != nil {
-			taskHandler := &task.Handler{Store: task.NewStore(pools.Work), Log: lg.With("component", "task")}
+			taskStore := task.NewStore(pools.Work)
+			taskHandler := &task.Handler{Store: taskStore, Log: lg.With("component", "task")}
 			taskHandler.RegisterAt(internalMux, "/internal/v1")
+			if cfg.SchedulerEnabled {
+				sched := task.NewScheduler(taskStore, &lease.Store{DB: pools.Ops})
+				sched.Holder = cfg.ServiceID
+				if cfg.SchedulerInterval > 0 {
+					sched.Interval = cfg.SchedulerInterval
+				}
+				if cfg.SchedulerGrace > 0 {
+					sched.Grace = cfg.SchedulerGrace
+				}
+				go sched.Run(ctx)
+				lg.Info("task scheduler started", "holder", sched.Holder, "interval", sched.Interval, "grace", sched.Grace)
+			}
 		}
 		if pools.Cfg != nil {
 			cfgHandler := &cfgmod.Handler{Store: cfgmod.NewStore(pools.Cfg)}
