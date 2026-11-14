@@ -47,6 +47,12 @@ func (h *Handler) RegisterAt(m *http.ServeMux, prefix string) {
 	m.HandleFunc("POST "+prefix+"/projects/{uid}/resume", func(w http.ResponseWriter, r *http.Request) { h.projectAction(w, r, "resume") })
 	m.HandleFunc("POST "+prefix+"/projects/{uid}/complete", func(w http.ResponseWriter, r *http.Request) { h.projectAction(w, r, "complete") })
 	m.HandleFunc("POST "+prefix+"/projects/{uid}/cancel", func(w http.ResponseWriter, r *http.Request) { h.projectAction(w, r, "cancel") })
+	m.HandleFunc("GET "+prefix+"/loops", h.listLoops)
+	m.HandleFunc("GET "+prefix+"/loops/{name}", h.getLoop)
+	m.HandleFunc("GET "+prefix+"/events", h.listEvents)
+	m.HandleFunc("GET "+prefix+"/approvals", h.listApprovalsHTTP)
+	m.HandleFunc("GET "+prefix+"/approvals/{id}", h.getApprovalHTTP)
+	m.HandleFunc("POST "+prefix+"/approvals/{id}", h.decideApprovalPath)
 	m.HandleFunc("GET "+prefix+"/tasks", h.list)
 	m.HandleFunc("GET "+prefix+"/tasks/{id}", h.get)
 	m.HandleFunc("GET "+prefix+"/tasks/{id}/timeline", h.timeline)
@@ -266,7 +272,7 @@ func writeTaskError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, errUnauthenticated):
 		status, code = http.StatusUnauthorized, "unauthenticated"
-	case errors.Is(err, ErrNotFound), errors.Is(err, ErrProjectNotFound):
+	case errors.Is(err, ErrNotFound), errors.Is(err, ErrProjectNotFound), errors.Is(err, ErrLoopNotFound):
 		status, code = http.StatusNotFound, "not_found"
 	case errors.Is(err, ErrVersionConflict):
 		status, code = http.StatusConflict, "version_conflict"
@@ -481,6 +487,10 @@ func (h *Handler) requestRestore(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) decideApprovalHTTP(w http.ResponseWriter, r *http.Request) {
+	h.decideApprovalByID(w, r, r.PathValue("id"))
+}
+
+func (h *Handler) decideApprovalByID(w http.ResponseWriter, r *http.Request, id string) {
 	var body struct {
 		Decision string `json:"decision"`
 		Comment  string `json:"comment"`
@@ -495,7 +505,7 @@ func (h *Handler) decideApprovalHTTP(w http.ResponseWriter, r *http.Request) {
 		writeTaskError(w, errors.New("task: decision must be approved|rejected"))
 		return
 	}
-	a, err := h.Store.DecideApproval(r.Context(), r.PathValue("id"), actorOf(r).ID, body.Decision, body.Comment)
+	a, err := h.Store.DecideApproval(r.Context(), id, actorOf(r).ID, body.Decision, body.Comment)
 	if err != nil {
 		writeTaskError(w, err)
 		return

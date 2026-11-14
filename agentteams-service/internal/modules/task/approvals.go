@@ -84,3 +84,40 @@ func (s *Store) DecideApproval(ctx context.Context, approvalID, approver, decisi
 	}
 	return s.GetApproval(ctx, approvalID)
 }
+
+// ListApprovals lists approvals (optional subject/status filters).
+func (s *Store) ListApprovals(ctx context.Context, subjectType, subjectID, status string, limit int) ([]*Approval, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 100
+	}
+	q := "SELECT approval_id, subject_type, subject_id, action, requested_by_uid, status, COALESCE(comment,''), version, created_at FROM approvals WHERE 1=1"
+	args := []any{}
+	if subjectType != "" {
+		q += " AND subject_type = ?"
+		args = append(args, subjectType)
+	}
+	if subjectID != "" {
+		q += " AND subject_id = ?"
+		args = append(args, subjectID)
+	}
+	if status != "" {
+		q += " AND status = ?"
+		args = append(args, status)
+	}
+	q += " ORDER BY created_at DESC LIMIT ?"
+	args = append(args, limit)
+	rows, err := s.DB.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, fmt.Errorf("task: list approvals: %w", err)
+	}
+	defer rows.Close()
+	var out []*Approval
+	for rows.Next() {
+		var a Approval
+		if err := rows.Scan(&a.ApprovalID, &a.SubjectType, &a.SubjectID, &a.Action, &a.RequestedBy, &a.Status, &a.Comment, &a.Version, &a.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, &a)
+	}
+	return out, rows.Err()
+}
