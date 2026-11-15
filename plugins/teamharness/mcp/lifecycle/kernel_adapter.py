@@ -95,6 +95,7 @@ def _task_view(task: dict[str, Any], room_id: str = "") -> dict[str, Any]:
     view: dict[str, Any] = {
         "task_id": task.get("id") or task.get("task_id") or "",
         "project_id": task.get("project_uid") or task.get("project_id") or "",
+        "parent_task_id": task.get("parent_task_id") or "",
         "status": task.get("status") or "",
         "title": task.get("title") or "",
         "description": task.get("description") or "",
@@ -182,6 +183,19 @@ def _taskflow_delegate(payload: dict[str, Any], role: str, room: str) -> dict[st
     if project is not None and str(project.get("status") or "") == "paused":
         sources = [str(s) for s in (project.get("pause_sources") or [])]
         return _error("taskflow", "delegate_task", "project is paused (sources: %s)" % ", ".join(sources), code="project_paused", status=409)
+    # #1640: Worker delegation is limited to executable leaf tasks; a
+    # coordinating parent must have its subtasks delegated instead
+    # (taskflow.py raises the same ValueError). The kernel has no
+    # parent-in-task endpoint, so list the project and filter locally.
+    try:
+        listed = client.get("/api/v1/tasks", {"project_uid": project_id})
+    except TaskForgeError:
+        listed = {}
+    for candidate in (listed.get("tasks") if isinstance(listed, dict) else None) or []:
+        if isinstance(candidate, dict) and str(candidate.get("parent_task_id") or "") == task_id:
+            return _error("taskflow", "delegate_task",
+                          "delegate subtasks instead of their coordinating parent task",
+                          code="invalid_request", status=400)
     # W2 protocol guard (shared with the file-backed path): with the switch
     # on, delegate requires a known r1..r6 decision class.
     decision_class = str(payload.get("decisionClass") or payload.get("decision_class") or "").strip()
@@ -526,6 +540,7 @@ def _overlay_remote(tasks: list[dict[str, Any]], remote_tasks: dict[str, dict[st
             continue
         task["status"] = _map_status(remote.get("status") or "planned")
         task["assigned_to"] = str(remote.get("assignee_id") or task.get("assigned_to") or "")
+        task["parent_task_id"] = str(remote.get("parent_task_id") or task.get("parent_task_id") or "")
 
 
 def _projectflow_plan_dag(arguments: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
@@ -550,7 +565,22 @@ def _projectflow_plan_dag(arguments: dict[str, Any], payload: dict[str, Any]) ->
     client = _client()
     remote_project = _remote_project(client, project_id)
     remote_tasks = _remote_tasks_by_id(client, project_id)
-    for task in planned:
+    # #1640 hierarchy: create a main task before its subtasks so the kernel
+    # parent reference always resolves. The graph was validated above (cycles
+    # rejected), so the ancestor walk terminates; a replay that already sees
+    # the task remotely just skips it (the kernel has no parent-patch API, so
+    # a remote task that predates its parent keeps no parent link).
+    parent_by_id = {str(t["task_id"]): str(t.get("parent_task_id") or "") for t in planned}
+
+    def _hierarchy_depth(task_id: str) -> int:
+        depth, current, guard = 0, parent_by_id.get(task_id, ""), 0
+        while current and guard <= 64:
+            depth += 1
+            current = parent_by_id.get(current, "")
+            guard += 1
+        return depth
+
+    for task in sorted(planned, key=lambda item: _hierarchy_depth(str(item["task_id"]))):
         task_id = str(task["task_id"])
         if task_id in remote_tasks:
             continue
@@ -562,6 +592,9 @@ def _projectflow_plan_dag(arguments: dict[str, Any], payload: dict[str, Any]) ->
             "title": task["title"],
             "description": str(raw.get("description") or ""),
         }
+        parent_task_id = str(task.get("parent_task_id") or "").strip()
+        if parent_task_id:
+            body["parent_task_id"] = parent_task_id
         if assignee:
             body["assignee_type"] = "worker"
             body["assignee_id"] = assignee
@@ -623,6 +656,7 @@ def _projectflow_ready_nodes(payload: dict[str, Any]) -> dict[str, Any]:
             "title": str(task.get("title") or ""),
             "status": _map_status(task.get("status") or "planned"),
             "assigned_to": str(task.get("assignee_id") or ""),
+            "parent_task_id": str(task.get("parent_task_id") or ""),
             "depends_on": [],
         }
         for task in remote_tasks.values()
