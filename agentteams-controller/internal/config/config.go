@@ -263,6 +263,9 @@ type WorkerEnvDefaults struct {
 	DefaultWorkerRuntime string
 	YoloMode             bool // AGENTTEAMS_YOLO=1 — propagated to managers and workers
 	MatrixDebug          bool // AGENTTEAMS_MATRIX_DEBUG=1 — propagated to managers and workers,
+	// KernelTaskForge makes the TeamHarness plugin in managers/workers call the
+	// controller gateway (service path) instead of shared/*/meta.json.
+	KernelTaskForge bool // AGENTTEAMS_KERNEL_TASKFORGE=1
 	// translated to OPENCLAW_MATRIX_DEBUG=1 by the container entrypoints to
 	// enable structured INFO-level traces in the openclaw matrix plugin.
 
@@ -511,6 +514,7 @@ func LoadConfig() *Config {
 			DefaultWorkerRuntime: os.Getenv("AGENTTEAMS_DEFAULT_WORKER_RUNTIME"),
 			YoloMode:             envBool("AGENTTEAMS_YOLO"),
 			MatrixDebug:          envBool("AGENTTEAMS_MATRIX_DEBUG"),
+			KernelTaskForge:      envBool("AGENTTEAMS_KERNEL_TASKFORGE"),
 
 			// CMS observability (propagated from controller env to all workers/managers)
 			CMSTracesEnabled:  envBool("AGENTTEAMS_CMS_TRACES_ENABLED"),
