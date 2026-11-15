@@ -51,16 +51,17 @@ import (
 type WorkflowSyncFunc func(ctx context.Context, projectUID string, meta []byte) error
 
 type ProjectHandler struct {
-	client       client.Client
-	configReader client.Reader
-	namespace    string
-	oss          oss.StorageClient
-	matrix       matrix.Client // for intervention notifications; nil to skip
-	taskAssigned func()        // local queue hint after a durable assignment commit
-	recovery     *TaskRecoveryHandler
-	workflowSync WorkflowSyncFunc
-	taskSync     TaskSyncFunc
-	workflowRead WorkflowReadFunc
+	client        client.Client
+	configReader  client.Reader
+	namespace     string
+	oss           oss.StorageClient
+	matrix        matrix.Client // for intervention notifications; nil to skip
+	taskAssigned  func()         // local queue hint after a durable assignment commit
+	recovery      *TaskRecoveryHandler
+	workflowSync  WorkflowSyncFunc
+	taskSync      TaskSyncFunc
+	taskReconcile TaskReconcileFunc
+	workflowRead  WorkflowReadFunc
 	// W4/W5 write policy.
 	dualWriteRequired bool
 	stopMetaWrites    bool
@@ -92,6 +93,62 @@ type TaskSyncTask struct {
 
 // TaskSyncFunc mirrors a committed project meta write into the task module.
 type TaskSyncFunc func(ctx context.Context, snap TaskSyncSnapshot) error
+
+// TaskReconcileMismatch is one task whose service parent differs from meta.
+type TaskReconcileMismatch struct {
+	TaskID        string `json:"task_id"`
+	MetaParent    string `json:"meta_parent"`
+	ServiceParent string `json:"service_parent"`
+}
+
+// TaskReconcileReport is the dry-run meta vs task-module comparison (T4b
+// parent reconciliation, slice B).
+type TaskReconcileReport struct {
+	ProjectUID       string                  `json:"project_uid"`
+	InSync           bool                    `json:"in_sync"`
+	Expected         int                     `json:"expected"`
+	Mirrored         int                     `json:"mirrored"`
+	MissingTasks     []string                `json:"missing_tasks,omitempty"`
+	ParentMismatches []TaskReconcileMismatch `json:"parent_mismatches,omitempty"`
+	ExtraTasks       []string                `json:"extra_tasks,omitempty"`
+}
+
+// TaskReconcileFunc runs the read-only reconciliation for one snapshot.
+type TaskReconcileFunc func(ctx context.Context, snap TaskSyncSnapshot) (TaskReconcileReport, error)
+
+// SetTaskReconcile installs the task reconciliation hook (nil disables the
+// reconcile endpoint with 503).
+func (h *ProjectHandler) SetTaskReconcile(fn TaskReconcileFunc) { h.taskReconcile = fn }
+
+// ReconcileProjectMeta is the dry-run endpoint comparing a project meta image
+// with the task module rows (missing tasks / parent mismatches / extra rows).
+func (h *ProjectHandler) ReconcileProjectMeta(w http.ResponseWriter, r *http.Request) {
+	if h.taskReconcile == nil {
+		writeError(w, http.StatusServiceUnavailable,
+			"taskforge_reconcile_unavailable: task dual write is not configured")
+		return
+	}
+	pwc, failed := h.readProjectWriteContext(w, r)
+	if failed {
+		return
+	}
+	data, err := h.oss.GetObject(r.Context(), pwc.key)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "read project meta: "+err.Error())
+		return
+	}
+	meta := projectMetaFromCommit(data, r.PathValue("id"))
+	if meta == nil {
+		writeError(w, http.StatusInternalServerError, "decode project meta for reconcile")
+		return
+	}
+	report, err := h.taskReconcile(r.Context(), taskSyncSnapshot(meta))
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "taskforge_reconcile_failed: "+err.Error())
+		return
+	}
+	httputil.WriteJSON(w, http.StatusOK, report)
+}
 
 // SetTaskSync installs the task-module dual-write hook (nil disables it).
 func (h *ProjectHandler) SetTaskSync(fn TaskSyncFunc) { h.taskSync = fn }

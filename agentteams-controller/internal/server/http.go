@@ -78,6 +78,9 @@ type ServerDeps struct {
 	// TaskSync, when set, mirrors the project/task projection into the task
 	// module (T4b task dual-write, slice A; nil disables it).
 	TaskSync TaskSyncFunc
+	// TaskReconcile, when set, serves the dry-run meta vs task-module
+	// reconciliation (T4b parent reconciliation, slice B).
+	TaskReconcile TaskReconcileFunc
 	// WorkflowRead, when set, serves the workflow graph from the task module
 	// DB projection (W3 read cutover) with meta fallback.
 	WorkflowRead WorkflowReadFunc
@@ -361,6 +364,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	projh.taskAssigned = s.coordination.wakeRunner
 	projh.SetWorkflowSync(deps.WorkflowSync)
 	projh.SetTaskSync(deps.TaskSync)
+	projh.SetTaskReconcile(deps.TaskReconcile)
 	projh.SetWorkflowRead(deps.WorkflowRead)
 	projh.SetMetaWritePolicy(deps.TaskForgeDualWriteRequired, deps.TaskForgeStopMetaWrites)
 	if deps.APIReader != nil {
@@ -580,6 +584,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// pause/resume/replan/complete/cancel (see authorizeWorker).
 	mux.Handle("GET /api/v1/projects/{id}/meta", mw.RequireAuthz(authpkg.ActionGet, "project-meta", projectNameFn)(http.HandlerFunc(projh.GetProjectMeta)))
 	mux.Handle("PUT /api/v1/projects/{id}/meta", mw.RequireAuthz(authpkg.ActionUpdate, "project-meta", projectNameFn)(http.HandlerFunc(projh.PutProjectMeta)))
+	mux.Handle("GET /api/v1/projects/{id}/meta:reconcile", mw.RequireAuthz(authpkg.ActionGet, "project-meta", projectNameFn)(http.HandlerFunc(projh.ReconcileProjectMeta)))
 
 	// Task meta conditional commit (#1471, follow-up to #1402): the task-level
 	// counterpart of the project commit. Workers own the task record they are
