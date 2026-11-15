@@ -1,5 +1,5 @@
-// Command gen-operations regenerates the task-module operation Skill from
-// the single-source catalog manifest.
+// Command gen-operations regenerates module operation Skills from the
+// single-source catalog manifests (task, resources, ...).
 package main
 
 import (
@@ -13,36 +13,50 @@ import (
 )
 
 func main() {
-	out := flag.String("out", filepath.Join("skills", "task-operations", "SKILL.md"), "generated skill path")
+	module := flag.String("module", "task", "module to generate (task|resources)")
+	all := flag.Bool("all", false, "generate every embedded module")
+	out := flag.String("out", "", "generated skill path (default skills/<module>-operations/SKILL.md)")
 	check := flag.Bool("check", false, "compare without writing (exit 1 on drift)")
 	flag.Parse()
 
-	catalog, err := operations.Load()
+	names := []string{*module}
+	if *all {
+		names = operations.Modules()
+	}
+	for _, name := range names {
+		if err := run(name, *out, *check); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
+}
+
+func run(module, out string, check bool) error {
+	catalog, err := operations.LoadModule(module)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		return err
+	}
+	if out == "" {
+		out = filepath.Join("skills", module+"-operations", "SKILL.md")
 	}
 	rendered := catalog.SkillMarkdown()
-	if *check {
-		existing, err := os.ReadFile(*out)
+	if check {
+		existing, err := os.ReadFile(out)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "gen-operations: %v\n", err)
-			os.Exit(1)
+			return fmt.Errorf("gen-operations: %v", err)
 		}
 		if !bytes.Equal(existing, rendered) {
-			fmt.Fprintf(os.Stderr, "gen-operations: %s is stale; run go run ./cmd/gen-operations\n", *out)
-			os.Exit(1)
+			return fmt.Errorf("gen-operations: %s is stale; run go run ./cmd/gen-operations -module %s", out, module)
 		}
-		fmt.Printf("gen-operations: %s is up to date\n", *out)
-		return
+		fmt.Printf("gen-operations: %s is up to date\n", out)
+		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(*out), 0o755); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+		return err
 	}
-	if err := os.WriteFile(*out, rendered, 0o644); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+	if err := os.WriteFile(out, rendered, 0o644); err != nil {
+		return err
 	}
-	fmt.Printf("gen-operations: wrote %s (%d operations)\n", *out, len(catalog.Operations))
+	fmt.Printf("gen-operations: wrote %s (%d operations)\n", out, len(catalog.Operations))
+	return nil
 }

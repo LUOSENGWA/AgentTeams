@@ -1,7 +1,7 @@
 package operations
 
 import (
-	"embed"
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -10,7 +10,28 @@ import (
 )
 
 //go:embed task-operations.json
-var manifestFS embed.FS
+var taskManifest []byte
+
+//go:embed resources-operations.json
+var resourcesManifest []byte
+
+// manifests is the single source set for the generated CLI/Skill/catalog.
+// Adding a module means adding its manifest here; the drift test enforces that
+// every module's generated Skill is up to date.
+var manifests = map[string][]byte{
+	"task":      taskManifest,
+	"resources": resourcesManifest,
+}
+
+// Modules returns the embedded module catalogs, sorted.
+func Modules() []string {
+	out := make([]string, 0, len(manifests))
+	for name := range manifests {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
+}
 
 // Operation is one entry of the single-source operation catalog. The same
 // manifest feeds the HTTP catalog, the CLI listing and the generated Skill.
@@ -41,20 +62,39 @@ type Catalog struct {
 	Operations []Operation `json:"operations"`
 }
 
-// Load parses the embedded manifest.
-func Load() (*Catalog, error) {
-	raw, err := manifestFS.ReadFile("task-operations.json")
-	if err != nil {
-		return nil, fmt.Errorf("operations: read manifest: %w", err)
+// Load parses the task module manifest (backward-compatible default).
+func Load() (*Catalog, error) { return LoadModule("task") }
+
+// LoadModule parses one module's embedded manifest.
+func LoadModule(module string) (*Catalog, error) {
+	raw, ok := manifests[module]
+	if !ok {
+		return nil, fmt.Errorf("operations: unknown module %q", module)
 	}
 	var c Catalog
 	if err := json.Unmarshal(raw, &c); err != nil {
-		return nil, fmt.Errorf("operations: parse manifest: %w", err)
+		return nil, fmt.Errorf("operations: parse manifest %s: %w", module, err)
 	}
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}
+	if c.Module != module {
+		return nil, fmt.Errorf("operations: manifest %s declares module %q", module, c.Module)
+	}
 	return &c, nil
+}
+
+// LoadAll parses every embedded module catalog (sorted by module).
+func LoadAll() ([]*Catalog, error) {
+	out := make([]*Catalog, 0, len(manifests))
+	for _, name := range Modules() {
+		c, err := LoadModule(name)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, nil
 }
 
 // Validate checks the catalog invariants.
@@ -94,9 +134,9 @@ func (c *Catalog) Sorted() []Operation {
 // SkillMarkdown renders the generated Skill document.
 func (c *Catalog) SkillMarkdown() []byte {
 	var b strings.Builder
-	b.WriteString("# Task module operations\n\n")
-	b.WriteString("Generated from agentteams-service/internal/kernel/operations/task-operations.json — do not edit.\n\n")
-	b.WriteString("Regenerate with: go run ./cmd/gen-operations\n\n")
+	b.WriteString("# " + strings.Title(c.Module) + " module operations\n\n")
+	b.WriteString("Generated from agentteams-service/internal/kernel/operations/" + c.Module + "-operations.json — do not edit.\n\n")
+	b.WriteString("Regenerate with: go run ./cmd/gen-operations -module " + c.Module + "\n\n")
 	b.WriteString("| Operation | Method | Path | Authz | Audit | Description |\n")
 	b.WriteString("|---|---|---|---|---|---|\n")
 	for _, op := range c.Sorted() {

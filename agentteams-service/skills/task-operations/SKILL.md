@@ -2,7 +2,7 @@
 
 Generated from agentteams-service/internal/kernel/operations/task-operations.json — do not edit.
 
-Regenerate with: go run ./cmd/gen-operations
+Regenerate with: go run ./cmd/gen-operations -module task
 
 | Operation | Method | Path | Authz | Audit | Description |
 |---|---|---|---|---|---|
