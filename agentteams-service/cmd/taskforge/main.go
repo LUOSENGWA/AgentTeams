@@ -20,6 +20,7 @@ import (
 	klog "github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/log"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/moduleproto"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/opsqual"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/policy"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/task"
 )
 
@@ -51,6 +52,16 @@ func run() int {
 	}
 	defer work.Close()
 	store := task.NewStore(work)
+	if cfgDSN := os.Getenv("TASKFORGE_CFG_DSN"); cfgDSN != "" {
+		cfgDB, err := db.Open(ctx, cfgDSN)
+		if err != nil {
+			lg.Error("open cfg db", "err", err)
+			return 1
+		}
+		defer cfgDB.Close()
+		// config.policy quota enforcement for the supervised task module.
+		store.Policies = &policy.Quota{DB: cfgDB}
+	}
 	if opsDSN != "" {
 		// The scanner's ops.idempotency_keys insert is schema-qualified with
 		// the schema named by TASKFORGE_OPS_DSN (opsqual).
