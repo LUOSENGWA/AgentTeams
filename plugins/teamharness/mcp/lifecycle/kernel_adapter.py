@@ -173,6 +173,14 @@ def _taskflow_delegate(payload: dict[str, Any], role: str, room: str) -> dict[st
         status = str(existing.get("status") or "")
         current = str(existing.get("assignee_id") or "").strip()
         if assigned and status in {"planned", "prepared"}:
+            if not current:
+                # A degraded plan_dag may have created the task without an
+                # assignee.  /assign only performs the state transition
+                # (kernel contract), so set the assignee first via
+                # /reassign, which works from any non-terminal state and
+                # leaves the state unchanged.
+                client.post(f"/api/v1/tasks/{task_id}/reassign",
+                            {"assignee_type": "worker", "assignee_id": assigned})
             client.post(f"/api/v1/tasks/{task_id}/assign", {"assignee_type": "worker", "assignee_id": assigned})
             existing = _get_task(client, task_id)
         elif assigned and status == "assigned" and current != assigned:
