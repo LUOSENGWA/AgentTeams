@@ -183,7 +183,7 @@ func (s *Store) RequestAttention(ctx context.Context, taskID string, req Attenti
 			return fmt.Errorf("task: attention %q: %w", taskID, err)
 		}
 		if IsTerminal(t.Status) {
-			return fmt.Errorf("task: attention %q: terminal task %s", taskID, t.Status)
+			return fmt.Errorf("task: attention %q: terminal task %s: %w", taskID, t.Status, ErrTerminalTask)
 		}
 		now := s.now()
 		var rec *AttentionRecord
