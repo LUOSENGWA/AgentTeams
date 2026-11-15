@@ -82,6 +82,9 @@ type ServerDeps struct {
 	// TaskReconcile, when set, serves the dry-run meta vs task-module
 	// reconciliation (T4b parent reconciliation, slice B).
 	TaskReconcile TaskReconcileFunc
+	// SignalOutbox, when set, mirrors controller signal events into the task
+	// module's transactional outbox (B5; nil disables it).
+	SignalOutbox SignalOutboxFunc
 	// WorkflowRead, when set, serves the workflow graph from the task module
 	// DB projection (W3 read cutover) with meta fallback.
 	WorkflowRead WorkflowReadFunc
@@ -381,6 +384,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	projh.SetWorkflowSync(deps.WorkflowSync)
 	projh.SetTaskSync(deps.TaskSync)
 	projh.SetTaskReconcile(deps.TaskReconcile)
+	projh.SetSignalOutbox(deps.SignalOutbox)
 	projh.SetWorkflowRead(deps.WorkflowRead)
 	projh.SetMetaWritePolicy(deps.TaskForgeDualWriteRequired, deps.TaskForgeStopMetaWrites)
 	if deps.APIReader != nil {

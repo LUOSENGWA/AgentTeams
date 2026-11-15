@@ -360,6 +360,15 @@ func TestPauseResumeEmits(t *testing.T) {
 	})
 	h := newProjectTestHandler(t, store, team("alpha-team"))
 	admin := &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"}
+	type outboxCall struct {
+		kind, projectID, taskID string
+		payload                 map[string]any
+	}
+	var outbox []outboxCall
+	h.SetSignalOutbox(func(_ context.Context, kind, projectID, taskID string, payload map[string]any) error {
+		outbox = append(outbox, outboxCall{kind, projectID, taskID, payload})
+		return nil
+	})
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/pause", strings.NewReader(`{"reason":"customer review"}`))
 	req.SetPathValue("id", "p1")
@@ -383,6 +392,14 @@ func TestPauseResumeEmits(t *testing.T) {
 	}
 	if payload, _ := ev["payload"].(map[string]any); payload["project_id"] != "p1" || payload["reason"] != "customer review" {
 		t.Fatalf("payload=%v, want project_id=p1 + reason", ev["payload"])
+	}
+	// B5: the same pause is mirrored into the task-module outbox with the
+	// catalog kind, the deterministic event id and the original payload.
+	if len(outbox) != 1 || outbox[0].kind != "project.pause" || outbox[0].projectID != "p1" || outbox[0].taskID != "" {
+		t.Fatalf("outbox mirror = %#v", outbox)
+	}
+	if outbox[0].payload["event_id"] != pauseID || outbox[0].payload["source_event"] != "project_paused" || outbox[0].payload["reason"] != "customer review" {
+		t.Fatalf("outbox payload = %#v", outbox[0].payload)
 	}
 
 	req2 := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/resume", nil)

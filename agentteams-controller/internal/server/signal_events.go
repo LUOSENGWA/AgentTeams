@@ -56,21 +56,22 @@ type signalEmitter struct {
 	EventType   string // one of the 7 closed SIG-* markers
 	Origin      string // signal_event.schema.json origin enum
 	Level       string // contract levels[] value (contract cross-check only)
+	OutboxKind  string // notify catalog kind for the task-module outbox mirror
 }
 
 // signalEmitters — the five Go write endpoints (#1172). source_event values
 // must match the contract rows' source_events (the id_rule hash input).
 var signalEmitters = map[string]signalEmitter{
-	"PauseProject":    {SourceEvent: "project_paused", EventType: "SIG-DECISION", Origin: "decision_lock", Level: "warn"},
-	"ResumeProject":   {SourceEvent: "project_resumed", EventType: "SIG-DECISION", Origin: "decision_reopen", Level: "info"},
-	"ReplanProject":   {SourceEvent: "project_replanned", EventType: "SIG-DECISION", Origin: "decision_lock", Level: "warn"},
-	"CancelTask":      {SourceEvent: "task_cancelled", EventType: "SIG-DECISION", Origin: "decision_lock", Level: "error"},
-	"CompleteProject": {SourceEvent: "project_completed", EventType: "SIG-COMPLETE", Origin: "submit", Level: "info"},
+	"PauseProject":    {SourceEvent: "project_paused", EventType: "SIG-DECISION", Origin: "decision_lock", Level: "warn", OutboxKind: "project.pause"},
+	"ResumeProject":   {SourceEvent: "project_resumed", EventType: "SIG-DECISION", Origin: "decision_reopen", Level: "info", OutboxKind: "project.resume"},
+	"ReplanProject":   {SourceEvent: "project_replanned", EventType: "SIG-DECISION", Origin: "decision_lock", Level: "warn", OutboxKind: "project.replan"},
+	"CancelTask":      {SourceEvent: "task_cancelled", EventType: "SIG-DECISION", Origin: "decision_lock", Level: "error", OutboxKind: "task.cancel"},
+	"CompleteProject": {SourceEvent: "project_completed", EventType: "SIG-COMPLETE", Origin: "submit", Level: "info", OutboxKind: "project.complete"},
 	// Attention overdue sweep (#1394 S1): the read path emits the
 	// event for an item whose deadline has passed, so the stream stays
 	// complete without a background writer. The contract row owns the
 	// emitter (replacing the #1394:S2 placeholder) and pins level=error.
-	"AttentionOverdueSweep": {SourceEvent: "attention_overdue", EventType: "SIG-ATTENTION", Origin: "attention_overdue", Level: "error"},
+	"AttentionOverdueSweep": {SourceEvent: "attention_overdue", EventType: "SIG-ATTENTION", Origin: "attention_overdue", Level: "error", OutboxKind: "task.attention_overdue"},
 }
 
 // signalEventID = "ev_" + first 16 hex of sha256(teamID|projectID|taskID|
@@ -147,6 +148,23 @@ func (h *ProjectHandler) emitSignalEvent(ctx context.Context, em signalEmitter, 
 	}
 	if err := h.oss.PutObject(ctx, key, data); err != nil {
 		log.FromContext(ctx).V(1).Info("signal event emit failed (best-effort, dropped)", "key", key, "error", err.Error())
+	}
+	// B5: mirror the same signal into the task module's transactional outbox
+	// so the notify pipeline sees it even when the file-backed signal path is
+	// no longer authoritative. Best-effort: the OSS event above stays the
+	// legacy source of truth during the dual-write window.
+	if h.signalOutbox != nil && em.OutboxKind != "" {
+		outPayload := map[string]any{}
+		for k, v := range payload {
+			outPayload[k] = v
+		}
+		outPayload["event_id"] = eventID
+		outPayload["source_event"] = em.SourceEvent
+		outPayload["event_type"] = em.EventType
+		outPayload["origin"] = em.Origin
+		if err := h.signalOutbox(ctx, em.OutboxKind, projectID, taskID, outPayload); err != nil {
+			log.FromContext(ctx).V(1).Info("signal outbox mirror failed (best-effort, dropped)", "event_id", eventID, "error", err.Error())
+		}
 	}
 }
 
