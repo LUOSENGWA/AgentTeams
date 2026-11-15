@@ -929,6 +929,9 @@ func (c *Config) ManagerAgentEnv() map[string]string {
 	setIfNonEmpty("AGENTTEAMS_REGISTRATION_TOKEN", c.MatrixRegistrationToken)
 	setIfNonEmpty("AGENTTEAMS_AI_GATEWAY_ADMIN_URL", c.HigressBaseURL)
 	setIfNonEmpty("AGENTTEAMS_MATRIX_URL", c.WorkerEnv.MatrixURL)
+	// TH kernel adapter toggle: when set, manager/worker TeamHarness plugins call
+	// the controller gateway (service path) instead of writing shared/*/meta.json.
+	setIfNonEmpty("AGENTTEAMS_KERNEL_TASKFORGE", os.Getenv("AGENTTEAMS_KERNEL_TASKFORGE"))
 	setIfNonEmpty("AGENTTEAMS_AI_GATEWAY_URL", c.WorkerEnv.AIGatewayURL)
 	setIfNonEmpty("AGENTTEAMS_FS_ENDPOINT", c.WorkerEnv.FSEndpoint)
 	setIfNonEmpty("AGENTTEAMS_FS_BUCKET", c.WorkerEnv.FSBucket)
