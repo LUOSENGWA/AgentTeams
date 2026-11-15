@@ -10,6 +10,7 @@ Regenerate with: go run ./cmd/gen-operations
 | `approval.get` | GET | `/api/v1/approvals/{id}` | get/task | no | Get one approval |
 | `approval.list` | GET | `/api/v1/approvals` | list/task | no | List approvals |
 | `event.list` | GET | `/api/v1/events` | list/task | no | Task event feed |
+| `event.publish` | POST | `/api/v1/events` | publish/event | yes | Publish one domain event into the transactional outbox (controller dual write) |
 | `import.conflicts.list` | GET | `/api/v1/imports/{id}/conflicts` | list/import | no | List import conflicts for one batch |
 | `import.get` | GET | `/api/v1/imports/{id}` | get/import | no | Get one import batch |
 | `import.legacy` | POST | `/api/v1/imports/legacy` | create/import | yes | Import one legacy project meta (dry-run supported) |
@@ -94,6 +95,13 @@ Regenerate with: go run ./cmd/gen-operations
 - `task_id` (query) — Task filter
 - `before` (query) — Unix seconds
 - `after` (query) — Unix seconds
+
+### event.publish
+
+- `event_kind` (body) (required) — Notify catalog event kind
+- `project_uid` (body) (required) — Project uid
+- `task_id` (body) — Optional task id
+- `payload` (body) — Event payload object
 
 ### import.conflicts.list
 

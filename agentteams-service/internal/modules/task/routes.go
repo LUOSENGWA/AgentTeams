@@ -16,6 +16,7 @@ var Routes = []Route{
 	{Method: "POST", Pattern: "/internal/v1/approvals/{id}"},
 	{Method: "POST", Pattern: "/internal/v1/approvals/{id}/decide"},
 	{Method: "GET", Pattern: "/internal/v1/events"},
+	{Method: "POST", Pattern: "/internal/v1/events"},
 	{Method: "GET", Pattern: "/internal/v1/healthz"},
 	{Method: "GET", Pattern: "/internal/v1/imports"},
 	{Method: "GET", Pattern: "/internal/v1/imports/{id}"},

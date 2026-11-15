@@ -78,6 +78,7 @@ func (h *Handler) RegisterAt(m *http.ServeMux, prefix string) {
 	m.HandleFunc("GET "+prefix+"/loops", h.listLoops)
 	m.HandleFunc("GET "+prefix+"/loops/{name}", h.getLoop)
 	m.HandleFunc("GET "+prefix+"/events", h.listEvents)
+	m.HandleFunc("POST "+prefix+"/events", h.publishEvent)
 	m.HandleFunc("GET "+prefix+"/approvals", h.listApprovalsHTTP)
 	m.HandleFunc("GET "+prefix+"/approvals/{id}", h.getApprovalHTTP)
 	m.HandleFunc("POST "+prefix+"/approvals/{id}", h.decideApprovalPath)
@@ -422,6 +423,10 @@ func writeTaskError(w http.ResponseWriter, err error) {
 		status, code = http.StatusTooManyRequests, "rate_limited"
 	case errors.Is(err, ErrNotAllowlisted):
 		status, code = http.StatusForbidden, "not_allowlisted"
+	case errors.Is(err, ErrInvalidEventKind):
+		status, code = http.StatusBadRequest, "invalid_event_kind"
+	case errors.Is(err, ErrInvalidEventRequest):
+		status, code = http.StatusBadRequest, "invalid_request"
 	case errors.Is(err, ErrArtifactInvalid):
 		status, code = http.StatusUnprocessableEntity, "artifact_invalid"
 	case errors.Is(err, ErrConditionNotManual):

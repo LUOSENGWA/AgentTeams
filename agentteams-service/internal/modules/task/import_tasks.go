@@ -50,8 +50,19 @@ func (s *Store) importProjectTasks(ctx context.Context, projectUID string, legac
 		if projectKey == "" {
 			return errors.New("task: import tasks: project_id or title is required")
 		}
-		if _, err := tx.ExecContext(ctx, "INSERT INTO projects (project_uid, project_key, owner_scope, name, status, version, created_at, updated_at) VALUES (?, ?, 'team', ?, 'active', 1, ?, ?) ON DUPLICATE KEY UPDATE name = VALUES(name), updated_at = VALUES(updated_at)",
-			projectUID, projectKey, fallback(metaString(legacy, "title"), projectKey), now, now); err != nil {
+		// A legacy image usually carries its team id; keep the project row
+		// readable by the project API (owner_team_id is NULL for global
+		// images, hence the COALESCE in projectColumns).
+		legacyTeam := metaString(legacy, "team_id")
+		if legacyTeam == "" {
+			legacyTeam = metaString(legacy, "team")
+		}
+		ownerScope := "team"
+		if legacyTeam == "" {
+			ownerScope = "global"
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO projects (project_uid, project_key, owner_scope, owner_team_id, name, status, version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'active', 1, ?, ?) ON DUPLICATE KEY UPDATE owner_scope = VALUES(owner_scope), owner_team_id = VALUES(owner_team_id), name = VALUES(name), updated_at = VALUES(updated_at)",
+			projectUID, projectKey, ownerScope, nullStr(legacyTeam), fallback(metaString(legacy, "title"), projectKey), now, now); err != nil {
 			return fmt.Errorf("task: import tasks project: %w", err)
 		}
 

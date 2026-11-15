@@ -34,7 +34,7 @@ var ErrProjectNotFound = errors.New("task: project not found")
 // ErrTerminalTask marks a mutation on a terminal task.
 var ErrTerminalTask = errors.New("task: task is terminal")
 
-const projectColumns = "project_uid, project_key, owner_scope, owner_team_id, name, status, created_by_type, created_by_id, pause_sources_json, version, created_at, updated_at"
+const projectColumns = "project_uid, project_key, owner_scope, COALESCE(owner_team_id, ''), name, status, created_by_type, created_by_id, pause_sources_json, version, created_at, updated_at"
 
 // CreateProject inserts an active project.
 func (s *Store) CreateProject(ctx context.Context, p *Project, a Actor) (*Project, error) {
