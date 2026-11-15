@@ -590,3 +590,38 @@ def test_attention_400_without_code_falls_back(stub: Any) -> None:
     )
     assert out is not None and out["ok"] is False
     assert out["code"] == "taskforge_error" and out["status"] == 400
+
+# --- #1640 task hierarchy through the adapter -----------------------------
+
+def test_plan_dag_creates_parent_before_subtasks(stub: Any) -> None:
+    plan = [
+        {"taskId": "sub1", "title": "sub1", "parentTaskId": "main"},
+        {"taskId": "main", "title": "main"},
+    ]
+    res = kernel_adapter.projectflow({"roomId": "room"}, "plan_dag",
+                                     {"projectId": "p1", "tasks": plan})
+    assert res["ok"] is True
+    posts = [json.loads(c["body"]) for c in stub.calls
+             if c["method"] == "POST" and c["path"] == "/api/v1/tasks"]
+    assert [p["id"] for p in posts] == ["main", "sub1"]
+    assert "parent_task_id" not in posts[0]
+    assert posts[1]["parent_task_id"] == "main"
+    ready = kernel_adapter.projectflow({"roomId": "room"}, "ready_nodes",
+                                       {"projectId": "p1", "tasks": plan})
+    assert [n["task_id"] for n in ready["readyNodes"]] == ["sub1"]
+
+
+def test_delegate_coordinating_parent_is_refused(stub: Any) -> None:
+    stub.task_list = [
+        {"id": "main", "project_uid": "p1", "status": "planned"},
+        {"id": "sub1", "project_uid": "p1", "status": "planned", "parent_task_id": "main"},
+    ]
+    stub.task_by_id["sub1"] = dict(_task("planned"), id="sub1")
+    res = _taskflow("delegate_task",
+                    {"taskId": "main", "projectId": "p1", "assignedTo": "w1"}, "leader")
+    assert res["ok"] is False
+    assert res["code"] == "invalid_request"
+    assert "delegate subtasks" in res["error"]
+    leaf = _taskflow("delegate_task",
+                     {"taskId": "sub1", "projectId": "p1", "assignedTo": "w1"}, "leader")
+    assert leaf["ok"] is True
