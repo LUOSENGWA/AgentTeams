@@ -95,7 +95,7 @@ func TestMigrateWorkSchema(t *testing.T) {
 	if err := wdb.QueryRowContext(ctx, "SELECT COUNT(*) FROM schema_migrations").Scan(&recorded); err != nil {
 		t.Fatalf("count schema_migrations: %v", err)
 	}
-	if recorded != 38 {
-		t.Fatalf("schema_migrations rows = %d, want 38", recorded)
+	if recorded != 39 {
+		t.Fatalf("schema_migrations rows = %d, want 39", recorded)
 	}
 }

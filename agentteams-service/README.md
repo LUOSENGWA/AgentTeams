@@ -69,8 +69,9 @@ make test-e2e           # same DSNs; runs the binary against a fake controller
 make image IMAGE=agentteams-service:dev   # multi-stage, non-root, static binary
 ```
 
-Integration tests run against MySQL 8 **and** standalone seekdb
-(5.7.25-OceanBase); both are green as of 2026-11-13. Without the DSNs the
+Integration tests run against **standalone seekdb** and **OceanBase 4.4.2**
+— the v1 deployment/acceptance engines (design 63) — with MySQL 8 kept as a
+SQL-dialect pre-check only (not a deployment target). Without the DSNs the
 tests skip, so `go test ./...` stays green on a bare machine.
 
 ## Idempotency-Key is scoped to the authenticated principal and bound to the

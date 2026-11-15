@@ -43,10 +43,7 @@ func (s *Store) importProjectTasks(ctx context.Context, projectUID string, legac
 	rep := &TaskImportReport{}
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
 		now := s.now()
-		projectKey := metaString(legacy, "project_id")
-		if projectKey == "" {
-			projectKey = metaString(legacy, "title")
-		}
+		projectKey := legacyProjectKey(legacy)
 		if projectKey == "" {
 			return errors.New("task: import tasks: project_id or title is required")
 		}

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/task"
@@ -104,7 +105,9 @@ func TestLegacyCorpusSampleSet(t *testing.T) {
 // TestLegacyCorpusDirectory is the full-corpus regression harness: point
 // AGENTTEAMS_LEGACY_CORPUS at an exported shared/ tree and every project
 // meta.json is imported; the test fails on a panic or an import that
-// leaves a batch in running state.
+// leaves a batch in running state. When AGENTTEAMS_LEGACY_CORPUS_REPORT is
+// set, a per-file JSON report (validation codes, inserted/skipped/conflict
+// counts, failures) is written there for the reconciliation doc.
 func TestLegacyCorpusDirectory(t *testing.T) {
 	dir := os.Getenv("AGENTTEAMS_LEGACY_CORPUS")
 	if dir == "" {
@@ -128,25 +131,84 @@ func TestLegacyCorpusDirectory(t *testing.T) {
 	if len(files) == 0 {
 		t.Fatalf("no meta.json under %s", dir)
 	}
+	type fileResult struct {
+		Path         string   `json:"path"`
+		Category     string   `json:"category"`
+		OK           bool     `json:"ok"`
+		Error        string   `json:"error,omitempty"`
+		BatchID      string   `json:"batch_id,omitempty"`
+		Validation   []string `json:"validation_codes,omitempty"`
+		Tasks        int      `json:"tasks"`
+		Inserted     int      `json:"inserted"`
+		Existing     int      `json:"existing"`
+		Skipped      int      `json:"skipped"`
+		Dependencies int      `json:"dependencies"`
+		Conflicts    int      `json:"conflicts"`
+	}
+	category := func(path string) string {
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			rel = path
+		}
+		switch {
+		case strings.Contains(rel, "shared/cross-projects/"):
+			return "cross-project"
+		case strings.HasPrefix(rel, "teams/") && strings.Contains(rel, "/shared/projects/"):
+			return "project-team"
+		case strings.HasPrefix(rel, "teams/") && strings.Contains(rel, "/shared/tasks/"):
+			return "task-team"
+		case strings.HasPrefix(rel, "shared/projects/"):
+			return "project-global"
+		case strings.HasPrefix(rel, "shared/tasks/"):
+			return "task-global"
+		default:
+			return "nested"
+		}
+	}
+	var results []fileResult
 	imported := 0
+	failed := 0
 	for i, path := range files {
+		rel, _ := filepath.Rel(dir, path)
+		res := fileResult{Path: rel, Category: category(path)}
 		raw, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatalf("%s: %v", path, err)
 		}
 		var meta map[string]any
 		if err := json.Unmarshal(raw, &meta); err != nil {
+			t.Logf("import %d (%s): invalid JSON: %v", i, rel, err)
+			res.Error = "invalid JSON: " + err.Error()
+			failed++
+			results = append(results, res)
 			continue
 		}
 		uid := task.NewID()
-		if _, err := s.ImportLegacyProject(ctx, task.LegacyImportRequest{Path: path, ProjectUID: uid, Meta: meta}, actor); err != nil {
-			t.Logf("import %d (%s): %v", i, path, err)
+		report, err := s.ImportLegacyProject(ctx, task.LegacyImportRequest{Path: path, ProjectUID: uid, Meta: meta}, actor)
+		if err != nil {
+			t.Logf("import %d (%s): %v", i, rel, err)
+			res.Error = err.Error()
+			failed++
+			results = append(results, res)
 			continue
 		}
+		res.OK = true
+		res.BatchID = report.BatchID
+		if report.Validation != nil {
+			for _, ve := range report.Validation.Errors {
+				res.Validation = append(res.Validation, ve.Code)
+			}
+		}
+		if report.Tasks != nil {
+			res.Tasks = report.Tasks.Tasks
+			res.Inserted = report.Tasks.Inserted
+			res.Existing = report.Tasks.Existing
+			res.Skipped = report.Tasks.Skipped
+			res.Dependencies = report.Tasks.Dependencies
+			res.Conflicts = report.Tasks.Conflicts
+		}
 		imported++
-	}
-	if imported == 0 {
-		t.Fatalf("imported 0 of %d", len(files))
+		results = append(results, res)
 	}
 	var running int
 	if err := s.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM import_batches WHERE status = 'running'").Scan(&running); err != nil {
@@ -155,5 +217,25 @@ func TestLegacyCorpusDirectory(t *testing.T) {
 	if running != 0 {
 		t.Fatalf("running batches = %d", running)
 	}
-	t.Logf("corpus: %d files, %d imported", len(files), imported)
+	if imported == 0 {
+		t.Fatalf("imported 0 of %d", len(files))
+	}
+	t.Logf("corpus: %d files, %d imported, %d failed", len(files), imported, failed)
+	if out := os.Getenv("AGENTTEAMS_LEGACY_CORPUS_REPORT"); out != "" {
+		summary := map[string]any{
+			"corpus":   dir,
+			"files":    len(files),
+			"imported": imported,
+			"failed":   failed,
+			"results":  results,
+		}
+		data, err := json.MarshalIndent(summary, "", "  ")
+		if err != nil {
+			t.Fatalf("marshal report: %v", err)
+		}
+		if err := os.WriteFile(out, data, 0o644); err != nil {
+			t.Fatalf("write report: %v", err)
+		}
+		t.Logf("report written to %s", out)
+	}
 }
