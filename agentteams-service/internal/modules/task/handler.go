@@ -45,6 +45,7 @@ func (h *Handler) RegisterAt(m *http.ServeMux, prefix string) {
 	m.HandleFunc("POST "+prefix+"/tasks/{id}/approvals", h.requestRestore)
 	m.HandleFunc("POST "+prefix+"/approvals/{id}/decide", h.decideApprovalHTTP)
 	m.HandleFunc("POST "+prefix+"/tasks", h.idempotent(h.createTask))
+	m.HandleFunc("POST "+prefix+"/tasks/{id}/progress", h.progress)
 	m.HandleFunc("POST "+prefix+"/tasks/{id}/reassign", h.idempotent(h.reassign))
 	m.HandleFunc("POST "+prefix+"/tasks/{id}/renew", h.renewLease)
 	m.HandleFunc("POST "+prefix+"/tasks/{id}/attention", h.requestAttention)
@@ -437,6 +438,8 @@ func writeTaskError(w http.ResponseWriter, err error) {
 		status, code = http.StatusNotFound, "not_found"
 	case errors.Is(err, ErrVersionConflict):
 		status, code = http.StatusConflict, "conflict_version"
+	case errors.Is(err, ErrProgressInvalid):
+		status, code = http.StatusBadRequest, "invalid_request"
 	case errors.Is(err, ErrTerminalTask):
 		status, code = http.StatusConflict, "invalid_transition"
 	case errors.Is(err, ErrLeaseHeld):
