@@ -74,6 +74,24 @@ func get(t *testing.T, url, token string) (int, string) {
 	return resp.StatusCode, string(b)
 }
 
+// dsnSchema extracts the database name from a MySQL DSN
+// (user:pass@tcp(host:port)/dbname?params). An empty or missing name
+// falls back to "ops", the historical default schema.
+func dsnSchema(dsn string) string {
+	slash := strings.Index(dsn, "/")
+	if slash < 0 {
+		return "ops"
+	}
+	rest := dsn[slash+1:]
+	if q := strings.IndexByte(rest, '?'); q >= 0 {
+		rest = rest[:q]
+	}
+	if rest == "" {
+		return "ops"
+	}
+	return rest
+}
+
 func TestServiceBinaryEndToEnd(t *testing.T) {
 	resDSN, opsDSN := os.Getenv("AGENTTEAMS_TEST_RES_DSN"), os.Getenv("AGENTTEAMS_TEST_OPS_DSN")
 	if resDSN == "" || opsDSN == "" {
@@ -111,7 +129,11 @@ func TestServiceBinaryEndToEnd(t *testing.T) {
 		t.Fatalf("open res: %v", err)
 	}
 	defer db.Close()
-	for _, stmt := range []string{"DELETE FROM workers", "DELETE FROM ops.outbox", "DELETE FROM ops.audit_events", "DELETE FROM ops.idempotency_keys"} {
+	// The service writes ops-schema rows through opsqual, i.e. into the
+	// schema named by the OPS DSN (which may be a fresh disposable schema,
+	// not necessarily "ops"). Reference the same schema from the test.
+	opsSchema := dsnSchema(opsDSN)
+	for _, stmt := range []string{"DELETE FROM workers", "DELETE FROM " + opsSchema + ".outbox", "DELETE FROM " + opsSchema + ".audit_events", "DELETE FROM " + opsSchema + ".idempotency_keys"} {
 		if _, err := db.Exec(stmt); err != nil {
 			// A fresh CI MySQL service has an empty res schema; the service
 			// binary creates these tables during its migration. Only a real
@@ -241,7 +263,7 @@ func TestServiceBinaryEndToEnd(t *testing.T) {
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		var status string
-		err := db.QueryRow("SELECT status FROM ops.outbox WHERE worker_name='e2e-w1' AND event_type='provision'").Scan(&status)
+		err := db.QueryRow("SELECT status FROM " + opsSchema + ".outbox WHERE worker_name='e2e-w1' AND event_type='provision'").Scan(&status)
 		if err == nil && status == "published" {
 			break
 		}
