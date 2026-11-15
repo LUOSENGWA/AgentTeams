@@ -152,6 +152,13 @@ class _Stub(BaseHTTPRequestHandler):
             self._store_task(tid, task)
             self._send(200, task)
             return
+        if path.endswith("/progress"):
+            payload = json.loads(body or b"{}")
+            tid = path.split("/")[-2]
+            self._send(200, {"event_id": "ev-progress-1", "seq": 7, "task_id": tid,
+                             "status": "in_progress", "recorded": True,
+                             "progress": payload})
+            return
         if path == "/api/v1/tasks/t1/submit":
             self._send(200, _task("submitted"))
             return
@@ -625,3 +632,22 @@ def test_delegate_coordinating_parent_is_refused(stub: Any) -> None:
     leaf = _taskflow("delegate_task",
                      {"taskId": "sub1", "projectId": "p1", "assignedTo": "w1"}, "leader")
     assert leaf["ok"] is True
+
+
+def test_report_progress_persists(stub: Any) -> None:
+    out = _taskflow("report_progress", {"taskId": "t1", "status": "half", "notes": "working"})
+    assert out and out["ok"] and out["remote"] is True
+    assert out["persisted"] is True
+    assert out["event_id"] == "ev-progress-1" and out["seq"] == 7
+    assert out["progress"] == {"status": "half", "notes": "working"}
+    post = next(c for c in stub.calls if c["method"] == "POST")
+    assert post["path"] == "/api/v1/tasks/t1/progress"
+    body = json.loads(post["body"])
+    assert body == {"status": "half", "notes": "working"}
+
+
+def test_report_progress_requires_worker_role(stub: Any) -> None:
+    out = _taskflow("report_progress", {"taskId": "t1", "notes": "x"}, role="leader")
+    assert out and out["ok"] is False
+    assert out["code"] == "invalid_role" and "requires worker" in out["error"]
+    assert [c for c in stub.calls if c["method"] == "POST"] == []
