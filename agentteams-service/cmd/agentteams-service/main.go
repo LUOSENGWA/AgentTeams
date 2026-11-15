@@ -296,8 +296,7 @@ func run(args []string) int {
 					if moduleID != "taskforge" {
 						return true, ""
 					}
-					_ = sup.Stop("taskforge")
-					if err := sup.Start(pctx, spec); err != nil {
+					if err := sup.Restart(pctx, "taskforge"); err != nil {
 						return false, "restart: " + err.Error()
 					}
 					st, ok := sup.Status("taskforge")

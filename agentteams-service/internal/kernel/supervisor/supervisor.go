@@ -145,6 +145,38 @@ func (s *Supervisor) Start(ctx context.Context, spec Spec) error {
 	return nil
 }
 
+// Restart stops the managed process (if running) and spawns it again with
+// the stored spec, resetting the manual-restart error state. Used by the
+// kernel health-to-process gate after a module activation.
+func (s *Supervisor) Restart(ctx context.Context, id string) error {
+	s.mu.Lock()
+	m, ok := s.mods[id]
+	if !ok {
+		s.mu.Unlock()
+		return fmt.Errorf("supervisor: module %s is not managed", id)
+	}
+	if m.state == StateStopping {
+		s.mu.Unlock()
+		return fmt.Errorf("supervisor: module %s is stopping", id)
+	}
+	m.stopping = false
+	m.state = StateStarting
+	m.lastError = ""
+	s.mu.Unlock()
+	if err := s.Stop(id); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	m.stopping = false
+	m.state = StateStarting
+	s.mu.Unlock()
+	if err := s.spawn(ctx, m); err != nil {
+		s.setFailed(m, err)
+		return err
+	}
+	return nil
+}
+
 func (s *Supervisor) setFailed(m *managed, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
