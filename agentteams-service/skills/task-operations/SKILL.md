@@ -10,6 +10,7 @@ Regenerate with: go run ./cmd/gen-operations
 | `approval.get` | GET | `/api/v1/approvals/{id}` | get/task | no | Get one approval |
 | `approval.list` | GET | `/api/v1/approvals` | list/task | no | List approvals |
 | `event.list` | GET | `/api/v1/events` | list/task | no | Task event feed |
+| `import.conflicts.list` | GET | `/api/v1/imports/{id}/conflicts` | list/import | no | List import conflicts for one batch |
 | `import.get` | GET | `/api/v1/imports/{id}` | get/import | no | Get one import batch |
 | `import.legacy` | POST | `/api/v1/imports/legacy` | create/import | yes | Import one legacy project meta (dry-run supported) |
 | `import.list` | GET | `/api/v1/imports` | list/import | no | List import batches |
@@ -17,6 +18,7 @@ Regenerate with: go run ./cmd/gen-operations
 | `loop.create` | POST | `/api/v1/loops` | create/loop | yes | Create a recurring loop |
 | `loop.get` | GET | `/api/v1/loops/{name}` | get/loop | no | Get a loop by id or name |
 | `loop.iterations` | GET | `/api/v1/loops/{id}/iterations` | list/loop | no | List loop iterations |
+| `loop.list` | GET | `/api/v1/loops` | list/loop | no | List loops |
 | `loop.occurrences` | GET | `/api/v1/loops/{id}/occurrences` | list/loop | no | List loop occurrences |
 | `loop.pause` | POST | `/api/v1/loops/{id}/pause` | update/loop | yes | Pause a loop |
 | `loop.resume` | POST | `/api/v1/loops/{id}/resume` | update/loop | yes | Resume a loop |
@@ -25,6 +27,7 @@ Regenerate with: go run ./cmd/gen-operations
 | `notification.delivery.ack` | POST | `/internal/v1/notifications/deliveries/{id}/ack` | update/notification | no | Acknowledge a queued notification delivery |
 | `notification.route.upsert` | POST | `/internal/v1/notifications/routes` | update/notification | no | Create or update a notification route (scope + channel + target) |
 | `notification.routes.list` | GET | `/internal/v1/notifications/routes` | list/notification | no | List notification routes |
+| `occurrence.get` | GET | `/api/v1/occurrences/{id}` | get/occurrence | no | Get one loop occurrence |
 | `operation.catalog` | GET | `/api/v1/operations` | list/operation | no | The operation catalog itself |
 | `project.acl.get` | GET | `/api/v1/projects/{id}/acl` | get/project | no | Get the project ACL (members, teams, acl_version) |
 | `project.acl.update` | PUT | `/api/v1/projects/{id}/acl` | update/project | yes | Replace project ACL members/teams (admin) |
@@ -45,6 +48,7 @@ Regenerate with: go run ./cmd/gen-operations
 | `task.block` | POST | `/api/v1/tasks/{id}/block` | update/task | yes | Block a task with an optional unblock condition |
 | `task.cancel` | POST | `/api/v1/tasks/{id}/cancel` | update/task | yes | Cancel a task |
 | `task.checkpoints.create` | POST | `/api/v1/tasks/{id}/checkpoints` | update/task | yes | Create a manual checkpoint |
+| `task.checkpoints.get` | GET | `/api/v1/tasks/{id}/checkpoints/{cid}` | get/checkpoint | no | Get one task checkpoint |
 | `task.checkpoints.list` | GET | `/api/v1/tasks/{id}/checkpoints` | get/checkpoint | no | List task checkpoints |
 | `task.checkpoints.restore` | POST | `/api/v1/tasks/{id}/checkpoints/{cid}:restore` | update/task | yes | Restore a checkpoint (dry_run supported) |
 | `task.claim` | POST | `/api/v1/tasks/{id}/claim` | update/task | yes | Claim a task lease |
@@ -61,6 +65,15 @@ Regenerate with: go run ./cmd/gen-operations
 | `task.start` | POST | `/api/v1/tasks/{id}/start` | update/task | yes | Move a task to in_progress |
 | `task.submit` | POST | `/api/v1/tasks/{id}/submit` | update/task | yes | Submit work with a submission id |
 | `task.timeline` | GET | `/api/v1/tasks/{id}/timeline` | get/task | no | Task event timeline |
+| `task.unblock` | POST | `/api/v1/tasks/{id}/unblock` | unblock/task | yes | Manually satisfy a blocked task's unblock condition (L1) |
+| `workflow.approval.create` | POST | `/api/v1/workflows/{uid}/approvals` | request/workflow_approval | yes | Record a workflow node approval decision |
+| `workflow.approval.list` | GET | `/api/v1/workflows/{uid}/approvals` | list/workflow_approval | no | List workflow node approvals |
+| `workflow.checkpoint.create` | POST | `/api/v1/workflows/{uid}/checkpoints` | create/workflow_checkpoint | yes | Create a workflow checkpoint |
+| `workflow.checkpoint.list` | GET | `/api/v1/workflows/{uid}/checkpoints` | list/workflow_checkpoint | no | List workflow checkpoints |
+| `workflow.get` | GET | `/api/v1/workflows/{uid}` | get/workflow | no | Get one workflow instance |
+| `workflow.sync` | POST | `/api/v1/workflows/{uid}/sync` | sync/workflow | yes | Sync a workflow instance from legacy project metadata |
+| `workflow.template.create` | POST | `/api/v1/workflows/templates` | create/workflow | yes | Create a workflow template |
+| `workflow.template.list` | GET | `/api/v1/workflows/templates` | list/workflow | no | List workflow templates |
 
 ## Parameters
 
@@ -81,6 +94,10 @@ Regenerate with: go run ./cmd/gen-operations
 - `task_id` (query) — Task filter
 - `before` (query) — Unix seconds
 - `after` (query) — Unix seconds
+
+### import.conflicts.list
+
+- `id` (path) (required) — Import batch id
 
 ### import.legacy
 
@@ -110,6 +127,10 @@ Regenerate with: go run ./cmd/gen-operations
 ### loop.resume
 
 - `source` (body) — Pause source to release
+
+### occurrence.get
+
+- `id` (path) (required) — Occurrence id
 
 ### project.acl.update
 
@@ -171,6 +192,11 @@ Regenerate with: go run ./cmd/gen-operations
 - `kind` (body) — manual|imported
 - `name` (body) — Checkpoint name
 
+### task.checkpoints.get
+
+- `id` (path) (required) — Task id
+- `cid` (path) (required) — Checkpoint id
+
 ### task.checkpoints.restore
 
 - `dry_run` (body) — Preview only
@@ -230,4 +256,32 @@ Regenerate with: go run ./cmd/gen-operations
 ### task.timeline
 
 - `limit` (query) — Max events
+
+### task.unblock
+
+- `id` (path) (required) — Task id
+
+### workflow.approval.create
+
+- `uid` (path) (required) — Workflow project uid
+
+### workflow.approval.list
+
+- `uid` (path) (required) — Workflow project uid
+
+### workflow.checkpoint.create
+
+- `uid` (path) (required) — Workflow project uid
+
+### workflow.checkpoint.list
+
+- `uid` (path) (required) — Workflow project uid
+
+### workflow.get
+
+- `uid` (path) (required) — Workflow project uid
+
+### workflow.sync
+
+- `uid` (path) (required) — Workflow project uid
 
