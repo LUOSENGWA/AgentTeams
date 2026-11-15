@@ -43,6 +43,7 @@ const (
 	EnvClaimsSecret         = EnvPrefix + "_CLAIMS_SECRET"
 	EnvClaimsSecretPrevious = EnvPrefix + "_CLAIMS_SECRET_PREVIOUS"
 	EnvClaimsAudience       = EnvPrefix + "_CLAIMS_AUDIENCE"
+	EnvMemDSN               = EnvPrefix + "_MEM_DSN"
 	EnvControllerURL        = EnvPrefix + "_CONTROLLER_URL"
 	EnvInternalToken        = EnvPrefix + "_INTERNAL_TOKEN"
 	EnvDefaultWorkerRuntime = EnvPrefix + "_DEFAULT_WORKER_RUNTIME"
@@ -61,8 +62,15 @@ const (
 	EnvTaskForgeBin         = EnvPrefix + "_TASKFORGE_BIN"
 	EnvModuleSocketDir      = EnvPrefix + "_MODULE_SOCKET_DIR"
 	EnvProtocolEnforce      = EnvPrefix + "_PROTOCOL_ENFORCE"
+	EnvReadThrough          = EnvPrefix + "_READ_THROUGH"
 	EnvLogLevel             = EnvPrefix + "_LOG_LEVEL"
 	EnvShutdownTimeout      = EnvPrefix + "_SHUTDOWN_TIMEOUT"
+	EnvPowerContextEnabled  = EnvPrefix + "_POWERCONTEXT_ENABLED"
+	EnvPowerContextProxy    = EnvPrefix + "_POWERCONTEXT_PROXY_ENABLED"
+	EnvPowerContextActor    = EnvPrefix + "_POWERCONTEXT_REQUIRE_ACTOR"
+	EnvPowerContextDir      = EnvPrefix + "_POWERCONTEXT_DIR"
+	EnvPowerContextPython   = EnvPrefix + "_POWERCONTEXT_PYTHON"
+	EnvPowerContextSocket   = EnvPrefix + "_POWERCONTEXT_SOCKET"
 )
 
 // Defaults applied when neither flag nor environment variable is set.
@@ -123,6 +131,9 @@ type Config struct {
 	// ClaimsAudience is the v1 audience this service accepts (default
 	// "agentteams-service"); legacy v0 claims carry no audience.
 	ClaimsAudience string
+	// MemDSN is the optional MySQL/OceanBase DSN for the mem schema
+	// (PowerContext anchor registry). Empty leaves mem features off.
+	MemDSN string
 	// ControllerURL is the base URL of agentteams-controller's internal
 	// API (token-review / provision / deprovision / execution).
 	// Required when Enabled.
@@ -136,6 +147,9 @@ type Config struct {
 	// DefaultModel mirrors the controller's defaultWorkerModel (applied
 	// when the create request omits model). Empty = no service-side default.
 	DefaultModel string
+	// ReadThrough refreshes teams/humans from the controller on GET/list
+	// (the controller is authoritative; projections can lag reconcile).
+	ReadThrough bool
 	// OutboxInterval is the outbox dispatcher poll period.
 	OutboxInterval time.Duration
 	// SchedulerEnabled starts the task scheduler/scanner loop (T5/T6).
@@ -172,6 +186,21 @@ type Config struct {
 	LogLevel string
 	// ShutdownTimeout bounds graceful shutdown (HTTP drain + module stop + DB close).
 	ShutdownTimeout time.Duration
+	// PowerContextEnabled starts the PC adapter as a kernel module.
+	PowerContextEnabled bool
+	// PowerContextProxyEnabled mounts the exact internal /internal/v1/mem
+	// allowlist. The caller is the internal token holder; this does not yet
+	// resolve actor ACL/anchor scopes.
+	PowerContextProxyEnabled bool
+	// PowerContextRequireActor requires X-AT-Actor-* headers and checks that
+	// the actor's anchor scope equals the request scope_id.
+	PowerContextRequireActor bool
+	// PowerContextDir is the module directory containing adapter.py.
+	PowerContextDir string
+	// PowerContextPython is the absolute Python executable for the pinned PC venv.
+	PowerContextPython string
+	// PowerContextSocket is the absolute UDS path for the PC server.
+	PowerContextSocket string
 }
 
 // Load resolves the configuration from args (command line, without program
@@ -181,6 +210,7 @@ func Load(args []string) (*Config, error) {
 		ListenAddr:      DefaultListenAddr,
 		LogLevel:        DefaultLogLevel,
 		ShutdownTimeout: DefaultShutdownTimeout,
+		ReadThrough:     true,
 	}
 
 	cfg.ServiceID = DefaultServiceID
@@ -205,10 +235,12 @@ func Load(args []string) (*Config, error) {
 	fs.StringVar(&cfg.ClaimsSecret, "claims-secret", cfg.ClaimsSecret, "HMAC secret for controller task claims, required with work-dsn (env "+EnvClaimsSecret+")")
 	fs.StringVar(&cfg.ClaimsSecretPrevious, "claims-secret-previous", cfg.ClaimsSecretPrevious, "previous HMAC secret during rotation (env "+EnvClaimsSecretPrevious+")")
 	fs.StringVar(&cfg.ClaimsAudience, "claims-audience", cfg.ClaimsAudience, "v1 claims audience, default agentteams-service (env "+EnvClaimsAudience+")")
+	fs.StringVar(&cfg.MemDSN, "mem-dsn", cfg.MemDSN, "optional MySQL DSN for the mem schema (env "+EnvMemDSN+")")
 	fs.StringVar(&cfg.ControllerURL, "controller-url", cfg.ControllerURL, "controller internal API base URL, required when enabled (env "+EnvControllerURL+")")
 	fs.StringVar(&cfg.InternalToken, "internal-token", cfg.InternalToken, "service<->controller shared secret, required when enabled (env "+EnvInternalToken+")")
 	fs.StringVar(&cfg.DefaultWorkerRuntime, "default-worker-runtime", cfg.DefaultWorkerRuntime, "runtime applied when a create request omits it (env "+EnvDefaultWorkerRuntime+")")
 	fs.StringVar(&cfg.DefaultModel, "default-model", cfg.DefaultModel, "model applied when a create request omits it (env "+EnvDefaultModel+")")
+	fs.BoolVar(&cfg.ReadThrough, "read-through", cfg.ReadThrough, "refresh teams/humans from controller on reads (env "+EnvReadThrough+")")
 	fs.DurationVar(&cfg.OutboxInterval, "outbox-interval", cfg.OutboxInterval, "outbox dispatcher poll period (env "+EnvOutboxInterval+")")
 	fs.BoolVar(&cfg.SchedulerEnabled, "scheduler-enabled", cfg.SchedulerEnabled, "start the task scheduler/scanner (env "+EnvSchedulerEnabled+")")
 	fs.DurationVar(&cfg.SchedulerInterval, "scheduler-interval", cfg.SchedulerInterval, "scheduler tick period (env "+EnvSchedulerInterval+")")
@@ -225,6 +257,12 @@ func Load(args []string) (*Config, error) {
 	fs.BoolVar(&cfg.ProtocolEnforce, "protocol-enforce", cfg.ProtocolEnforce, "enforce upstream W2 review/decision gates (env "+EnvProtocolEnforce+")")
 	fs.StringVar(&cfg.LogLevel, "log-level", cfg.LogLevel, "log level: debug|info|warn|error (env "+EnvLogLevel+")")
 	fs.DurationVar(&cfg.ShutdownTimeout, "shutdown-timeout", cfg.ShutdownTimeout, "graceful shutdown deadline (env "+EnvShutdownTimeout+")")
+	fs.BoolVar(&cfg.PowerContextEnabled, "powercontext-enabled", cfg.PowerContextEnabled, "start the PowerContext module (env "+EnvPowerContextEnabled+")")
+	fs.BoolVar(&cfg.PowerContextProxyEnabled, "powercontext-proxy-enabled", cfg.PowerContextProxyEnabled, "mount the exact PowerContext internal proxy (env "+EnvPowerContextProxy+")")
+	fs.BoolVar(&cfg.PowerContextRequireActor, "powercontext-require-actor", cfg.PowerContextRequireActor, "require X-AT-Actor-* for PowerContext scope (env "+EnvPowerContextActor+")")
+	fs.StringVar(&cfg.PowerContextDir, "powercontext-dir", cfg.PowerContextDir, "PowerContext module directory (env "+EnvPowerContextDir+")")
+	fs.StringVar(&cfg.PowerContextPython, "powercontext-python", cfg.PowerContextPython, "absolute PowerContext Python (env "+EnvPowerContextPython+")")
+	fs.StringVar(&cfg.PowerContextSocket, "powercontext-socket", cfg.PowerContextSocket, "absolute PowerContext UDS (env "+EnvPowerContextSocket+")")
 
 	if err := fs.Parse(args); err != nil {
 		return nil, err
@@ -274,6 +312,9 @@ func Load(args []string) (*Config, error) {
 	if v, ok := envIfNotSet(explicit, "claims-audience", EnvClaimsAudience); ok {
 		cfg.ClaimsAudience = v
 	}
+	if v, ok := envIfNotSet(explicit, "mem-dsn", EnvMemDSN); ok {
+		cfg.MemDSN = v
+	}
 	if v, ok := envIfNotSet(explicit, "controller-url", EnvControllerURL); ok {
 		cfg.ControllerURL = v
 	}
@@ -285,6 +326,13 @@ func Load(args []string) (*Config, error) {
 	}
 	if v, ok := envIfNotSet(explicit, "default-model", EnvDefaultModel); ok {
 		cfg.DefaultModel = v
+	}
+	if v, ok := envIfNotSet(explicit, "read-through", EnvReadThrough); ok {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return nil, fmt.Errorf("%s=%q: %w", EnvReadThrough, v, err)
+		}
+		cfg.ReadThrough = b
 	}
 	if v, ok := envIfNotSet(explicit, "outbox-interval", EnvOutboxInterval); ok {
 		d, err := time.ParseDuration(v)
@@ -371,6 +419,45 @@ func Load(args []string) (*Config, error) {
 		}
 		cfg.ShutdownTimeout = d
 	}
+	if v, ok := envIfNotSet(explicit, "powercontext-enabled", EnvPowerContextEnabled); ok {
+		switch strings.ToLower(v) {
+		case "1", "true", "yes", "on":
+			cfg.PowerContextEnabled = true
+		case "0", "false", "no", "off":
+			cfg.PowerContextEnabled = false
+		default:
+			return nil, fmt.Errorf("%s=%q: must be a boolean (true|false|1|0)", EnvPowerContextEnabled, v)
+		}
+	}
+	if v, ok := envIfNotSet(explicit, "powercontext-proxy-enabled", EnvPowerContextProxy); ok {
+		switch strings.ToLower(v) {
+		case "1", "true", "yes", "on":
+			cfg.PowerContextProxyEnabled = true
+		case "0", "false", "no", "off":
+			cfg.PowerContextProxyEnabled = false
+		default:
+			return nil, fmt.Errorf("%s=%q: must be a boolean (true|false|1|0)", EnvPowerContextProxy, v)
+		}
+	}
+	if v, ok := envIfNotSet(explicit, "powercontext-require-actor", EnvPowerContextActor); ok {
+		switch strings.ToLower(v) {
+		case "1", "true", "yes", "on":
+			cfg.PowerContextRequireActor = true
+		case "0", "false", "no", "off":
+			cfg.PowerContextRequireActor = false
+		default:
+			return nil, fmt.Errorf("%s=%q: must be a boolean (true|false|1|0)", EnvPowerContextActor, v)
+		}
+	}
+	if v, ok := envIfNotSet(explicit, "powercontext-dir", EnvPowerContextDir); ok {
+		cfg.PowerContextDir = v
+	}
+	if v, ok := envIfNotSet(explicit, "powercontext-python", EnvPowerContextPython); ok {
+		cfg.PowerContextPython = v
+	}
+	if v, ok := envIfNotSet(explicit, "powercontext-socket", EnvPowerContextSocket); ok {
+		cfg.PowerContextSocket = v
+	}
 
 	return cfg, nil
 }
@@ -421,6 +508,17 @@ func (c *Config) Validate() error {
 	}
 	if c.ShutdownTimeout <= 0 {
 		return fmt.Errorf("shutdown timeout must be positive, got %s", c.ShutdownTimeout)
+	}
+	if c.PowerContextProxyEnabled && !c.PowerContextEnabled {
+		return fmt.Errorf("%s requires %s", EnvPowerContextProxy, EnvPowerContextEnabled)
+	}
+	if c.PowerContextRequireActor && !c.PowerContextProxyEnabled {
+		return fmt.Errorf("%s requires %s", EnvPowerContextActor, EnvPowerContextProxy)
+	}
+	if c.PowerContextEnabled {
+		if c.PowerContextDir == "" || c.PowerContextPython == "" || c.PowerContextSocket == "" {
+			return fmt.Errorf("PowerContext requires %s, %s and %s", EnvPowerContextDir, EnvPowerContextPython, EnvPowerContextSocket)
+		}
 	}
 	return nil
 }
