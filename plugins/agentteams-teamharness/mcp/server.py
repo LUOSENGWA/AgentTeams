@@ -249,6 +249,39 @@ def _visible_tool_names() -> list[str]:
         return [name for name in TOOL_NAMES if name != "message"]
     return list(TOOL_NAMES)
 
+def _plugin_version() -> str:
+    """Version advertised in MCP initialize, read from the installed manifest.
+
+    The bundle root carries plugin.yaml; the QwenPaw adapter zip root carries
+    plugin.json. Keep this in sync with the bump checklist instead of
+    hard-coding the version in the server entry point.
+    """
+    root = Path(__file__).resolve().parents[1]
+    # Bundle layout: <root>/mcp/server.py + <root>/plugin.yaml.
+    # QwenPaw installed layout: <root>/teamharness/mcp/server.py +
+    # <root>/plugin.json, so the manifest sits one level above the code root.
+    for candidate in (root, root.parent):
+        plugin_json = candidate / "plugin.json"
+        try:
+            data = json.loads(plugin_json.read_text(encoding="utf-8"))
+            version = str(data.get("version") or "").strip()
+            if version:
+                return version
+        except (OSError, ValueError, TypeError):
+            pass
+        plugin_yaml = candidate / "plugin.yaml"
+        try:
+            for line in plugin_yaml.read_text(encoding="utf-8").splitlines():
+                stripped = line.strip()
+                if stripped.startswith("version:"):
+                    version = stripped.split(":", 1)[1].strip()
+                    if version:
+                        return version
+        except OSError:
+            pass
+    return "0.1.0"
+
+
 def _message_tool_blocked_for_runtime_role() -> bool:
     return _runtime_role() in MESSAGE_TOOL_BLOCKED_ROLES
 
@@ -268,7 +301,7 @@ def handle_request(request: dict[str, Any]) -> dict[str, Any] | None:
     if method == "initialize":
         result = {
             "protocolVersion": "2024-11-05",
-            "serverInfo": {"name": "teamharness", "version": "0.1.0"},
+            "serverInfo": {"name": "teamharness", "version": _plugin_version()},
             "capabilities": {"tools": {}},
         }
     elif method == "tools/list":
