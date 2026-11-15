@@ -131,8 +131,17 @@ class _Stub(BaseHTTPRequestHandler):
             self._store_task(tid, task)
             self._send(200, task)
             return
-        if path == "/api/v1/tasks/t1/claim":
-            self._send(200, _task("in_progress"))
+        if path.endswith("/claim"):
+            # Faithful kernel contract: claim takes the lease and applies
+            # start (assigned/in_progress -> in_progress); other states
+            # leave the row untouched (the adapter gates those anyway).
+            tid = path.split("/")[-2]
+            task = self._find_task(tid)
+            task["id"] = tid
+            if task.get("status") in ("assigned", "in_progress"):
+                task["status"] = "in_progress"
+            self._store_task(tid, task)
+            self._send(200, task)
             return
         if path == "/api/v1/tasks/t1/submit":
             self._send(200, _task("submitted"))
@@ -280,8 +289,10 @@ def test_delegate_existing_submitted_is_invalid_transition(stub: Any) -> None:
 
 
 def test_ack_claims_then_reads(stub: Any) -> None:
+    stub.task_by_id["t1"] = _assigned_row("t1", "w1")
     out = _taskflow("ack_task", {"taskId": "t1"})
     assert out and out["ok"] and out["task"]["task_id"] == "t1"
+    assert out["task"]["status"] == "in_progress"
     claim = next(c for c in stub.calls if c["path"] == "/api/v1/tasks/t1/claim")
     body = json.loads(claim["body"])
     assert body["holder_type"] == "worker" and body["ttl_seconds"] == 300
@@ -298,9 +309,81 @@ def test_submit_maps_result_and_idempotency(stub: Any) -> None:
 
 
 def test_cancel_and_attention_and_review(stub: Any) -> None:
-    assert _taskflow("cancel_task", {"taskId": "t1", "reason": "stop"})["ok"]
+    assert _taskflow("cancel_task", {"taskId": "t1", "reason": "stop"}, role="leader")["ok"]
     assert _taskflow("request_attention", {"taskId": "t1", "kind": "decision"})["ok"]
     assert _taskflow("review_task", {"taskId": "t1", "verdict": "pass"})["ok"]
+
+
+def test_ack_requires_worker_role(stub: Any) -> None:
+    out = _taskflow("ack_task", {"taskId": "t1"}, role="leader")
+    assert out is not None and out["ok"] is False
+    assert out["code"] == "invalid_role" and out["status"] == 403
+
+
+def test_ack_planned_requires_delegate_first(stub: Any) -> None:
+    stub.task_by_id["t1"] = {"id": "t1", "project_uid": "p1", "title": "t1", "status": "planned"}
+    out = _taskflow("ack_task", {"taskId": "t1"})
+    assert out is not None and out["ok"] is False
+    assert out["code"] == "invalid_transition" and out["status"] == 409
+    assert [c["path"] for c in stub.calls if c["method"] == "POST"] == []
+
+
+def test_ack_submitted_is_noop_without_claim(stub: Any) -> None:
+    # t1 defaults to submitted: a re-ack is a no-op with zero writes
+    out = _taskflow("ack_task", {"taskId": "t1"})
+    assert out is not None and out["ok"] is True and out["task"]["status"] == "submitted"
+    assert [c["path"] for c in stub.calls if c["method"] == "POST"] == []
+
+
+def test_ack_assignee_mismatch_rejects(stub: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    stub.task_by_id["t1"] = _assigned_row("t1", "w1")
+    monkeypatch.setenv("AGENTTEAMS_WORKER_NAME", "w2")
+    out = _taskflow("ack_task", {"taskId": "t1"})
+    assert out is not None and out["ok"] is False and out["code"] == "assignee_mismatch"
+    assert [c["path"] for c in stub.calls if c["method"] == "POST"] == []
+    monkeypatch.setenv("AGENTTEAMS_WORKER_NAME", "w1")
+    out2 = _taskflow("ack_task", {"taskId": "t1"})
+    assert out2 is not None and out2["ok"] is True and out2["task"]["status"] == "in_progress"
+
+
+def test_submit_requires_worker_role(stub: Any) -> None:
+    out = _taskflow("submit_task", {"taskId": "t1", "summary": "d", "deliverables": ["a"], "resultStatus": "SUCCESS"}, role="leader")
+    assert out is not None and out["ok"] is False
+    assert out["code"] == "invalid_role" and out["status"] == 403
+
+
+def test_submit_planned_requires_ack_first(stub: Any) -> None:
+    stub.task_by_id["t1"] = {"id": "t1", "project_uid": "p1", "title": "t1", "status": "planned"}
+    out = _taskflow("submit_task", {"taskId": "t1", "summary": "d", "deliverables": ["a"], "resultStatus": "SUCCESS"})
+    assert out is not None and out["ok"] is False
+    assert out["code"] == "invalid_transition" and out["status"] == 409
+    assert [c["path"] for c in stub.calls if c["method"] == "POST"] == []
+
+
+def test_cancel_requires_leader_role(stub: Any) -> None:
+    out = _taskflow("cancel_task", {"taskId": "t1", "reason": "stop"})
+    assert out is not None and out["ok"] is False
+    assert out["code"] == "invalid_role" and out["status"] == 403
+    assert [c["path"] for c in stub.calls if c["method"] == "POST"] == []
+
+
+def test_delegate_rejects_paused_project(stub: Any) -> None:
+    stub.project = {"project_uid": "p1", "name": "P1", "status": "paused", "pause_sources": ["teamharness"], "owner_team_id": "team-a"}
+    out = _taskflow("delegate_task", {"taskId": "tp", "projectId": "p1", "assignedTo": "w1", "title": "x"}, role="leader")
+    assert out is not None and out["ok"] is False
+    assert out["code"] == "project_paused" and out["status"] == 409
+    assert [c["path"] for c in stub.calls if c["method"] == "POST"] == []
+
+
+def test_delegate_w2_decision_class_guard(stub: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TEAMHARNESS_PROTOCOL_ENFORCE", "1")
+    out = _taskflow("delegate_task", {"taskId": "tw", "projectId": "p1", "assignedTo": "w1", "title": "x"}, role="leader")
+    assert out is not None and out["ok"] is False and out["code"] == "missing_decision_class"
+    assert [c for c in stub.calls if c["method"] == "POST" and c["path"] == "/api/v1/tasks"] == []
+    out2 = _taskflow("delegate_task", {"taskId": "tw", "projectId": "p1", "assignedTo": "w1", "title": "x", "decisionClass": "r3"}, role="leader")
+    assert out2 is not None and out2["ok"] is True
+    created = next(c for c in stub.calls if c["method"] == "POST" and c["path"] == "/api/v1/tasks")
+    assert json.loads(created["body"])["decision_class"] == "r3"
 
 
 def test_projectflow_create_and_accept(stub: Any) -> None:
