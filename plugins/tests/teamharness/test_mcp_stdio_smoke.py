@@ -47,7 +47,11 @@ def test_mcp_version_from_qwenpaw_installed_layout(tmp_path: Path) -> None:
     import shutil
 
     plugin_root = tmp_path / "teamharness"
-    shutil.copytree(PLUGIN_ROOT / "mcp", plugin_root / "mcp")
+    shutil.copytree(
+        PLUGIN_ROOT / "mcp",
+        plugin_root / "mcp",
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+    )
     (plugin_root / "plugin.json").write_text(
         json.dumps({"id": "teamharness", "version": "9.9.9"}), encoding="utf-8"
     )
