@@ -291,8 +291,10 @@ func (c *LogChannel) Send(_ context.Context, _ string, msg Message) error {
 
 // Publisher drains work.task_outbox and delivers notifications.
 type Publisher struct {
-	Work           *sql.DB
-	Ops            *sql.DB
+	Work *sql.DB
+	Ops  *sql.DB
+	// Paused, when set and true, skips the publish tick (module upgrade window).
+	Paused         func(ctx context.Context) bool
 	Leases         *lease.Store
 	Holder         string
 	Channels       map[string]Channel
@@ -325,6 +327,9 @@ const (
 // PublishOnce acquires the taskforge:write lease, fans out pending task_outbox
 // rows into deliveries and drains due deliveries.
 func (p *Publisher) PublishOnce(ctx context.Context) (Stats, error) {
+	if p.Paused != nil && p.Paused(ctx) {
+		return Stats{}, nil
+	}
 	st := Stats{}
 	if p.Work == nil || p.Ops == nil {
 		return st, nil

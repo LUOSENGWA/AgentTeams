@@ -30,6 +30,8 @@ type ScanStats struct {
 // the L1 blocked -> planned unblock path).
 type Scanner struct {
 	Store *Store
+	// Paused, when set and true, skips the scan (module upgrade window).
+	Paused func(ctx context.Context) bool
 	// FragmentationThreshold is the simple-task count per goal_ref that
 	// triggers a suspected_loop_fragmentation wake (default 3).
 	FragmentationThreshold int
@@ -57,6 +59,9 @@ func (s *Scanner) now() time.Time {
 
 // ScanOnce runs one recovery pass.
 func (s *Scanner) ScanOnce(ctx context.Context) (ScanStats, error) {
+	if s.Paused != nil && s.Paused(ctx) {
+		return ScanStats{}, nil
+	}
 	stats := ScanStats{}
 	if s.Leases != nil {
 		ok, err := s.Leases.Acquire(ctx, lease.ScopeTaskForgeScanner, s.Holder, s.LeaseTTL)

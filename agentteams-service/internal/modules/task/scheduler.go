@@ -23,7 +23,9 @@ type SchedulerStats struct {
 // creates occurrence windows from loop triggers, applies the admission
 // gates, claims pending occurrences and emits one kick per iteration.
 type Scheduler struct {
-	Store         *Store
+	Store *Store
+	// Paused, when set and true, skips the tick (module upgrade window).
+	Paused        func(ctx context.Context) bool
 	Leases        *lease.Store
 	Holder        string
 	Clock         func() time.Time
@@ -174,6 +176,9 @@ func (s *Scheduler) Run(ctx context.Context) {
 // Tick runs one scheduler pass. It is a no-op when another instance holds
 // the taskforge:write lease.
 func (s *Scheduler) Tick(ctx context.Context) (SchedulerStats, error) {
+	if s.Paused != nil && s.Paused(ctx) {
+		return SchedulerStats{}, nil
+	}
 	stats := SchedulerStats{}
 	if s.Leases != nil {
 		ok, err := s.Leases.Acquire(ctx, lease.ScopeTaskForgeScheduler, s.Holder, s.LeaseTTL)
