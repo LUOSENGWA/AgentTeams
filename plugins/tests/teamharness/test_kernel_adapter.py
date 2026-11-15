@@ -48,6 +48,21 @@ class _Stub(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
+    def _find_task(self, tid: str) -> dict[str, Any]:
+        """Unified task lookup: task_by_id, then created_tasks, then a
+        default planned task (mirrors the service where both stores would
+        be one table)."""
+        task = self.server.task_by_id.get(tid)
+        if task is None:
+            task = self.server.created_tasks.get(tid)
+        if task is None:
+            task = _task("planned")
+        return dict(task)
+
+    def _store_task(self, tid: str, task: dict[str, Any]) -> None:
+        self.server.created_tasks[tid] = task
+        self.server.task_by_id.pop(tid, None)
+
     def do_GET(self) -> None:
         self._record()
         if self.path == "/api/v1/projects/p1":
@@ -70,12 +85,13 @@ class _Stub(BaseHTTPRequestHandler):
             if single is not None:
                 self._send(200, single)
                 return
-        if self.path == "/api/v1/tasks/t1":
-            self._send(200, _task("submitted"))
-            return
         created = getattr(self.server, "created_tasks", {}).get(self.path.rsplit("/", 1)[-1])
         if created is not None:
             self._send(200, created)
+            return
+        if self.path == "/api/v1/tasks/t1":
+            # Legacy convenience default for tests that seed no store.
+            self._send(200, _task("submitted"))
             return
         self._send(404, {"error": {"code": "not_found"}})
 
@@ -92,22 +108,27 @@ class _Stub(BaseHTTPRequestHandler):
             self._send(201, task)
             return
         if path.endswith("/assign"):
-            payload = json.loads(body or b"{}")
+            # Real-service contract: /assign is a state transition only
+            # (planned/prepared -> assigned); it does NOT persist the
+            # assignee from the body.  Assignee changes go through
+            # /reassign or the create body.
             tid = path.split("/")[-2]
-            task = dict(self.server.created_tasks.get(tid) or _task("assigned"))
+            task = self._find_task(tid)
             task["id"] = tid
             task["status"] = "assigned"
-            task["assignee_id"] = payload.get("assignee_id", task.get("assignee_id", ""))
-            self.server.created_tasks[tid] = task
+            self._store_task(tid, task)
             self._send(200, task)
             return
         if path.endswith("/reassign"):
+            # Real-service contract: /reassign persists the assignee with
+            # version CAS and leaves the state unchanged (works from any
+            # non-terminal state, including planned).
             payload = json.loads(body or b"{}")
             tid = path.split("/")[-2]
-            task = dict(self.server.task_by_id.get(tid) or _task("assigned"))
+            task = self._find_task(tid)
             task["id"] = tid
             task["assignee_id"] = payload.get("assignee_id", task.get("assignee_id", ""))
-            self.server.task_by_id[tid] = task
+            self._store_task(tid, task)
             self._send(200, task)
             return
         if path == "/api/v1/tasks/t1/claim":
@@ -227,6 +248,19 @@ def test_delegate_existing_assigned_different_assignee_reassigns(stub: Any) -> N
     assert paths == ["/api/v1/tasks/t1/reassign"]  # kernel reassign path, not /assign
     body = json.loads(next(c for c in stub.calls if c["path"] == "/api/v1/tasks/t1/reassign")["body"])
     assert body["assignee_id"] == "w9"
+
+
+def test_delegate_existing_planned_without_assignee_reassigns_then_assigns(stub: Any) -> None:
+    # Degraded plan_dag creates nodes without an assignee; /assign alone
+    # would transition state but never persist the assignee (kernel
+    # contract: assign is a state move only).  The adapter must therefore
+    # /reassign first (works from planned, state unchanged), then /assign.
+    stub.task_by_id["t1"] = {"id": "t1", "project_uid": "p1", "title": "t1", "status": "planned"}
+    out = _taskflow("delegate_task", {"taskId": "t1", "projectId": "p1", "assignedTo": "w9", "title": "again"}, role="leader")
+    assert out and out["ok"]
+    assert out["task"]["status"] == "assigned" and out["task"]["assigned_to"] == "w9"
+    paths = [c["path"] for c in stub.calls if c["method"] == "POST"]
+    assert paths == ["/api/v1/tasks/t1/reassign", "/api/v1/tasks/t1/assign"]
 
 
 def test_delegate_existing_submitted_is_invalid_transition(stub: Any) -> None:
