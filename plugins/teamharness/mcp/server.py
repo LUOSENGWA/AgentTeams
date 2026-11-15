@@ -263,24 +263,28 @@ def _plugin_version() -> str:
     hard-coding the version in the server entry point.
     """
     root = Path(__file__).resolve().parents[1]
-    plugin_json = root / "plugin.json"
-    try:
-        data = json.loads(plugin_json.read_text(encoding="utf-8"))
-        version = str(data.get("version") or "").strip()
-        if version:
-            return version
-    except (OSError, ValueError, TypeError):
-        pass
-    plugin_yaml = root / "plugin.yaml"
-    try:
-        for line in plugin_yaml.read_text(encoding="utf-8").splitlines():
-            stripped = line.strip()
-            if stripped.startswith("version:"):
-                version = stripped.split(":", 1)[1].strip()
-                if version:
-                    return version
-    except OSError:
-        pass
+    # Bundle layout: <root>/mcp/server.py + <root>/plugin.yaml.
+    # QwenPaw installed layout: <root>/teamharness/mcp/server.py +
+    # <root>/plugin.json, so the manifest sits one level above the code root.
+    for candidate in (root, root.parent):
+        plugin_json = candidate / "plugin.json"
+        try:
+            data = json.loads(plugin_json.read_text(encoding="utf-8"))
+            version = str(data.get("version") or "").strip()
+            if version:
+                return version
+        except (OSError, ValueError, TypeError):
+            pass
+        plugin_yaml = candidate / "plugin.yaml"
+        try:
+            for line in plugin_yaml.read_text(encoding="utf-8").splitlines():
+                stripped = line.strip()
+                if stripped.startswith("version:"):
+                    version = stripped.split(":", 1)[1].strip()
+                    if version:
+                        return version
+        except OSError:
+            pass
     return "0.1.0"
 
 
