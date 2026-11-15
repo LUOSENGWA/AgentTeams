@@ -62,6 +62,10 @@ func newTaskStore(t *testing.T) (*task.Store, *sql.DB) {
 	for _, stmt := range []string{
 		"DELETE FROM tasks", "DELETE FROM task_events", "DELETE FROM task_dependencies",
 		"DELETE FROM approvals", "DELETE FROM ops.audit_events", "DELETE FROM ops.idempotency_keys",
+		// Per-role background leases (taskforge:scheduler/scanner/notify) are
+		// shared ops state; a leftover unexpired row would block the next
+		// test's fake clock from acquiring it.
+		"DELETE FROM ops.runtime_leases",
 	} {
 		if _, err := work.ExecContext(ctx, stmt); err != nil {
 			t.Fatalf("clean %q: %v", stmt, err)
