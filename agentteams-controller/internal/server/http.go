@@ -75,6 +75,9 @@ type ServerDeps struct {
 	// WorkflowSync, when set, mirrors project meta writes into the task
 	// module (W2 dual-write).
 	WorkflowSync WorkflowSyncFunc
+	// TaskSync, when set, mirrors the project/task projection into the task
+	// module (T4b task dual-write, slice A; nil disables it).
+	TaskSync TaskSyncFunc
 	// WorkflowRead, when set, serves the workflow graph from the task module
 	// DB projection (W3 read cutover) with meta fallback.
 	WorkflowRead WorkflowReadFunc
@@ -357,6 +360,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("POST /api/v1/runtime/matrix/events/{key}/execution", mw.Authenticate(http.HandlerFunc(workerMatrix.UpdateExecution)))
 	projh.taskAssigned = s.coordination.wakeRunner
 	projh.SetWorkflowSync(deps.WorkflowSync)
+	projh.SetTaskSync(deps.TaskSync)
 	projh.SetWorkflowRead(deps.WorkflowRead)
 	projh.SetMetaWritePolicy(deps.TaskForgeDualWriteRequired, deps.TaskForgeStopMetaWrites)
 	if deps.APIReader != nil {
