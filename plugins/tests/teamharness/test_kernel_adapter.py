@@ -50,6 +50,15 @@ class _Stub(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         self._record()
+        if self.path == "/api/v1/projects/p1":
+            self._send(200, self.server.project or {"project_uid": "p1", "name": "P1", "status": "active", "owner_team_id": "team-a"})
+            return
+        if self.path == "/api/v1/projects/missing":
+            self._send(404, {"error": {"code": "project_not_found"}})
+            return
+        if self.path.startswith("/api/v1/tasks?"):
+            self._send(200, {"tasks": getattr(self.server, "task_list", [])})
+            return
         if self.path == "/api/v1/tasks/t1/reviews":
             self._send(200, {"review": {"verdict": "pass", "reviewer": "critic"}})
             return
@@ -58,6 +67,10 @@ class _Stub(BaseHTTPRequestHandler):
             return
         if self.path == "/api/v1/tasks/t1":
             self._send(200, _task("submitted"))
+            return
+        created = getattr(self.server, "created_tasks", {}).get(self.path.rsplit("/", 1)[-1])
+        if created is not None:
+            self._send(200, created)
             return
         self._send(404, {"error": {"code": "not_found"}})
 
@@ -69,10 +82,19 @@ class _Stub(BaseHTTPRequestHandler):
             task = _task("planned")
             task["id"] = payload.get("id", task["id"])
             task["project_uid"] = payload.get("project_uid", "")
+            task["assignee_id"] = payload.get("assignee_id", "")
+            self.server.created_tasks[task["id"]] = task
             self._send(201, task)
             return
-        if path == "/api/v1/tasks/t1/assign":
-            self._send(200, _task("assigned"))
+        if path.endswith("/assign"):
+            payload = json.loads(body or b"{}")
+            tid = path.split("/")[-2]
+            task = dict(self.server.created_tasks.get(tid) or _task("assigned"))
+            task["id"] = tid
+            task["status"] = "assigned"
+            task["assignee_id"] = payload.get("assignee_id", task.get("assignee_id", ""))
+            self.server.created_tasks[tid] = task
+            self._send(200, task)
             return
         if path == "/api/v1/tasks/t1/claim":
             self._send(200, _task("in_progress"))
@@ -121,6 +143,9 @@ def _task(status: str) -> dict[str, Any]:
 def stub(monkeypatch: pytest.MonkeyPatch):
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Stub)
     server.calls = []
+    server.project = None
+    server.task_list = []
+    server.created_tasks = {}
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     monkeypatch.setenv("AGENTTEAMS_KERNEL_TASKFORGE", "1")
@@ -154,13 +179,23 @@ def test_check_task(stub: Any) -> None:
 
 
 def test_delegate_task_creates_and_assigns(stub: Any) -> None:
-    out = _taskflow("delegate_task", {"taskId": "t1", "projectId": "p1", "assignedTo": "w1", "title": "do it"}, role="leader")
-    assert out and out["ok"] and out["task"]["task_id"] == "t1"
+    out = _taskflow("delegate_task", {"taskId": "tx", "projectId": "p1", "assignedTo": "w1", "title": "do it"}, role="leader")
+    assert out and out["ok"] and out["task"]["task_id"] == "tx"
     paths = [c["path"] for c in stub.calls]
-    assert "/api/v1/tasks" in paths and "/api/v1/tasks/t1/assign" in paths
+    assert "/api/v1/tasks" in paths and "/api/v1/tasks/tx/assign" in paths
     created = next(c for c in stub.calls if c["path"] == "/api/v1/tasks")
     body = json.loads(created["body"])
-    assert body["id"] == "t1" and body["project_uid"] == "p1" and body["assignee_id"] == "w1"
+    assert body["id"] == "tx" and body["project_uid"] == "p1" and body["assignee_id"] == "w1"
+
+
+def test_delegate_task_existing_task_assigns_only(stub: Any) -> None:
+    out = _taskflow("delegate_task", {"taskId": "t1", "projectId": "p1", "assignedTo": "w9", "title": "again"}, role="leader")
+    assert out and out["ok"] and out["task"]["task_id"] == "t1"
+    paths = [c["path"] for c in stub.calls]
+    assert "/api/v1/tasks" not in paths  # no re-create: kernel POST is not idempotent
+    assert "/api/v1/tasks/t1/assign" in paths
+    assign = next(c for c in stub.calls if c["path"] == "/api/v1/tasks/t1/assign")
+    assert json.loads(assign["body"])["assignee_id"] == "w9"
 
 
 def test_ack_claims_then_reads(stub: Any) -> None:
@@ -204,3 +239,93 @@ def test_conflict_maps_to_tool_error(stub: Any) -> None:
     out = kernel_adapter.taskflow({"action": "cancel_task", "payload": {"taskId": "conflict"}}, "cancel_task", {"taskId": "conflict", "reason": "x"}, "leader")
     assert out is not None and out["ok"] is False
     assert out["code"] == "cancellation_conflict"
+
+
+def _projectflow(action: str, payload: dict[str, Any]) -> dict[str, Any]:
+    return kernel_adapter.projectflow({"action": action, "payload": payload}, action, payload)
+
+
+def _task_row(task_id: str, status: str, assignee: str = "") -> dict[str, Any]:
+    return {"id": task_id, "project_uid": "p1", "title": task_id, "status": status, "assignee_id": assignee}
+
+
+def test_plan_dag_degraded_reconciles_and_reports_ready(stub: Any) -> None:
+    stub.task_list = [_task_row("t1", "completed", "w1"), _task_row("t2", "assigned", "w2")]
+    out = _projectflow("plan_dag", {
+        "projectId": "p1",
+        "tasks": [
+            {"taskId": "t1", "title": "one", "description": "d1"},
+            {"taskId": "t2", "title": "two", "dependsOn": ["t1"]},
+            {"taskId": "t3", "title": "three", "dependsOn": ["t2"], "assignedTo": "w3"},
+        ],
+    })
+    assert out and out["ok"] and out["remote"] is True and out["degraded"] is True
+    assert "dependency endpoint" in out["degradedReason"]
+    project = out["project"]
+    assert project["plan_type"] == "dag" and project["status"] == "active" and project["team_id"] == "team-a"
+    by_id = {t["task_id"]: t for t in project["tasks"]}
+    assert by_id["t1"]["status"] == "completed" and by_id["t1"]["assigned_to"] == "w1"
+    assert by_id["t2"]["status"] == "assigned" and by_id["t2"]["assigned_to"] == "w2"
+    assert by_id["t3"]["status"] == "assigned" and by_id["t3"]["assigned_to"] == "w3"  # created + assigned
+    assert [t["task_id"] for t in out["readyNodes"]] == ["t2"]  # t3 waits on t2 (assigned, not completed)
+    creates = [c for c in stub.calls if c["method"] == "POST" and c["path"] == "/api/v1/tasks"]
+    assert len(creates) == 1  # only t3 was missing remotely
+    body = json.loads(creates[0]["body"])
+    assert body["id"] == "t3" and body["project_uid"] == "p1" and body["title"] == "three" and body["assignee_id"] == "w3"
+    assert "/api/v1/tasks/t3/assign" in [c["path"] for c in stub.calls]
+
+
+def test_plan_dag_invalid_graph_fails_fast(stub: Any) -> None:
+    out = _projectflow("plan_dag", {
+        "projectId": "p1",
+        "tasks": [{"taskId": "t1", "title": "one", "dependsOn": ["ghost"]}],
+    })
+    assert out is not None and out["ok"] is False and out["code"] == "invalid_request"
+    assert not any(c["method"] == "POST" for c in stub.calls)  # no remote writes on a bad plan
+
+
+def test_plan_dag_missing_project_is_kernel_error(stub: Any) -> None:
+    out = _projectflow("plan_dag", {"projectId": "missing", "tasks": [{"taskId": "t1", "title": "one"}]})
+    assert out is not None and out["ok"] is False
+    assert out["code"] == "taskforge_error" and out.get("status") == 404
+
+
+def test_ready_nodes_with_plan_overlays_remote(stub: Any) -> None:
+    stub.task_list = [_task_row("t1", "completed"), _task_row("t2", "assigned", "w2"), _task_row("t3", "planned")]
+    out = _projectflow("ready_nodes", {
+        "projectId": "p1",
+        "tasks": [
+            {"taskId": "t1", "title": "one"},
+            {"taskId": "t2", "title": "two", "dependsOn": ["t1"]},
+            {"taskId": "t3", "title": "three", "dependsOn": ["t1"]},
+        ],
+    })
+    assert out and out["ok"] and out["degraded"] is True
+    assert [t["task_id"] for t in out["readyNodes"]] == ["t2", "t3"]
+    assert not any(c["method"] == "POST" for c in stub.calls)  # read-only
+
+
+def test_ready_nodes_without_plan_reports_empty(stub: Any) -> None:
+    stub.task_list = [_task_row("t1", "planned"), _task_row("t2", "in_progress", "w1")]
+    out = _projectflow("ready_nodes", {"projectId": "p1"})
+    assert out and out["ok"] and out["degraded"] is True
+    assert out["readyNodes"] == []
+    assert "dependency graph" in out["degradedReason"]
+    by_id = {t["task_id"]: t for t in out["project"]["tasks"]}
+    assert by_id["t2"]["status"] == "in_progress" and by_id["t2"]["assigned_to"] == "w1"
+
+
+def test_status_mapping_revision_maps_to_submitted(stub: Any) -> None:
+    stub.task_list = [_task_row("t1", "revision")]
+    out = _projectflow("ready_nodes", {"projectId": "p1", "tasks": [{"taskId": "t1", "title": "one"}]})
+    assert out and out["ok"]
+    assert out["project"]["tasks"][0]["status"] == "submitted"
+
+
+def test_kernel_project_pause_gates_ready_nodes(stub: Any) -> None:
+    stub.project = {"project_uid": "p1", "name": "P1", "status": "paused", "owner_team_id": "team-a"}
+    stub.task_list = [_task_row("t1", "planned")]
+    out = _projectflow("ready_nodes", {"projectId": "p1", "tasks": [{"taskId": "t1", "title": "one"}]})
+    assert out and out["ok"]
+    assert out["readyNodes"] == []  # non-active project has no ready nodes
+
