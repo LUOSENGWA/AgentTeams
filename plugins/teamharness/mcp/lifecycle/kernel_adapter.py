@@ -6,11 +6,15 @@ call the controller gateway (``/api/v1``) instead of reading/writing
 unchanged for Agents; this module only maps them to the kernel HTTP surface
 and shapes the responses back into the TeamHarness tool-result envelope.
 
-The adapter is intentionally a first slice: taskflow actions used by the
-normal Leader/Worker loop and the project create/accept/complete actions are
-covered.  Project plans/DAG/loops and report_progress have no kernel
-endpoint yet and fail with a typed ``unsupported_remote_action`` error rather
-than silently falling back to local meta writes.
+The adapter covers the taskflow actions used by the normal Leader/Worker
+loop, the project create/accept/complete/pause/resume actions, and a
+degraded ``plan_dag`` / ``ready_nodes`` pair: the kernel task module has no
+plan or dependency-graph endpoint, so the DAG structure is validated and
+evaluated locally from the plan the agent supplies while per-task state is
+reconciled with (and overlaid from) the kernel.  Project loops and
+report_progress still have no kernel mapping and fail with a typed
+``unsupported_remote_action`` error rather than silently falling back to
+local meta writes.
 """
 from __future__ import annotations
 
@@ -151,6 +155,20 @@ def _taskflow_delegate(payload: dict[str, Any], role: str, room: str) -> dict[st
         return _error("taskflow", "delegate_task", "taskId and projectId are required")
     assigned = str(payload.get("assignedTo") or payload.get("assigned_to") or "").strip()
     client = _client()
+    existing = None
+    try:
+        existing = client.get(f"/api/v1/tasks/{task_id}")
+    except TaskForgeError as exc:
+        if exc.status != 404:
+            raise
+    if existing is not None:
+        # The degraded plan_dag may have created this task already; the
+        # kernel's POST /tasks is not idempotent for an existing id, so a
+        # replayed delegate only (re)assigns instead of re-creating.
+        if assigned:
+            client.post(f"/api/v1/tasks/{task_id}/assign", {"assignee_type": "worker", "assignee_id": assigned})
+            existing = _get_task(client, task_id)
+        return {"ok": True, "tool": "taskflow", "action": "delegate_task", "task": _task_view(existing, room), "synced": True, "remote": True}
     body = {
         "id": task_id,
         "project_uid": project_id,
@@ -321,6 +339,204 @@ def _project_action(action: str, payload: dict[str, Any]) -> dict[str, Any] | No
     return {"ok": True, "tool": "projectflow", "action": f"{action}_project", "project": project, "remote": True}
 
 
+# -- degraded plan_dag / ready_nodes ---------------------------------------
+#
+# The kernel task module has no plan or dependency-graph endpoint (K1/K2 in
+# FACTS/DAG-LOOP.md): there is no batch plan write and no public endpoint
+# exposing task dependencies.  This degraded slice therefore (a) validates
+# and evaluates the DAG locally with the same rules the file-backed path
+# uses, (b) reconciles every planned task against the kernel one by one
+# (create when missing), and (c) overlays the authoritative remote task
+# status onto the local structure.  Nothing is written to local meta state.
+#
+# Kernel -> TeamHarness status mapping: planned/prepared/assigned/
+# in_progress/submitted/completed/cancelled map 1:1 (prepared degrades to
+# planned, which TeamHarness treats as equally assignable); "revision" maps
+# to "submitted" (TeamHarness has no revision status; a rejected submission
+# stays submitted until re-reviewed).  Unknown statuses pass through.
+#
+# The kernel's POST /tasks is a plain insert (agentteams-service store.go:
+# Store.Create) -- not idempotent for an existing task id -- so plan_dag only
+# creates tasks missing remotely and delegate_task treats an existing task
+# as create-or-assign (GET first).  plan_dag replays stay safe because the
+# second run sees the tasks it created on the first.
+_KERNEL_TO_TH_STATUS = {
+    "planned": "planned",
+    "prepared": "planned",
+    "assigned": "assigned",
+    "in_progress": "in_progress",
+    "submitted": "submitted",
+    "completed": "completed",
+    "revision": "submitted",
+    "cancelled": "cancelled",
+}
+
+_DEGRADED_PLAN_REASON = (
+    "kernel task module has no plan/dependency endpoint; DAG structure "
+    "validated locally, tasks reconciled one by one with the kernel, "
+    "remote statuses overlaid (K1/K2 gap)"
+)
+
+
+def _map_status(status: Any) -> str:
+    key = str(status or "").strip()
+    return _KERNEL_TO_TH_STATUS.get(key, key)
+
+
+def _remote_project(client: TaskForgeClient, project_id: str) -> dict[str, Any]:
+    project = client.get(f"/api/v1/projects/{project_id}")
+    if not isinstance(project, dict) or not project:
+        raise ValueError(f"project {project_id!r} returned an empty view from the kernel")
+    return project
+
+
+def _remote_tasks_by_id(client: TaskForgeClient, project_id: str) -> dict[str, dict[str, Any]]:
+    listed = client.get("/api/v1/tasks", {"project_uid": project_id})
+    tasks = listed.get("tasks")
+    tasks = tasks if isinstance(tasks, list) else []
+    by_id: dict[str, dict[str, Any]] = {}
+    for task in tasks:
+        if isinstance(task, dict):
+            by_id[str(task.get("id") or task.get("task_id") or "")] = task
+    return by_id
+
+
+def _plan_dag_view(project_id: str, payload: dict[str, Any], remote_project: dict[str, Any], tasks: list[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        "project_id": project_id,
+        "title": str(remote_project.get("name") or payload.get("title") or project_id),
+        "status": str(remote_project.get("status") or "active"),
+        "team_id": str(remote_project.get("owner_team_id") or payload.get("teamId") or payload.get("team_id") or ""),
+        "plan_type": "dag",
+        "tasks": tasks,
+    }
+
+
+def _overlay_remote(tasks: list[dict[str, Any]], remote_tasks: dict[str, dict[str, Any]]) -> None:
+    for task in tasks:
+        remote = remote_tasks.get(str(task.get("task_id") or ""))
+        if remote is None:
+            task["status"] = "planned"
+            continue
+        task["status"] = _map_status(remote.get("status") or "planned")
+        task["assigned_to"] = str(remote.get("assignee_id") or task.get("assigned_to") or "")
+
+
+def _projectflow_plan_dag(arguments: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
+    from mcp.project import state as project_state
+
+    project_id = str(payload.get("projectId") or payload.get("project_id") or "").strip()
+    if not project_id:
+        return _error("projectflow", "plan_dag", "projectId is required")
+    raw_tasks = payload.get("tasks")
+    if not isinstance(raw_tasks, list):
+        return _error("projectflow", "plan_dag", "tasks must be a list", code="invalid_request")
+    try:
+        planned = project_state._normalize_tasks(raw_tasks, {})
+        project_state._validate_task_graph(planned)
+    except ValueError as exc:
+        return _error("projectflow", "plan_dag", str(exc), code="invalid_request")
+    raw_by_id = {
+        str(task.get("taskId") or task.get("task_id") or ""): task
+        for task in raw_tasks
+        if isinstance(task, dict)
+    }
+    client = _client()
+    remote_project = _remote_project(client, project_id)
+    remote_tasks = _remote_tasks_by_id(client, project_id)
+    for task in planned:
+        task_id = str(task["task_id"])
+        if task_id in remote_tasks:
+            continue
+        raw = raw_by_id.get(task_id, {})
+        assignee = str(raw.get("assignedTo") or raw.get("assigned_to") or "").strip()
+        body: dict[str, Any] = {
+            "id": task_id,
+            "project_uid": project_id,
+            "title": task["title"],
+            "description": str(raw.get("description") or ""),
+        }
+        if assignee:
+            body["assignee_type"] = "worker"
+            body["assignee_id"] = assignee
+        created = client.post("/api/v1/tasks", body)
+        if assignee:
+            # Mirror delegate_task: the create call persists the assignee
+            # fields but stays planned; /assign performs the transition.
+            client.post(f"/api/v1/tasks/{task_id}/assign", {"assignee_type": "worker", "assignee_id": assignee})
+            created = _get_task(client, task_id)
+        remote_tasks[task_id] = created if isinstance(created, dict) and created else {}
+    _overlay_remote(planned, remote_tasks)
+    project_view = _plan_dag_view(project_id, payload, remote_project, planned)
+    return {
+        "ok": True,
+        "tool": "projectflow",
+        "action": "plan_dag",
+        "project": project_view,
+        "readyNodes": project_state._ready_nodes(project_view),
+        "remote": True,
+        "degraded": True,
+        "degradedReason": _DEGRADED_PLAN_REASON,
+    }
+
+
+def _projectflow_ready_nodes(payload: dict[str, Any]) -> dict[str, Any]:
+    from mcp.project import state as project_state
+
+    project_id = str(payload.get("projectId") or payload.get("project_id") or "").strip()
+    if not project_id:
+        return _error("projectflow", "ready_nodes", "projectId is required")
+    client = _client()
+    remote_project = _remote_project(client, project_id)
+    remote_tasks = _remote_tasks_by_id(client, project_id)
+    raw_tasks = payload.get("tasks")
+    reason = _DEGRADED_PLAN_REASON
+    if isinstance(raw_tasks, list) and raw_tasks:
+        try:
+            planned = project_state._normalize_tasks(raw_tasks, {})
+            project_state._validate_task_graph(planned)
+        except ValueError as exc:
+            return _error("projectflow", "ready_nodes", str(exc), code="invalid_request")
+        _overlay_remote(planned, remote_tasks)
+        project_view = _plan_dag_view(project_id, payload, remote_project, planned)
+        return {
+            "ok": True,
+            "tool": "projectflow",
+            "action": "ready_nodes",
+            "project": project_view,
+            "readyNodes": project_state._ready_nodes(project_view),
+            "remote": True,
+            "degraded": True,
+            "degradedReason": reason,
+        }
+    # No plan structure supplied: the kernel cannot be asked for it (K1),
+    # so readiness cannot be computed; report the remote tasks only.
+    tasks_view = [
+        {
+            "task_id": str(task.get("id") or task.get("task_id") or ""),
+            "title": str(task.get("title") or ""),
+            "status": _map_status(task.get("status") or "planned"),
+            "assigned_to": str(task.get("assignee_id") or ""),
+            "depends_on": [],
+        }
+        for task in remote_tasks.values()
+    ]
+    project_view = _plan_dag_view(project_id, payload, remote_project, tasks_view)
+    return {
+        "ok": True,
+        "tool": "projectflow",
+        "action": "ready_nodes",
+        "project": project_view,
+        "readyNodes": [],
+        "remote": True,
+        "degraded": True,
+        "degradedReason": reason
+        + "; no plan tasks supplied and the kernel does not expose the "
+        "dependency graph, so readyNodes is empty -- pass the plan tasks "
+        "(with depends_on) to compute readiness",
+    }
+
+
 def projectflow(arguments: dict[str, Any], action: str, payload: dict[str, Any]) -> dict[str, Any] | None:
     if not enabled():
         return None
@@ -330,6 +546,8 @@ def projectflow(arguments: dict[str, Any], action: str, payload: dict[str, Any])
         "complete_project": lambda: _project_action("complete", payload),
         "pause_project": lambda: _project_action("pause", payload),
         "resume_project": lambda: _project_action("resume", payload),
+        "plan_dag": lambda: _projectflow_plan_dag(arguments, payload),
+        "ready_nodes": lambda: _projectflow_ready_nodes(payload),
     }
     handler = handlers.get(action)
     if handler is None:
