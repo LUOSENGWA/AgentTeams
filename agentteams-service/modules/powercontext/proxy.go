@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -27,42 +28,108 @@ type ActorScopes interface {
 
 // Proxy forwards a bounded set of internal paths to the PowerContext UDS.
 type Proxy struct {
-	Socket        string
-	ScopeGuard    ScopeGuard
-	ActorScopes   ActorScopes
-	RequireActor  bool
-	Token         string
-	Timeout       time.Duration
-	MaxBody       int
-	MaxResponse   int64
-	clientOnce    sync.Once
-	client        *http.Client
+	Socket       string
+	ScopeGuard   ScopeGuard
+	ActorScopes  ActorScopes
+	RequireActor bool
+	Token        string
+	Timeout      time.Duration
+	MaxBody      int
+	MaxResponse  int64
+	clientOnce   sync.Once
+	client       *http.Client
 }
 
 type route struct {
-	method, internal, upstream string
+	method  string
+	pattern []string // "{name}" segments are parameters
+	up      []string
 }
 
+// proxyRoutes is the kernel's internal projection of the PC Server surface
+// documented in 52 §7: scopes, memory entries, artifacts, candidates,
+// context, handoff and capabilities. Every route is exact-method + exact
+// segment shape (no prefix or wildcard catch-all); the upstream path is
+// rebuilt from the same parameters.
 var proxyRoutes = []route{
-	{http.MethodGet, "/internal/v1/mem/scopes", "/v1/scopes"},
-	{http.MethodPost, "/internal/v1/mem/scopes", "/v1/scopes"},
-	{http.MethodPost, "/internal/v1/mem/search", "/v1/atomic-memory/search"},
-	{http.MethodPost, "/internal/v1/mem/context/prepare", "/v1/context/prepare"},
-	{http.MethodPost, "/internal/v1/mem/context/bootstrap", "/v1/context/bootstrap"},
-	{http.MethodPost, "/internal/v1/mem/work/handoffs/prepare-current", "/v1/work/handoffs/prepare-current"},
-	{http.MethodPost, "/internal/v1/mem/work/handoffs/acknowledge", "/v1/work/handoffs/acknowledge"},
-	{http.MethodPost, "/internal/v1/mem/work/handoffs/continue", "/v1/handoff/continue"},
+	{http.MethodGet, seg("/internal/v1/mem/scopes"), seg("/v1/scopes")},
+	{http.MethodPost, seg("/internal/v1/mem/scopes"), seg("/v1/scopes")},
+	{http.MethodGet, seg("/internal/v1/mem/scopes/{scope_id}"), seg("/v1/scopes/{scope_id}")},
+	{http.MethodPost, seg("/internal/v1/mem/scopes/{scope_id}/artifacts"), seg("/v1/scopes/{scope_id}/artifacts")},
+	{http.MethodGet, seg("/internal/v1/mem/scopes/{scope_id}/artifacts/{family}"), seg("/v1/scopes/{scope_id}/artifacts/{family}")},
+	{http.MethodGet, seg("/internal/v1/mem/scopes/{scope_id}/artifacts/{family}/{artifact_id}"), seg("/v1/scopes/{scope_id}/artifacts/{family}/{artifact_id}")},
+	{http.MethodGet, seg("/internal/v1/mem/scopes/{scope_id}/artifacts/{family}/{artifact_id}/revisions"), seg("/v1/scopes/{scope_id}/artifacts/{family}/{artifact_id}/revisions")},
+	{http.MethodGet, seg("/internal/v1/mem/scopes/{scope_id}/artifacts/{family}/{artifact_id}/tags"), seg("/v1/scopes/{scope_id}/artifacts/{family}/{artifact_id}/tags")},
+	{http.MethodPost, seg("/internal/v1/mem/search"), seg("/v1/atomic-memory/search")},
+	{http.MethodPost, seg("/internal/v1/mem/memory/search"), seg("/v1/memory/search")},
+	{http.MethodPost, seg("/internal/v1/mem/memory/remember"), seg("/v1/memory/remember")},
+	{http.MethodPost, seg("/internal/v1/mem/memory/entries/list"), seg("/v1/memory/entries/list")},
+	{http.MethodPost, seg("/internal/v1/mem/memory/entries/get"), seg("/v1/memory/entries/get")},
+	{http.MethodPost, seg("/internal/v1/mem/candidates/list"), seg("/v1/candidates/list")},
+	{http.MethodPost, seg("/internal/v1/mem/candidates/get"), seg("/v1/candidates/get")},
+	{http.MethodPost, seg("/internal/v1/mem/candidates/history"), seg("/v1/candidates/history")},
+	{http.MethodPost, seg("/internal/v1/mem/context/prepare"), seg("/v1/context/prepare")},
+	{http.MethodPost, seg("/internal/v1/mem/context/bootstrap"), seg("/v1/context/bootstrap")},
+	{http.MethodPost, seg("/internal/v1/mem/context/check"), seg("/v1/context/check")},
+	{http.MethodGet, seg("/internal/v1/mem/capabilities"), seg("/v1/capabilities")},
+	{http.MethodPost, seg("/internal/v1/mem/handoff/prepare"), seg("/v1/handoff/prepare")},
+	{http.MethodPost, seg("/internal/v1/mem/handoff/continue"), seg("/v1/handoff/continue")},
+	{http.MethodPost, seg("/internal/v1/mem/handoff/commit"), seg("/v1/handoff/commit")},
+	{http.MethodPost, seg("/internal/v1/mem/handoff/finalize"), seg("/v1/handoff/finalize")},
+	{http.MethodPost, seg("/internal/v1/mem/handoff/hint"), seg("/v1/handoff/hint")},
+	{http.MethodPost, seg("/internal/v1/mem/work/handoffs/prepare-current"), seg("/v1/work/handoffs/prepare-current")},
+	{http.MethodPost, seg("/internal/v1/mem/work/handoffs/acknowledge"), seg("/v1/work/handoffs/acknowledge")},
+	{http.MethodPost, seg("/internal/v1/mem/work/handoffs/continue"), seg("/v1/handoff/continue")},
 }
 
-func routeFor(r *http.Request) *route {
-	clean := r.URL.Path
+func seg(path string) []string {
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	return parts
+}
+
+// matchRoute returns the route and captured parameters, or nil.
+func matchRoute(method, path string) (*route, map[string]string) {
+	parts := seg(path)
 	for i := range proxyRoutes {
 		rt := &proxyRoutes[i]
-		if rt.method == r.Method && rt.internal == clean {
-			return rt
+		if rt.method != method || len(rt.pattern) != len(parts) {
+			continue
+		}
+		params := map[string]string{}
+		ok := true
+		for j, want := range rt.pattern {
+			got := parts[j]
+			if strings.HasPrefix(want, "{") && strings.HasSuffix(want, "}") {
+				if got == "" {
+					ok = false
+					break
+				}
+				params[strings.Trim(want, "{}")] = got
+				continue
+			}
+			if want != got {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			return rt, params
 		}
 	}
-	return nil
+	return nil, nil
+}
+
+// expandPath rebuilds the upstream path from captured parameters.
+func expandPath(up []string, params map[string]string) string {
+	parts := make([]string, len(up))
+	for i, seg := range up {
+		if strings.HasPrefix(seg, "{") && strings.HasSuffix(seg, "}") {
+			parts[i] = url.PathEscape(params[strings.Trim(seg, "{}")])
+			continue
+		}
+		parts[i] = seg
+	}
+	return "/" + strings.Join(parts, "/")
 }
 
 // upstreamErrorCode maps an upstream non-2xx status into the 11 frozen 58
@@ -111,7 +178,7 @@ func (p *Proxy) Handler() http.Handler {
 }
 
 func (p *Proxy) handle(w http.ResponseWriter, r *http.Request) {
-	rt := routeFor(r)
+	rt, params := matchRoute(r.Method, r.URL.Path)
 	if rt == nil {
 		httputil.WriteError(w, http.StatusNotFound, httputil.CodeNotFound, "route not found")
 		return
@@ -136,19 +203,32 @@ func (p *Proxy) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// Resolve the data scope for this call: path parameter wins (PC style
+	// /scopes/{scope_id}/...), otherwise the JSON body scope_id.
+	scopeID := params["scope_id"]
+	if scopeID == "" {
+		scopeID = asString(reqBody["scope_id"])
+	}
 	if p.ScopeGuard != nil {
-		if _, ok := reqBody["scope_id"]; !ok {
-			if rt.upstream != "/v1/scopes" {
+		switch rt.up[1] {
+		case "scopes":
+			if len(rt.up) == 2 && rt.method == http.MethodPost {
+				break // scope creation: no scope to guard yet
+			}
+		case "capabilities":
+			break // global capability report: no scope dimension
+			if scopeID == "" {
 				httputil.WriteError(w, http.StatusBadRequest, httputil.CodeInvalidRequest, "scope_id is required")
 				return
 			}
-		} else {
-			scope := asString(reqBody["scope_id"])
-			if scope == "" {
+		default:
+			if scopeID == "" {
 				httputil.WriteError(w, http.StatusBadRequest, httputil.CodeInvalidRequest, "scope_id is required")
 				return
 			}
-			ok, err := p.ScopeGuard.Exists(r.Context(), scope)
+		}
+		if scopeID != "" {
+			ok, err := p.ScopeGuard.Exists(r.Context(), scopeID)
 			if err != nil {
 				httputil.WriteError(w, http.StatusInternalServerError, httputil.CodeInternal, "scope lookup failed")
 				return
@@ -170,24 +250,22 @@ func (p *Proxy) handle(w http.ResponseWriter, r *http.Request) {
 			httputil.WriteError(w, http.StatusInternalServerError, httputil.CodeInternal, "actor scopes unavailable")
 			return
 		}
-		scope, err := p.ActorScopes.ScopeForString(r.Context(), actorType, actorID)
-		if err != nil || scope == "" {
+		actorScope, err := p.ActorScopes.ScopeForString(r.Context(), actorType, actorID)
+		if err != nil || actorScope == "" {
 			httputil.WriteError(w, http.StatusForbidden, httputil.CodeForbidden, "actor is not anchored")
 			return
 		}
-		want := ""
-		if v, ok := reqBody["scope_id"]; ok {
-			want = asString(v)
-		}
+		want := scopeID
 		if want == "" {
-			want = scope
+			want = actorScope
 		}
-		if want != scope {
+		if want != actorScope {
 			httputil.WriteError(w, http.StatusForbidden, httputil.CodeForbidden, "actor does not own this scope")
 			return
 		}
 	}
-	u, err := url.Parse("http://unix" + rt.upstream)
+	upstreamPath := expandPath(rt.up, params)
+	u, err := url.Parse("http://unix" + upstreamPath)
 	if err != nil {
 		httputil.WriteError(w, http.StatusInternalServerError, httputil.CodeInternal, "proxy request failed")
 		return
