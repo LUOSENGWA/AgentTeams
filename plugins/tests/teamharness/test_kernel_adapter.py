@@ -98,6 +98,15 @@ class _Stub(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         body = self._record()
         path = self.path
+        if path == "/api/v1/tasks/bad400/attention":
+            # Service-shape 400 with a structured error code (G10: the
+            # adapter must forward the server's code, not mask it).
+            self._send(400, {"error": {"code": "invalid_request", "message": "options are invalid"}})
+            return
+        if path == "/api/v1/tasks/bad400plain/attention":
+            # 400 whose body carries no code field: fallback expected.
+            self._send(400, {"error": "plain text, no code field"})
+            return
         if path == "/api/v1/tasks":
             payload = json.loads(body or b"{}")
             task = _task("planned")
@@ -479,7 +488,9 @@ def test_plan_dag_invalid_graph_fails_fast(stub: Any) -> None:
 def test_plan_dag_missing_project_is_kernel_error(stub: Any) -> None:
     out = _projectflow("plan_dag", {"projectId": "missing", "tasks": [{"taskId": "t1", "title": "one"}]})
     assert out is not None and out["ok"] is False
-    assert out["code"] == "taskforge_error" and out.get("status") == 404
+    # G10: the adapter now forwards the server error code from the JSON
+    # body instead of masking it as generic taskforge_error.
+    assert out["code"] == "project_not_found" and out.get("status") == 404
 
 
 def test_ready_nodes_with_plan_overlays_remote(stub: Any) -> None:
@@ -557,3 +568,25 @@ def test_project_pause_resume_tag_teamharness_source(stub: Any) -> None:
         "path": "/api/v1/projects/p1/resume", "body": {"source": "teamharness"},
     }
 
+
+
+def test_attention_400_forwards_server_code(stub: Any) -> None:
+    out = kernel_adapter.taskflow(
+        {"action": "request_attention", "payload": {"taskId": "bad400", "kind": "decision"}},
+        "request_attention",
+        {"taskId": "bad400", "kind": "decision"},
+        "leader",
+    )
+    assert out is not None and out["ok"] is False
+    assert out["code"] == "invalid_request" and out["status"] == 400
+
+
+def test_attention_400_without_code_falls_back(stub: Any) -> None:
+    out = kernel_adapter.taskflow(
+        {"action": "request_attention", "payload": {"taskId": "bad400plain", "kind": "decision"}},
+        "request_attention",
+        {"taskId": "bad400plain", "kind": "decision"},
+        "leader",
+    )
+    assert out is not None and out["ok"] is False
+    assert out["code"] == "taskforge_error" and out["status"] == 400
