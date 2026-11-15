@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "id": "powercontext",
+  "version": "1.5.2.dev50+g1cb0e75db",
+  "source": {
+    "repo": "https://github.com/oceanbase/powercontext",
+    "commit": "1cb0e75d",
+    "kind": "wheel"
+  },
+  "protocol_version": "1",
+  "db_schema": "mem",
+  "kind": "module",
+  "transport": "uds",
+  "socket": "/run/agentteams/modules/powercontext/powercontext.sock",
+  "entrypoint": {
+    "command": "python",
+    "args": ["adapter.py"],
+    "working_directory": "."
+  },
+  "capabilities": [
+    "scope",
+    "atomic-memory",
+    "topic-memory",
+    "experience",
+    "profile",
+    "memory",
+    "artifact",
+    "source",
+    "handoff",
+    "prepared-context",
+    "bootstrap"
+  ],
+  "endpoints": {
+    "health": "/health/ready",
+    "ready": "/health/ready",
+    "api": "/v1"
+  }
+}
