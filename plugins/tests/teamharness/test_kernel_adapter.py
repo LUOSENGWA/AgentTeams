@@ -651,3 +651,17 @@ def test_report_progress_requires_worker_role(stub: Any) -> None:
     assert out and out["ok"] is False
     assert out["code"] == "invalid_role" and "requires worker" in out["error"]
     assert [c for c in stub.calls if c["method"] == "POST"] == []
+
+
+def test_error_code_mapping_u8() -> None:
+    # U8: kernel/21 codes map to the TeamHarness MCP error vocabulary.
+    m = kernel_adapter._translate_error_code
+    assert m("invalid_transition", "taskflow") == "illegal_transition"
+    assert m("review_not_passed", "taskflow") == "review_not_passed"
+    assert m("approval_required", "taskflow") == "approval_required"
+    assert m("frozen_unfreeze_requires_approval", "taskflow") == "frozen_unfreeze_requires_approval"
+    assert m("not_found", "taskflow") == "task_not_found"
+    assert m("not_found", "projectflow") == "project_not_found"
+    assert m("already_exists", "taskflow") == "task_already_exists"
+    assert m("already_exists", "projectflow") == "project_already_exists"
+    assert m("conflict_version", "taskflow") == "conflict_version"

@@ -33,6 +33,38 @@ from mcp.lifecycle.taskforge_client import (
 
 _WORKER_ROLES = {"worker", "remote-member"}
 
+# U8 (61 §3): kernel/21 HTTP error codes -> TeamHarness MCP error vocabulary
+# (contracts/error-codes.json). Codes without a counterpart stay verbatim so
+# callers still see a stable machine code.
+_TH_ERROR_CODE_MAP = {
+    "invalid_transition": "illegal_transition",
+    "terminal_state_immutable": "terminal_state_immutable",
+    "review_not_passed": "review_not_passed",
+    "self_review_forbidden": "self_review_forbidden",
+    "approval_required": "approval_required",
+    "frozen_unfreeze_requires_approval": "frozen_unfreeze_requires_approval",
+    "submission_identity_required": "submission_identity_required",
+    "submission_identity_mismatch": "submission_identity_mismatch",
+    "submission_conflict": "submission_conflict",
+    "cancellation_conflict": "cancellation_conflict",
+    "result_digest_mismatch": "result_digest_mismatch",
+    "result_status_mismatch": "result_status_mismatch",
+    "cancel_reason_required": "cancel_reason_required",
+    "attention_kind_invalid": "attention_kind_invalid",
+    "unknown_decision_class": "unknown_decision_class",
+}
+
+
+def _translate_error_code(code: str, tool: str) -> str:
+    """Map a kernel error code to the TeamHarness MCP vocabulary (U8)."""
+    if not code:
+        return code
+    if code == "not_found":
+        return "project_not_found" if tool == "projectflow" else "task_not_found"
+    if code == "already_exists":
+        return "project_already_exists" if tool == "projectflow" else "task_already_exists"
+    return _TH_ERROR_CODE_MAP.get(code, code)
+
 ENV_FLAG = "AGENTTEAMS_KERNEL_TASKFORGE"
 ENV_BASE = "AGENTTEAMS_CONTROLLER_URL"
 ENV_TOKEN = "AGENTTEAMS_AUTH_TOKEN"
@@ -129,9 +161,9 @@ def _call(tool: str, action: str, fn: Any) -> dict[str, Any] | None:
     except TaskForgeUnavailable as exc:
         return _error(tool, action, str(exc), code="taskforge_unavailable")
     except TaskForgeConflict as exc:
-        return _error(tool, action, str(exc), code=exc.code or "conflict_version", status=409)
+        return _error(tool, action, str(exc), code=_translate_error_code(exc.code or "conflict_version", tool), status=409)
     except TaskForgeError as exc:
-        return _error(tool, action, str(exc), code=getattr(exc, "code", None) or "taskforge_error", status=exc.status)
+        return _error(tool, action, str(exc), code=_translate_error_code(getattr(exc, "code", None) or "taskforge_error", tool), status=exc.status)
     except (OSError, ValueError) as exc:
         return _error(tool, action, str(exc), code="invalid_request")
 
