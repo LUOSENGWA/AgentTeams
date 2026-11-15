@@ -39,6 +39,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/module"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/notify"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/operations"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/opsqual"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/outbox"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/supervisor"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/uds"
@@ -77,6 +78,20 @@ func run(args []string) int {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	// ops-schema SQL (audit, idempotency, outbox) is schema-qualified with
+	// the schema named by the OPS DSN, the same schema migrations create
+	// the ops tables in. Parse it once at boot so a DSN without a database
+	// segment fails fast instead of misdirecting writes at runtime.
+	if cfg.OpsDSN != "" {
+		opsSchema, err := db.SchemaOf(cfg.OpsDSN)
+		if err != nil {
+			lg.Error("parse ops schema", "err", err)
+			return 1
+		}
+		opsqual.Set(opsSchema)
+		lg.Info("ops schema", "schema", opsSchema)
+	}
 
 	pools, err := db.OpenAll(ctx, cfg.ResDSN, cfg.OpsDSN, cfg.WorkDSN, cfg.CfgDSN)
 	if err != nil {

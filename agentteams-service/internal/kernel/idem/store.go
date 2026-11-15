@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/opsqual"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/resources"
 )
 
@@ -30,7 +31,11 @@ func NewSQLStore(db *sql.DB) *SQLStore {
 // Compile-time contract check (resources does not import idem, so no cycle).
 var _ resources.IdemStore = (*SQLStore)(nil)
 
-const selectSQL = "SELECT worker_name, request_hash, response_status, response_body, created_at, expires_at FROM ops.idempotency_keys WHERE idem_key = ? AND expires_at > ?"
+// selectSQL reads an unexpired idem row; the schema qualifier follows the
+// configured OPS_DSN schema (opsqual), never a hardcoded literal.
+func selectSQL() string {
+	return "SELECT worker_name, request_hash, response_status, response_body, created_at, expires_at FROM " + opsqual.Table("idempotency_keys") + " WHERE idem_key = ? AND expires_at > ?"
+}
 
 // scopedKey binds the client key to the authenticated principal. The stored
 // idem_key is a hash so the 128-char column cannot overflow and two callers
@@ -47,7 +52,7 @@ func (s *SQLStore) Get(ctx context.Context, principal, key string) (*resources.I
 		rec  resources.IdemRecord
 		body []byte
 	)
-	err := s.DB.QueryRowContext(ctx, selectSQL, scopedKey(principal, key), s.now()).
+	err := s.DB.QueryRowContext(ctx, selectSQL(), scopedKey(principal, key), s.now()).
 		Scan(&rec.WorkerName, &rec.RequestHash, &rec.Status, &body, &rec.CreatedAt, &rec.ExpiresAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("idem: key %q: %w", key, resources.ErrIdemMiss)
@@ -75,7 +80,9 @@ func (s *SQLStore) Get(ctx context.Context, principal, key string) (*resources.I
 // resolved last-writer-wins: MySQL serialises the INSERT ... ON DUPLICATE
 // KEY UPDATE, and the later row overwrites worker/status/body/expires_at.
 // created_at keeps the first write's timestamp.
-const putSQL = "INSERT INTO ops.idempotency_keys (idem_key, principal_id, request_hash, worker_name, response_status, response_body, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE principal_id = VALUES(principal_id), request_hash = VALUES(request_hash), worker_name = VALUES(worker_name), response_status = VALUES(response_status), response_body = VALUES(response_body), expires_at = VALUES(expires_at)"
+func putSQL() string {
+	return "INSERT INTO " + opsqual.Table("idempotency_keys") + " (idem_key, principal_id, request_hash, worker_name, response_status, response_body, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE principal_id = VALUES(principal_id), request_hash = VALUES(request_hash), worker_name = VALUES(worker_name), response_status = VALUES(response_status), response_body = VALUES(response_body), expires_at = VALUES(expires_at)"
+}
 
 // Put stores body as the first response for key, expiring after ttl. A
 // non-empty body is stored as a JSON string (json.Marshal(string(body))):
@@ -92,7 +99,7 @@ func (s *SQLStore) Put(ctx context.Context, principal, key, requestHash, workerN
 		}
 		bodyArg = raw
 	}
-	if _, err := s.DB.ExecContext(ctx, putSQL, scopedKey(principal, key), principal, requestHash, workerName, status, bodyArg, now, now.Add(ttl).UTC()); err != nil {
+	if _, err := s.DB.ExecContext(ctx, putSQL(), scopedKey(principal, key), principal, requestHash, workerName, status, bodyArg, now, now.Add(ttl).UTC()); err != nil {
 		return fmt.Errorf("idem: put key %q: %w", key, err)
 	}
 	return nil
@@ -101,13 +108,15 @@ func (s *SQLStore) Put(ctx context.Context, principal, key, requestHash, workerN
 // deleteExpiredSQL drops rows past their TTL. The cleanup rides
 // the outbox scanner cadence (no separate background job); callers invoke it
 // on the same interval.
-const deleteExpiredSQL = "DELETE FROM ops.idempotency_keys WHERE expires_at <= ?"
+func deleteExpiredSQL() string {
+	return "DELETE FROM " + opsqual.Table("idempotency_keys") + " WHERE expires_at <= ?"
+}
 
 // DeleteExpired removes expired idempotency rows and reports how many it
 // deleted. It is safe to call concurrently with Put/Get: an expired row is
 // already invisible to Get.
 func (s *SQLStore) DeleteExpired(ctx context.Context) (int64, error) {
-	res, err := s.DB.ExecContext(ctx, deleteExpiredSQL, s.now())
+	res, err := s.DB.ExecContext(ctx, deleteExpiredSQL(), s.now())
 	if err != nil {
 		return 0, fmt.Errorf("idem: delete expired: %w", err)
 	}
