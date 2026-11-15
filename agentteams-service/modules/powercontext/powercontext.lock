@@ -1,0 +1,6 @@
+# Pinned PowerContext upstream for the service adapter bundle.
+# Update only with a wheel/sha256 rebuild and a smoke run.
+source = "git+https://github.com/oceanbase/powercontext.git@1cb0e75d"
+version = "1.5.2.dev50+g1cb0e75db"
+requires_python = ">=3.11"
+# artifact_sha256 is added by the bundle build; adapter-only runs do not use it.

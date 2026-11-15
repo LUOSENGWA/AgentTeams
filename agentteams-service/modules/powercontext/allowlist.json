@@ -1,0 +1,12 @@
+{
+  "prefixes": [
+    "/internal/v1/mem/scopes",
+    "/internal/v1/mem/search",
+    "/internal/v1/mem/context/prepare",
+    "/internal/v1/mem/context/bootstrap",
+    "/internal/v1/mem/work/handoffs/"
+  ],
+  "exact": [
+    "/health/ready"
+  ]
+}
