@@ -728,6 +728,26 @@ func (a *App) initHTTPServer(_ context.Context) error {
 			return taskForgeClient.SyncWorkflow(ctx, cl, projectUID, meta)
 		}
 	}
+	// T4b task dual write: mirror the committed project/task projection into
+	// the task module so the DB copy learns task ids and parent links.
+	var taskSync server.TaskSyncFunc
+	if a.cfg.TaskForgeDualWrite && taskForgeClient != nil {
+		audience := a.cfg.TaskForgeClaimsAudience
+		taskSync = func(ctx context.Context, snap server.TaskSyncSnapshot) error {
+			cl := taskforge.Claims{ActorType: taskforge.ActorSystem, ActorID: "controller-dualwrite", Audience: audience, IssuedAt: time.Now().Unix()}
+			mirror := taskforge.ProjectSnapshot{
+				ProjectUID: snap.ProjectUID, ProjectKey: snap.ProjectKey, Title: snap.Title,
+				TeamID: snap.TeamID, Status: snap.Status, Tasks: make([]taskforge.TaskSnapshot, 0, len(snap.Tasks)),
+			}
+			for _, t := range snap.Tasks {
+				mirror.Tasks = append(mirror.Tasks, taskforge.TaskSnapshot{
+					TaskID: t.TaskID, ParentTaskID: t.ParentTaskID, Title: t.Title,
+					AssigneeID: t.AssigneeID, DependsOn: append([]string(nil), t.DependsOn...), Status: t.Status,
+				})
+			}
+			return taskForgeClient.SyncProjectTasks(ctx, cl, mirror)
+		}
+	}
 
 	a.httpServer = server.NewHTTPServer(a.cfg.HTTPAddr, server.ServerDeps{
 		HandoffMatrix:   a.provisioner.HandoffMatrix(),
@@ -757,6 +777,7 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		TaskForgeTaskListCutover:   a.cfg.TaskForgeTaskListCutover,
 		TaskForgeClaimsAudience:    a.cfg.TaskForgeClaimsAudience,
 		WorkflowSync:               workflowSync,
+		TaskSync:                   taskSync,
 		WorkflowRead:               workflowRead,
 		TaskForgeRoutesCutover:     a.cfg.TaskForgeRoutesCutover,
 		TaskForgeDualWriteRequired: a.cfg.TaskForgeDualWriteRequired,

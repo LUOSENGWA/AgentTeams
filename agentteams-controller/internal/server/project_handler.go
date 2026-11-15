@@ -60,6 +60,7 @@ type ProjectHandler struct {
 	recovery     *TaskRecoveryHandler
 	coordination *CoordinationHandler
 	workflowSync WorkflowSyncFunc
+	taskSync     TaskSyncFunc
 	workflowRead WorkflowReadFunc
 	// W4/W5 write policy.
 	dualWriteRequired bool
@@ -68,6 +69,78 @@ type ProjectHandler struct {
 
 // SetWorkflowSync installs the W2 dual-write hook (nil disables it).
 func (h *ProjectHandler) SetWorkflowSync(fn WorkflowSyncFunc) { h.workflowSync = fn }
+
+// TaskSyncSnapshot is the project/task mirror image of one committed meta
+// write (T4b task dual write, slice A).
+type TaskSyncSnapshot struct {
+	ProjectUID string
+	ProjectKey string
+	Title      string
+	TeamID     string
+	Status     string
+	Tasks      []TaskSyncTask
+}
+
+// TaskSyncTask is one task of the mirrored project.
+type TaskSyncTask struct {
+	TaskID       string
+	ParentTaskID string
+	Title        string
+	AssigneeID   string
+	DependsOn    []string
+	Status       string
+}
+
+// TaskSyncFunc mirrors a committed project meta write into the task module.
+type TaskSyncFunc func(ctx context.Context, snap TaskSyncSnapshot) error
+
+// SetTaskSync installs the task-module dual-write hook (nil disables it).
+func (h *ProjectHandler) SetTaskSync(fn TaskSyncFunc) { h.taskSync = fn }
+
+// taskSyncSnapshot projects one committed meta image onto the mirror payload.
+func taskSyncSnapshot(meta *projectMeta) TaskSyncSnapshot {
+	snap := TaskSyncSnapshot{
+		ProjectUID: meta.ProjectID, ProjectKey: meta.ProjectID,
+		Title: meta.Title, TeamID: meta.TeamID, Status: meta.Status,
+		Tasks: make([]TaskSyncTask, 0, len(meta.Tasks)),
+	}
+	for _, t := range meta.Tasks {
+		snap.Tasks = append(snap.Tasks, TaskSyncTask{
+			TaskID: t.TaskID, ParentTaskID: t.ParentTaskID, Title: t.Title,
+			AssigneeID: t.AssignedTo, DependsOn: append([]string(nil), t.DependsOn...),
+			Status: t.Status,
+		})
+	}
+	return snap
+}
+
+// projectMetaFromCommit decodes a raw meta commit into the tolerant meta model
+// so the task mirror sees the task list (the raw commit path otherwise only
+// knows the project id).
+func projectMetaFromCommit(body []byte, fallbackID string) *projectMeta {
+	var meta projectMeta
+	if err := json.Unmarshal(body, &meta); err != nil {
+		return nil
+	}
+	if meta.ProjectID == "" {
+		meta.ProjectID = fallbackID
+	}
+	return &meta
+}
+
+// mirrorTasks mirrors the committed meta into the task module (T4b slice A).
+func (h *ProjectHandler) mirrorTasks(ctx context.Context, meta *projectMeta, _ []byte) error {
+	if h.taskSync == nil || meta == nil || strings.TrimSpace(meta.ProjectID) == "" {
+		return nil
+	}
+	return h.taskSync(ctx, taskSyncSnapshot(meta))
+}
+
+// dualWriteTasks is the best-effort variant (dualWriteRequired off): a mirror
+// failure never changes the already-committed response.
+func (h *ProjectHandler) dualWriteTasks(ctx context.Context, meta *projectMeta, data []byte) {
+	_ = h.mirrorTasks(ctx, meta, data)
+}
 
 // DBWorkflowNode/DBWorkflowEdge/DBWorkflowView are the task-module DB
 // projection of a project workflow (W3 read cutover).
@@ -3267,6 +3340,13 @@ func (h *ProjectHandler) writeProjectMeta(ctx context.Context, w http.ResponseWr
 			}{Code: "taskforge_mirror_required", Message: "task module mirror failed: " + err.Error()})
 			return false
 		}
+		if err := h.mirrorTasks(ctx, meta, data); err != nil {
+			httputil.WriteJSON(w, http.StatusBadGateway, struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			}{Code: "taskforge_task_mirror_required", Message: "task module task mirror failed: " + err.Error()})
+			return false
+		}
 	}
 
 	// Timeline: persist the pre-intervention version before overwriting.
@@ -3282,6 +3362,7 @@ func (h *ProjectHandler) writeProjectMeta(ctx context.Context, w http.ResponseWr
 		if err == nil {
 			if !h.dualWriteRequired {
 				h.dualWriteWorkflow(ctx, meta, data)
+				h.dualWriteTasks(ctx, meta, data)
 			}
 			return true
 		}
@@ -3309,6 +3390,7 @@ func (h *ProjectHandler) writeProjectMeta(ctx context.Context, w http.ResponseWr
 	}
 	if !h.dualWriteRequired {
 		h.dualWriteWorkflow(ctx, meta, data)
+		h.dualWriteTasks(ctx, meta, data)
 	}
 	return true
 }
@@ -3600,6 +3682,15 @@ func (h *ProjectHandler) PutProjectMeta(w http.ResponseWriter, r *http.Request) 
 			}{Code: "taskforge_mirror_required", Message: "task module mirror failed: " + err.Error()})
 			return
 		}
+		if meta := projectMetaFromCommit(body, bodyProjectID); meta != nil {
+			if err := h.mirrorTasks(r.Context(), meta, body); err != nil {
+				httputil.WriteJSON(w, http.StatusBadGateway, struct {
+					Code    string `json:"code"`
+					Message string `json:"message"`
+				}{Code: "taskforge_task_mirror_required", Message: "task module task mirror failed: " + err.Error()})
+				return
+			}
+		}
 	}
 
 	// The human pause source is server-owned state for EVERY non-admin
@@ -3775,6 +3866,9 @@ func (h *ProjectHandler) PutProjectMeta(w http.ResponseWriter, r *http.Request) 
 	// the mirror a precondition under W4.
 	if !h.dualWriteRequired && bodyProjectID != "" {
 		h.dualWriteWorkflow(r.Context(), &projectMeta{ProjectID: bodyProjectID}, body)
+		if meta := projectMetaFromCommit(body, bodyProjectID); meta != nil {
+			h.dualWriteTasks(r.Context(), meta, body)
+		}
 	}
 
 	// Report the ETag of the version that actually landed (re-stat, not
