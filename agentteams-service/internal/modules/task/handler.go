@@ -416,6 +416,8 @@ func writeTaskError(w http.ResponseWriter, err error) {
 		status, code = http.StatusConflict, "coordinating_parent_not_executable"
 	case errors.Is(err, ErrUnfinishedSubtasks):
 		status, code = http.StatusConflict, "unfinished_subtasks"
+	case errors.Is(err, ErrParentTerminal):
+		status, code = http.StatusConflict, "parent_terminal"
 	case errors.Is(err, ErrArtifactInvalid):
 		status, code = http.StatusUnprocessableEntity, "artifact_invalid"
 	case errors.Is(err, ErrConditionNotManual):

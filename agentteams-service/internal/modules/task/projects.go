@@ -127,6 +127,14 @@ func (s *Store) ListProjects(ctx context.Context, ownerScope, ownerTeamID, statu
 }
 
 // ProjectAction applies pause/resume/complete/cancel with version CAS.
+// projectEventKind maps a project action to its notify catalog kind (59 §8.5,
+// kernel/notify/notify.go eventKinds). cancel/replan have no writer yet.
+var projectEventKind = map[string]string{
+	"pause":    "project.pause",
+	"resume":   "project.resume",
+	"complete": "project.complete",
+}
+
 func (s *Store) ProjectAction(ctx context.Context, uid, action, source string, expectedVersion int64, a Actor) (*Project, error) {
 	if source == "" {
 		source = "user"
@@ -201,6 +209,16 @@ func (s *Store) ProjectAction(ctx context.Context, uid, action, source string, e
 		}
 		if err := recordProjectAudit(ctx, tx, uid, a, "project."+action, now); err != nil {
 			return err
+		}
+		// Project lifecycle events feed the same transactional outbox as task
+		// events so the notify publisher (and the Matrix adapter behind the
+		// route table) sees pause/resume/complete without the controller
+		// emitting a duplicate signal. `cancel` has no catalog entry (D134).
+		if kind, ok := projectEventKind[action]; ok {
+			payload := map[string]any{"action": action, "status": status, "sources": sources, "source": source}
+			if err := insertTaskOutboxRow(ctx, tx, uid, "", kind, payload, now); err != nil {
+				return err
+			}
 		}
 		p.Status, p.PauseSources, p.Version, p.UpdatedAt = status, sources, p.Version+1, now
 		out = &p

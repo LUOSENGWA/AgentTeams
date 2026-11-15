@@ -24,6 +24,12 @@ var (
 	ErrCoordinatingParent = errors.New("task: coordinating parent task cannot be executed by a worker")
 	// ErrUnfinishedSubtasks marks an accept while subtasks are unfinished.
 	ErrUnfinishedSubtasks = errors.New("task: task has unfinished subtasks")
+	// ErrParentTerminal marks a new subtask placed under a completed or
+	// cancelled parent: a terminal parent can no longer accept children
+	// (the upstream file-backed path does not validate this, so the kernel
+	// contract is stricter; a completed parent cannot end up with an
+	// unfinished child).
+	ErrParentTerminal = errors.New("task: parent task is already completed or cancelled")
 )
 
 // maxParentDepth bounds the ancestor walk. The 1.2.8 contract is a flat
@@ -46,9 +52,9 @@ func validateParentTx(ctx context.Context, tx *sql.Tx, taskID, projectUID, paren
 			return fmt.Errorf("%w: %s", ErrParentCycle, current)
 		}
 		visited[current] = true
-		var project string
+		var project, status string
 		var next sql.NullString
-		err := tx.QueryRowContext(ctx, "SELECT project_uid, parent_task_id FROM tasks WHERE id = ? FOR UPDATE", current).Scan(&project, &next)
+		err := tx.QueryRowContext(ctx, "SELECT project_uid, status, parent_task_id FROM tasks WHERE id = ? FOR UPDATE", current).Scan(&project, &status, &next)
 		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("%w: %s", ErrParentNotFound, current)
 		}
@@ -57,6 +63,9 @@ func validateParentTx(ctx context.Context, tx *sql.Tx, taskID, projectUID, paren
 		}
 		if project != projectUID {
 			return fmt.Errorf("%w: %s is in another project", ErrParentNotFound, current)
+		}
+		if status == string(StateCompleted) || status == string(StateCancelled) {
+			return fmt.Errorf("%w: %s is %s", ErrParentTerminal, current, status)
 		}
 		current = next.String
 	}
