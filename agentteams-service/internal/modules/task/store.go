@@ -675,6 +675,11 @@ type Artifact struct {
 	ArtifactID string
 	Name       string
 	ObjectKey  string
+	Provider   string `json:"provider,omitempty"`
+	Bucket     string `json:"bucket,omitempty"`
+	VersionID  string `json:"version_id,omitempty"`
+	ETag       string `json:"etag,omitempty"`
+	SnapshotID string `json:"snapshot_id,omitempty"`
 	Size       int64
 	Version    int64
 	Sha256     string
@@ -683,7 +688,7 @@ type Artifact struct {
 
 // Artifacts lists artifacts for a task (newest first).
 func (s *Store) Artifacts(ctx context.Context, id string) ([]Artifact, error) {
-	rows, err := s.DB.QueryContext(ctx, "SELECT artifact_id, name, object_key, size, version, COALESCE(sha256, ''), created_at FROM task_artifacts WHERE task_id = ? ORDER BY created_at DESC", id)
+	rows, err := s.DB.QueryContext(ctx, "SELECT artifact_id, name, object_key, COALESCE(provider, ''), COALESCE(bucket, ''), COALESCE(version_id, ''), COALESCE(etag, ''), COALESCE(snapshot_id, ''), size, version, COALESCE(sha256, ''), created_at FROM task_artifacts WHERE task_id = ? ORDER BY created_at DESC", id)
 	if err != nil {
 		return nil, fmt.Errorf("task: artifacts: %w", err)
 	}
@@ -691,7 +696,7 @@ func (s *Store) Artifacts(ctx context.Context, id string) ([]Artifact, error) {
 	out := make([]Artifact, 0, 8)
 	for rows.Next() {
 		var a Artifact
-		if err := rows.Scan(&a.ArtifactID, &a.Name, &a.ObjectKey, &a.Size, &a.Version, &a.Sha256, &a.CreatedAt); err != nil {
+		if err := rows.Scan(&a.ArtifactID, &a.Name, &a.ObjectKey, &a.Provider, &a.Bucket, &a.VersionID, &a.ETag, &a.SnapshotID, &a.Size, &a.Version, &a.Sha256, &a.CreatedAt); err != nil {
 			return nil, fmt.Errorf("task: artifacts scan: %w", err)
 		}
 		out = append(out, a)

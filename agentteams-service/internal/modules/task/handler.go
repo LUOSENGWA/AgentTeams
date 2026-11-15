@@ -739,6 +739,8 @@ func (h *Handler) registerArtifact(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"artifact_id": a.ArtifactID, "name": a.Name, "object_key": a.ObjectKey,
+		"provider": a.Provider, "bucket": a.Bucket, "version_id": a.VersionID,
+		"etag": a.ETag, "snapshot_id": a.SnapshotID,
 		"size": a.Size, "sha256": a.Sha256, "version": a.Version, "created_at": a.CreatedAt,
 	})
 }
