@@ -62,6 +62,12 @@ func (m *Module) ID() string { return "powercontext" }
 
 // SetDir points the module at another installed bundle directory (module
 // update activation). Start/Stop use the current value under the module lock.
+func (m *Module) SetPython(python string) {
+	m.mu.Lock()
+	m.Python = python
+	m.mu.Unlock()
+}
+
 func (m *Module) SetDir(dir string) {
 	m.mu.Lock()
 	m.Dir = dir

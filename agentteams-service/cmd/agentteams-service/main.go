@@ -475,7 +475,13 @@ func run(args []string) int {
 					if err != nil || current == "" {
 						return false, "no active powercontext bundle: " + errString(err)
 					}
-					pcModule.SetDir(filepath.Join(cfg.ModulesDir, "powercontext", current))
+					pcDir := filepath.Join(cfg.ModulesDir, "powercontext", current)
+					pcModule.SetDir(pcDir)
+					if python, err := powercontext.EnsureVenv(pcDir, pcModule.Python); err != nil {
+						return false, "powercontext venv: " + err.Error()
+					} else if python != pcModule.Python {
+						pcModule.SetPython(python)
+					}
 					if err := pcModule.Stop(pctx); err != nil {
 						return false, "powercontext stop: " + err.Error()
 					}
