@@ -164,10 +164,27 @@ def _taskflow_delegate(payload: dict[str, Any], role: str, room: str) -> dict[st
     if existing is not None:
         # The degraded plan_dag may have created this task already; the
         # kernel's POST /tasks is not idempotent for an existing id, so a
-        # replayed delegate only (re)assigns instead of re-creating.
-        if assigned:
+        # replayed delegate must never re-create.  The kernel assign action
+        # is only valid from planned/prepared (state.go transition contract),
+        # so mirror the file-backed delegate (taskflow.py): a retry for the
+        # same assignee on an assigned task is an idempotent no-op; a
+        # different assignee goes through /reassign (state stays put, the
+        # kernel's task.reassigned path).
+        status = str(existing.get("status") or "")
+        current = str(existing.get("assignee_id") or "").strip()
+        if assigned and status in {"planned", "prepared"}:
             client.post(f"/api/v1/tasks/{task_id}/assign", {"assignee_type": "worker", "assignee_id": assigned})
             existing = _get_task(client, task_id)
+        elif assigned and status == "assigned" and current != assigned:
+            client.post(f"/api/v1/tasks/{task_id}/reassign", {"assignee_type": "worker", "assignee_id": assigned})
+            existing = _get_task(client, task_id)
+        elif assigned and status not in {"planned", "prepared", "assigned"}:
+            return _error(
+                "taskflow", "delegate_task",
+                f"task is '{status}'; delegate_task can only prepare, assign or reassign it",
+                code="invalid_transition", status=409,
+            )
+        # same-assignee retry on an assigned task: idempotent no-op (no POST)
         return {"ok": True, "tool": "taskflow", "action": "delegate_task", "task": _task_view(existing, room), "synced": True, "remote": True}
     body = {
         "id": task_id,

@@ -65,6 +65,11 @@ class _Stub(BaseHTTPRequestHandler):
         if self.path == "/api/v1/tasks/t1/attention":
             self._send(200, {"attention": []})
             return
+        if self.path.startswith("/api/v1/tasks/"):
+            single = getattr(self.server, "task_by_id", {}).get(self.path.rsplit("/", 1)[-1])
+            if single is not None:
+                self._send(200, single)
+                return
         if self.path == "/api/v1/tasks/t1":
             self._send(200, _task("submitted"))
             return
@@ -94,6 +99,15 @@ class _Stub(BaseHTTPRequestHandler):
             task["status"] = "assigned"
             task["assignee_id"] = payload.get("assignee_id", task.get("assignee_id", ""))
             self.server.created_tasks[tid] = task
+            self._send(200, task)
+            return
+        if path.endswith("/reassign"):
+            payload = json.loads(body or b"{}")
+            tid = path.split("/")[-2]
+            task = dict(self.server.task_by_id.get(tid) or _task("assigned"))
+            task["id"] = tid
+            task["assignee_id"] = payload.get("assignee_id", task.get("assignee_id", ""))
+            self.server.task_by_id[tid] = task
             self._send(200, task)
             return
         if path == "/api/v1/tasks/t1/claim":
@@ -146,6 +160,7 @@ def stub(monkeypatch: pytest.MonkeyPatch):
     server.project = None
     server.task_list = []
     server.created_tasks = {}
+    server.task_by_id = {}
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     monkeypatch.setenv("AGENTTEAMS_KERNEL_TASKFORGE", "1")
@@ -188,14 +203,39 @@ def test_delegate_task_creates_and_assigns(stub: Any) -> None:
     assert body["id"] == "tx" and body["project_uid"] == "p1" and body["assignee_id"] == "w1"
 
 
-def test_delegate_task_existing_task_assigns_only(stub: Any) -> None:
-    out = _taskflow("delegate_task", {"taskId": "t1", "projectId": "p1", "assignedTo": "w9", "title": "again"}, role="leader")
+def _assigned_row(task_id: str, assignee: str) -> dict[str, Any]:
+    return {"id": task_id, "project_uid": "p1", "title": task_id,
+            "status": "assigned", "assignee_type": "worker", "assignee_id": assignee}
+
+
+def test_delegate_existing_assigned_same_assignee_is_noop(stub: Any) -> None:
+    # canonical flow: plan_dag pre-assigned the node; the leader re-delegates
+    # the same worker -> idempotent ok, zero writes (kernel assign is only
+    # valid from planned/prepared, so a re-POST would 409 invalid_transition)
+    stub.task_by_id["t1"] = _assigned_row("t1", "w1")
+    out = _taskflow("delegate_task", {"taskId": "t1", "projectId": "p1", "assignedTo": "w1", "title": "again"}, role="leader")
     assert out and out["ok"] and out["task"]["task_id"] == "t1"
-    paths = [c["path"] for c in stub.calls]
-    assert "/api/v1/tasks" not in paths  # no re-create: kernel POST is not idempotent
-    assert "/api/v1/tasks/t1/assign" in paths
-    assign = next(c for c in stub.calls if c["path"] == "/api/v1/tasks/t1/assign")
-    assert json.loads(assign["body"])["assignee_id"] == "w9"
+    paths = [c["path"] for c in stub.calls if c["method"] == "POST"]
+    assert paths == []  # no re-create, no assign, no reassign
+
+
+def test_delegate_existing_assigned_different_assignee_reassigns(stub: Any) -> None:
+    stub.task_by_id["t1"] = _assigned_row("t1", "w1")
+    out = _taskflow("delegate_task", {"taskId": "t1", "projectId": "p1", "assignedTo": "w9", "title": "again"}, role="leader")
+    assert out and out["ok"] and out["task"]["assigned_to"] == "w9"
+    paths = [c["path"] for c in stub.calls if c["method"] == "POST"]
+    assert paths == ["/api/v1/tasks/t1/reassign"]  # kernel reassign path, not /assign
+    body = json.loads(next(c for c in stub.calls if c["path"] == "/api/v1/tasks/t1/reassign")["body"])
+    assert body["assignee_id"] == "w9"
+
+
+def test_delegate_existing_submitted_is_invalid_transition(stub: Any) -> None:
+    # t1 is hardcoded submitted in the stub: work already submitted must not
+    # be re-delegated (mirrors the file-backed transition discipline)
+    out = _taskflow("delegate_task", {"taskId": "t1", "projectId": "p1", "assignedTo": "w9", "title": "again"}, role="leader")
+    assert out is not None and out["ok"] is False
+    assert out["code"] == "invalid_transition" and out["status"] == 409
+    assert [c["path"] for c in stub.calls if c["method"] == "POST"] == []
 
 
 def test_ack_claims_then_reads(stub: Any) -> None:
