@@ -63,6 +63,7 @@ func run() int {
 		// task module.
 		store.Policies = &policy.Quota{DB: cfgDB}
 		store.ApprovalPolicies = &policy.Approval{DB: cfgDB}
+		store.Allowlists = &policy.Allowlist{DB: cfgDB}
 	}
 	if opsDSN != "" {
 		// The scanner's ops.idempotency_keys insert is schema-qualified with
