@@ -1098,6 +1098,225 @@
       "audit": false,
       "description": "Read the review record",
       "params": []
+    },
+    {
+      "name": "task.checkpoints.get",
+      "group": "tasks",
+      "method": "GET",
+      "path": "/api/v1/tasks/{id}/checkpoints/{cid}",
+      "action": "get",
+      "kind": "checkpoint",
+      "audit": false,
+      "description": "Get one task checkpoint",
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "description": "Task id"
+        },
+        {
+          "name": "cid",
+          "in": "path",
+          "required": true,
+          "description": "Checkpoint id"
+        }
+      ]
+    },
+    {
+      "name": "task.unblock",
+      "group": "tasks",
+      "method": "POST",
+      "path": "/api/v1/tasks/{id}/unblock",
+      "action": "unblock",
+      "kind": "task",
+      "audit": true,
+      "description": "Manually satisfy a blocked task's unblock condition (L1)",
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "description": "Task id"
+        }
+      ]
+    },
+    {
+      "name": "workflow.template.create",
+      "group": "workflows",
+      "method": "POST",
+      "path": "/api/v1/workflows/templates",
+      "action": "create",
+      "kind": "workflow",
+      "audit": true,
+      "description": "Create a workflow template",
+      "params": []
+    },
+    {
+      "name": "workflow.template.list",
+      "group": "workflows",
+      "method": "GET",
+      "path": "/api/v1/workflows/templates",
+      "action": "list",
+      "kind": "workflow",
+      "audit": false,
+      "description": "List workflow templates",
+      "params": []
+    },
+    {
+      "name": "workflow.get",
+      "group": "workflows",
+      "method": "GET",
+      "path": "/api/v1/workflows/{uid}",
+      "action": "get",
+      "kind": "workflow",
+      "audit": false,
+      "description": "Get one workflow instance",
+      "params": [
+        {
+          "name": "uid",
+          "in": "path",
+          "required": true,
+          "description": "Workflow project uid"
+        }
+      ]
+    },
+    {
+      "name": "workflow.sync",
+      "group": "workflows",
+      "method": "POST",
+      "path": "/api/v1/workflows/{uid}/sync",
+      "action": "sync",
+      "kind": "workflow",
+      "audit": true,
+      "description": "Sync a workflow instance from legacy project metadata",
+      "params": [
+        {
+          "name": "uid",
+          "in": "path",
+          "required": true,
+          "description": "Workflow project uid"
+        }
+      ]
+    },
+    {
+      "name": "workflow.approval.create",
+      "group": "workflows",
+      "method": "POST",
+      "path": "/api/v1/workflows/{uid}/approvals",
+      "action": "request",
+      "kind": "workflow_approval",
+      "audit": true,
+      "description": "Record a workflow node approval decision",
+      "params": [
+        {
+          "name": "uid",
+          "in": "path",
+          "required": true,
+          "description": "Workflow project uid"
+        }
+      ]
+    },
+    {
+      "name": "workflow.approval.list",
+      "group": "workflows",
+      "method": "GET",
+      "path": "/api/v1/workflows/{uid}/approvals",
+      "action": "list",
+      "kind": "workflow_approval",
+      "audit": false,
+      "description": "List workflow node approvals",
+      "params": [
+        {
+          "name": "uid",
+          "in": "path",
+          "required": true,
+          "description": "Workflow project uid"
+        }
+      ]
+    },
+    {
+      "name": "workflow.checkpoint.create",
+      "group": "workflows",
+      "method": "POST",
+      "path": "/api/v1/workflows/{uid}/checkpoints",
+      "action": "create",
+      "kind": "workflow_checkpoint",
+      "audit": true,
+      "description": "Create a workflow checkpoint",
+      "params": [
+        {
+          "name": "uid",
+          "in": "path",
+          "required": true,
+          "description": "Workflow project uid"
+        }
+      ]
+    },
+    {
+      "name": "workflow.checkpoint.list",
+      "group": "workflows",
+      "method": "GET",
+      "path": "/api/v1/workflows/{uid}/checkpoints",
+      "action": "list",
+      "kind": "workflow_checkpoint",
+      "audit": false,
+      "description": "List workflow checkpoints",
+      "params": [
+        {
+          "name": "uid",
+          "in": "path",
+          "required": true,
+          "description": "Workflow project uid"
+        }
+      ]
+    },
+    {
+      "name": "import.conflicts.list",
+      "group": "imports",
+      "method": "GET",
+      "path": "/api/v1/imports/{id}/conflicts",
+      "action": "list",
+      "kind": "import",
+      "audit": false,
+      "description": "List import conflicts for one batch",
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "description": "Import batch id"
+        }
+      ]
+    },
+    {
+      "name": "loop.list",
+      "group": "loops",
+      "method": "GET",
+      "path": "/api/v1/loops",
+      "action": "list",
+      "kind": "loop",
+      "audit": false,
+      "description": "List loops",
+      "params": []
+    },
+    {
+      "name": "occurrence.get",
+      "group": "loops",
+      "method": "GET",
+      "path": "/api/v1/occurrences/{id}",
+      "action": "get",
+      "kind": "occurrence",
+      "audit": false,
+      "description": "Get one loop occurrence",
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "description": "Occurrence id"
+        }
+      ]
     }
   ]
 }

@@ -1,0 +1,104 @@
+package operations
+
+import (
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/notify"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/task"
+)
+
+// pathParam matches one mux path parameter ({id}, {uid}, {action}, ...). Path
+// parameter names are cosmetic, so the drift gate compares route shapes.
+var pathParam = regexp.MustCompile("\\{[a-z_]+\\}")
+
+// normalize replaces every path parameter with "{}".
+func normalize(pattern string) string {
+	return pathParam.ReplaceAllString(pattern, "{}")
+}
+
+// dynamicTaskActions are the nine task transitions served by one wildcard route
+// (mux: POST /internal/v1/tasks/{id}/{action}).
+var dynamicTaskActions = map[string]bool{
+	"prepare": true, "assign": true, "start": true, "submit": true, "accept": true,
+	"reject": true, "cancel": true, "block": true, "restore": true,
+}
+
+// catalogRoute maps a catalog operation onto the internal mux route that serves
+// it: the gateway forwards /api/v1/x to /internal/v1/x, the canonical :restore
+// / :decide suffixes become real path segments or are trimmed where the mux
+// accepts both spellings, and the nine action endpoints share one wildcard.
+func catalogRoute(op Operation) (method, pattern string) {
+	method, pattern = op.Method, op.Path
+	if strings.HasPrefix(pattern, "/api/v1/") {
+		pattern = "/internal/v1/" + strings.TrimPrefix(pattern, "/api/v1/")
+	}
+	pattern = strings.TrimSuffix(pattern, ":restore")
+	pattern = strings.Replace(pattern, ":decide", "/decide", 1)
+	if method == "POST" && strings.HasPrefix(pattern, "/internal/v1/tasks/{id}/") {
+		rest := strings.TrimPrefix(pattern, "/internal/v1/tasks/{id}/")
+		if dynamicTaskActions[rest] {
+			pattern = "/internal/v1/tasks/{id}/{action}"
+		}
+	}
+	return method, pattern
+}
+
+func registeredRoutes() map[string]bool {
+	out := map[string]bool{"GET /internal/v1/operations": true} // mounted in cmd/agentteams-service
+	for _, r := range task.Routes {
+		out[r.Method+" "+normalize(r.Pattern)] = true
+	}
+	for _, r := range notify.Routes {
+		out[r.Method+" "+normalize(r.Pattern)] = true
+	}
+	return out
+}
+
+// TestCatalogMapsToRegisteredRoutes is the catalog -> mux half of the drift
+// gate: every catalog operation must resolve to a route this service serves.
+func TestCatalogMapsToRegisteredRoutes(t *testing.T) {
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	routes := registeredRoutes()
+	for _, op := range c.Operations {
+		method, pattern := catalogRoute(op)
+		if !routes[method+" "+normalize(pattern)] {
+			t.Errorf("operation %s (%s %s) maps to unregistered route %s %s", op.Name, op.Method, op.Path, method, pattern)
+		}
+	}
+}
+
+// TestRegisteredRoutesAreCataloguedOrExempt is the mux -> catalog half: adding
+// a route without a catalog entry (or removing an operation while its route
+// stays) fails here instead of silently drifting.
+func TestRegisteredRoutesAreCataloguedOrExempt(t *testing.T) {
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	covered := map[string]bool{}
+	for _, op := range c.Operations {
+		method, pattern := catalogRoute(op)
+		covered[method+" "+normalize(pattern)] = true
+	}
+	exempt := map[string]bool{
+		"GET /internal/v1/healthz":         true, // liveness probe, not an operation
+		"POST /internal/v1/approvals/{id}": true, // decide alias; catalog covers the canonical /decide path
+	}
+	check := func(method, pattern string) {
+		key := method + " " + normalize(pattern)
+		if !covered[key] && !exempt[method+" "+pattern] {
+			t.Errorf("route %s is not in the operation catalog and not exempt", key)
+		}
+	}
+	for _, r := range task.Routes {
+		check(r.Method, r.Pattern)
+	}
+	for _, r := range notify.Routes {
+		check(r.Method, r.Pattern)
+	}
+}
