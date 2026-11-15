@@ -315,6 +315,17 @@ def _taskflow_cancel(payload: dict[str, Any], room: str, role: str) -> dict[str,
     if not task_id or not reason:
         return _error("taskflow", "cancel_task", "taskId and reason are required")
     client = _client()
+    # G9 (BUG-5 follow-up): mirror the file-backed submission-identity fence
+    # (taskflow.py:1831-1834, always on locally) so kernel-mode cancel is
+    # equivalent regardless of the service's PROTOCOL_ENFORCE flag (the
+    # kernel enforces it only when enforce is on: store.go:305-312).
+    current = _get_task(client, task_id)
+    persisted_sub = str(current.get("submission_id") or "").strip()
+    requested_sub = str(payload.get("submissionId") or payload.get("submission_id") or "").strip()
+    if persisted_sub and not requested_sub:
+        return _error("taskflow", "cancel_task", "submissionId is required for the current task submission", code="submission_identity_required", status=409)
+    if requested_sub and requested_sub != persisted_sub:
+        return _error("taskflow", "cancel_task", "submissionId does not match the current task submission", code="submission_identity_mismatch", status=409)
     task = client.post(
         f"/api/v1/tasks/{task_id}/cancel",
         {
