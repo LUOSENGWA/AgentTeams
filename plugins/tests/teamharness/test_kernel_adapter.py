@@ -162,6 +162,12 @@ class _Stub(BaseHTTPRequestHandler):
         if path == "/api/v1/projects/p1/complete":
             self._send(200, {"project_uid": "p1", "status": "completed"})
             return
+        parts = path.split("/")
+        if len(parts) == 6 and parts[3] == "projects" and parts[5] in ("pause", "resume"):
+            self.server.last_project_action = {"path": path, "body": json.loads(body or b"{}")}
+            status = "paused" if parts[5] == "pause" else "active"
+            self._send(200, {"project_uid": parts[4], "status": status})
+            return
         self._send(404, {"error": {"code": "not_found"}})
 
 
@@ -182,6 +188,7 @@ def stub(monkeypatch: pytest.MonkeyPatch):
     server.task_list = []
     server.created_tasks = {}
     server.task_by_id = {}
+    server.last_project_action = None
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     monkeypatch.setenv("AGENTTEAMS_KERNEL_TASKFORGE", "1")
@@ -420,4 +427,22 @@ def test_loop_action_details_name_kernel_gaps(stub: Any) -> None:
     assert ready is not None and "K3" in ready["error"]
     record = _projectflow("record_loop_iteration", {"projectId": "p1"})
     assert record is not None and "K4" in record["error"]
+
+
+def test_project_pause_resume_tag_teamharness_source(stub: Any) -> None:
+    # The kernel reference-counts pause sources and defaults an empty
+    # source to "user"; the adapter must tag its actions "teamharness" so
+    # its pause/resume pairs do not collide with a human pause.
+    paused = _projectflow("pause_project", {"projectId": "p1"})
+    assert paused is not None and paused["ok"]
+    assert paused["project"]["status"] == "paused"
+    assert stub.last_project_action == {
+        "path": "/api/v1/projects/p1/pause", "body": {"source": "teamharness"},
+    }
+    resumed = _projectflow("resume_project", {"projectId": "p1"})
+    assert resumed is not None and resumed["ok"]
+    assert resumed["project"]["status"] == "active"
+    assert stub.last_project_action == {
+        "path": "/api/v1/projects/p1/resume", "body": {"source": "teamharness"},
+    }
 

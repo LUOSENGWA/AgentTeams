@@ -360,7 +360,12 @@ def _project_action(action: str, payload: dict[str, Any]) -> dict[str, Any] | No
     if not project_id:
         return _error("projectflow", action, "projectId is required")
     client = _client()
-    project = client.post(f"/api/v1/projects/{project_id}/{action}", {})
+    # The kernel reference-counts pause sources (service projects.go
+    # ProjectAction: pause adds the source, resume removes it, and an empty
+    # source defaults to "user"). Tag the adapter's actions as
+    # "teamharness" so its pause/resume pairs are not conflated with pauses
+    # taken by a human "user" source.
+    project = client.post(f"/api/v1/projects/{project_id}/{action}", {"source": "teamharness"})
     return {"ok": True, "tool": "projectflow", "action": f"{action}_project", "project": project, "remote": True}
 
 
