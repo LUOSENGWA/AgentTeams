@@ -1317,6 +1317,42 @@
           "description": "Occurrence id"
         }
       ]
+    },
+    {
+      "name": "event.publish",
+      "group": "events",
+      "method": "POST",
+      "path": "/api/v1/events",
+      "action": "publish",
+      "kind": "event",
+      "audit": true,
+      "description": "Publish one domain event into the transactional outbox (controller dual write)",
+      "params": [
+        {
+          "name": "event_kind",
+          "in": "body",
+          "required": true,
+          "description": "Notify catalog event kind"
+        },
+        {
+          "name": "project_uid",
+          "in": "body",
+          "required": true,
+          "description": "Project uid"
+        },
+        {
+          "name": "task_id",
+          "in": "body",
+          "required": false,
+          "description": "Optional task id"
+        },
+        {
+          "name": "payload",
+          "in": "body",
+          "required": false,
+          "description": "Event payload object"
+        }
+      ]
     }
   ]
 }
