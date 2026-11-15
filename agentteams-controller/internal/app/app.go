@@ -729,23 +729,34 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		}
 	}
 	// T4b task dual write: mirror the committed project/task projection into
-	// the task module so the DB copy learns task ids and parent links.
+	// the task module so the DB copy learns task ids and parent links, and
+	// expose the dry-run reconciliation (slice B).
 	var taskSync server.TaskSyncFunc
+	var taskReconcile server.TaskReconcileFunc
 	if a.cfg.TaskForgeDualWrite && taskForgeClient != nil {
 		audience := a.cfg.TaskForgeClaimsAudience
+		claims := func() taskforge.Claims {
+			return taskforge.Claims{ActorType: taskforge.ActorSystem, ActorID: "controller-dualwrite", Audience: audience, IssuedAt: time.Now().Unix()}
+		}
 		taskSync = func(ctx context.Context, snap server.TaskSyncSnapshot) error {
-			cl := taskforge.Claims{ActorType: taskforge.ActorSystem, ActorID: "controller-dualwrite", Audience: audience, IssuedAt: time.Now().Unix()}
-			mirror := taskforge.ProjectSnapshot{
-				ProjectUID: snap.ProjectUID, ProjectKey: snap.ProjectKey, Title: snap.Title,
-				TeamID: snap.TeamID, Status: snap.Status, Tasks: make([]taskforge.TaskSnapshot, 0, len(snap.Tasks)),
+			return taskForgeClient.SyncProjectTasks(ctx, claims(), toProjectSnapshot(snap))
+		}
+		taskReconcile = func(ctx context.Context, snap server.TaskSyncSnapshot) (server.TaskReconcileReport, error) {
+			report, err := taskForgeClient.ReconcileProjectTasks(ctx, claims(), toProjectSnapshot(snap))
+			if err != nil {
+				return server.TaskReconcileReport{}, err
 			}
-			for _, t := range snap.Tasks {
-				mirror.Tasks = append(mirror.Tasks, taskforge.TaskSnapshot{
-					TaskID: t.TaskID, ParentTaskID: t.ParentTaskID, Title: t.Title,
-					AssigneeID: t.AssigneeID, DependsOn: append([]string(nil), t.DependsOn...), Status: t.Status,
+			out := server.TaskReconcileReport{
+				ProjectUID: report.ProjectUID, InSync: report.InSync,
+				Expected: report.Expected, Mirrored: report.Mirrored,
+				MissingTasks: report.MissingTasks, ExtraTasks: report.ExtraTasks,
+			}
+			for _, m := range report.ParentMismatches {
+				out.ParentMismatches = append(out.ParentMismatches, server.TaskReconcileMismatch{
+					TaskID: m.TaskID, MetaParent: m.MetaParent, ServiceParent: m.ServiceParent,
 				})
 			}
-			return taskForgeClient.SyncProjectTasks(ctx, cl, mirror)
+			return out, nil
 		}
 	}
 
@@ -778,6 +789,7 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		TaskForgeClaimsAudience:    a.cfg.TaskForgeClaimsAudience,
 		WorkflowSync:               workflowSync,
 		TaskSync:                   taskSync,
+		TaskReconcile:              taskReconcile,
 		WorkflowRead:               workflowRead,
 		TaskForgeRoutesCutover:     a.cfg.TaskForgeRoutesCutover,
 		TaskForgeDualWriteRequired: a.cfg.TaskForgeDualWriteRequired,
@@ -1010,4 +1022,20 @@ func buildWorkerBackends(cfg *config.Config, scheme *runtime.Scheme, remoteCache
 	}
 
 	return workers
+}
+
+// toProjectSnapshot converts the server mirror image into the client payload
+// used by both the dual write and the reconciliation.
+func toProjectSnapshot(snap server.TaskSyncSnapshot) taskforge.ProjectSnapshot {
+	mirror := taskforge.ProjectSnapshot{
+		ProjectUID: snap.ProjectUID, ProjectKey: snap.ProjectKey, Title: snap.Title,
+		TeamID: snap.TeamID, Status: snap.Status, Tasks: make([]taskforge.TaskSnapshot, 0, len(snap.Tasks)),
+	}
+	for _, t := range snap.Tasks {
+		mirror.Tasks = append(mirror.Tasks, taskforge.TaskSnapshot{
+			TaskID: t.TaskID, ParentTaskID: t.ParentTaskID, Title: t.Title,
+			AssigneeID: t.AssigneeID, DependsOn: append([]string(nil), t.DependsOn...), Status: t.Status,
+		})
+	}
+	return mirror
 }
