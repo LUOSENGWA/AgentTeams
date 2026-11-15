@@ -329,3 +329,21 @@ def test_kernel_project_pause_gates_ready_nodes(stub: Any) -> None:
     assert out and out["ok"]
     assert out["readyNodes"] == []  # non-active project has no ready nodes
 
+
+@pytest.mark.parametrize("action", ["plan_loop", "ready_loop_nodes", "record_loop_iteration"])
+def test_loop_actions_fail_typed_without_remote_calls(stub: Any, action: str) -> None:
+    out = _projectflow(action, {"projectId": "p1"})
+    assert out is not None and out["ok"] is False
+    assert out["code"] == "unsupported_remote_action"
+    assert "gap" in out["error"]
+    assert not stub.calls  # typed before any network touch
+
+
+def test_loop_action_details_name_kernel_gaps(stub: Any) -> None:
+    plan = _projectflow("plan_loop", {"projectId": "p1"})
+    assert plan is not None and "K3" in plan["error"]
+    ready = _projectflow("ready_loop_nodes", {"projectId": "p1"})
+    assert ready is not None and "K3" in ready["error"]
+    record = _projectflow("record_loop_iteration", {"projectId": "p1"})
+    assert record is not None and "K4" in record["error"]
+
