@@ -74,6 +74,13 @@ func TestRoleScopesAreIndependent(t *testing.T) {
 	if ok, err := s.Acquire(ctx, lease.ScopeTaskForgeWrite, "legacy", 10*time.Second); err != nil || !ok {
 		t.Fatalf("legacy acquire = %v %v", ok, err)
 	}
+	// Release the role rows first: the assertion is that the legacy scope row
+	// is independent of them (a fresh holder can acquire while it is held).
+	for _, sc := range roles {
+		if _, err := ops.ExecContext(ctx, "DELETE FROM runtime_leases WHERE scope = ?", sc); err != nil {
+			t.Fatalf("release role scope %s: %v", sc, err)
+		}
+	}
 	for i, sc := range roles {
 		if ok, err := s.Acquire(ctx, sc, fmt.Sprintf("new-role-%d", i), 10*time.Second); err != nil || !ok {
 			t.Fatalf("role scope %s blocked by legacy lease: %v %v", sc, ok, err)
