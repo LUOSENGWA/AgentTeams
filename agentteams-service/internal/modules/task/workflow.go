@@ -53,10 +53,7 @@ func (s *Store) ImportProjectWorkflow(ctx context.Context, projectUID string, le
 	tasks := legacyTasks(legacy)
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
 		now := s.now()
-		projectKey := metaString(legacy, "project_id")
-		if projectKey == "" {
-			projectKey = metaString(legacy, "title")
-		}
+		projectKey := legacyProjectKey(legacy)
 		if projectKey == "" {
 			return errors.New("task: import workflow: project_id or title is required")
 		}
