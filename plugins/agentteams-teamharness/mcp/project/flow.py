@@ -805,8 +805,10 @@ def _start_project(arguments: dict[str, Any], payload: dict[str, Any]) -> dict[s
 def _projectflow(arguments: dict[str, Any]) -> dict[str, Any]:
     action = str(arguments.get("action") or "").strip()
     payload = _payload(arguments)
-    # 1.2.8 kernel mode: project create/accept/complete call the controller
-    # gateway; other projectflow actions fail explicitly until their kernel
+    # 1.2.8 kernel mode: project create/accept/complete/pause/resume call
+    # the controller gateway; plan_dag/ready_nodes use the adapter's
+    # degraded mapping (local DAG structure + remote status overlay); the
+    # remaining projectflow actions fail explicitly until their kernel
     # mapping lands (never silently fall back to local meta writes).
     if str(os.getenv("AGENTTEAMS_KERNEL_TASKFORGE", "")).strip().lower() in {"1", "true", "yes", "on"}:
         from mcp.lifecycle import kernel_adapter
