@@ -309,6 +309,9 @@ def test_submit_maps_result_and_idempotency(stub: Any) -> None:
 
 
 def test_cancel_and_attention_and_review(stub: Any) -> None:
+    # t1 has no current submission (row without submission_id), so the G9
+    # submission-identity fence does not apply.
+    stub.task_by_id["t1"] = {"id": "t1", "project_uid": "p1", "title": "task", "status": "submitted"}
     assert _taskflow("cancel_task", {"taskId": "t1", "reason": "stop"}, role="leader")["ok"]
     assert _taskflow("request_attention", {"taskId": "t1", "kind": "decision"})["ok"]
     assert _taskflow("review_task", {"taskId": "t1", "verdict": "pass"})["ok"]
@@ -367,6 +370,30 @@ def test_cancel_requires_leader_role(stub: Any) -> None:
     assert [c["path"] for c in stub.calls if c["method"] == "POST"] == []
 
 
+def test_cancel_submitted_task_requires_submission_id(stub: Any) -> None:
+    stub.task_by_id["t1"] = _task("submitted")
+    out = _taskflow("cancel_task", {"taskId": "t1", "reason": "stop"}, role="leader")
+    assert out is not None and out["ok"] is False
+    assert out["code"] == "submission_identity_required" and out["status"] == 409
+    assert [c["path"] for c in stub.calls if c["method"] == "POST"] == []
+
+
+def test_cancel_submission_id_mismatch_rejects(stub: Any) -> None:
+    stub.task_by_id["t1"] = _task("submitted")
+    out = _taskflow("cancel_task", {"taskId": "t1", "reason": "stop", "submissionId": "sub-other"}, role="leader")
+    assert out is not None and out["ok"] is False
+    assert out["code"] == "submission_identity_mismatch" and out["status"] == 409
+    assert [c["path"] for c in stub.calls if c["method"] == "POST"] == []
+
+
+def test_cancel_with_matching_submission_id_succeeds(stub: Any) -> None:
+    stub.task_by_id["t1"] = _task("submitted")
+    out = _taskflow("cancel_task", {"taskId": "t1", "reason": "stop", "submissionId": "s1"}, role="leader")
+    assert out is not None and out["ok"] is True and out["task"]["status"] == "cancelled"
+    post = next(c for c in stub.calls if c["path"] == "/api/v1/tasks/t1/cancel")
+    assert json.loads(post["body"])["submission_id"] == "s1"
+
+
 def test_delegate_rejects_paused_project(stub: Any) -> None:
     stub.project = {"project_uid": "p1", "name": "P1", "status": "paused", "pause_sources": ["teamharness"], "owner_team_id": "team-a"}
     out = _taskflow("delegate_task", {"taskId": "tp", "projectId": "p1", "assignedTo": "w1", "title": "x"}, role="leader")
@@ -400,6 +427,7 @@ def test_unsupported_action_is_explicit(stub: Any) -> None:
 
 
 def test_conflict_maps_to_tool_error(stub: Any) -> None:
+    stub.task_by_id["conflict"] = {"id": "conflict", "project_uid": "p1", "title": "c", "status": "submitted"}
     out = kernel_adapter.taskflow({"action": "cancel_task", "payload": {"taskId": "conflict"}}, "cancel_task", {"taskId": "conflict", "reason": "x"}, "leader")
     assert out is not None and out["ok"] is False
     assert out["code"] == "cancellation_conflict"
