@@ -537,6 +537,33 @@ def _projectflow_ready_nodes(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+# Loop actions have no kernel mapping at all (K3/K4 gaps, FACTS/DAG-LOOP.md):
+# the kernel loop is scheduler-driven (occurrence -> iteration, scheduler is
+# the only iteration writer, no stop_condition/iteration_template/task_id
+# fields, no client write path, no public loop endpoints on the gateway).
+_LOOP_UNAVAILABLE_DETAIL = {
+    "plan_loop": (
+        "kernel has no loop creation endpoint with TeamHarness loop semantics "
+        "(K3 gap: no public POST /loops, no stop_condition/iteration_"
+        "template/task_id fields; the kernel loop is scheduler-driven with a "
+        "different status vocabulary)"
+    ),
+    "ready_loop_nodes": (
+        "no TeamHarness loop can exist in the kernel (K3 gap), so there is "
+        "nothing to compute readiness for remotely"
+    ),
+    "record_loop_iteration": (
+        "kernel iterations are written exclusively by its scheduler; there is "
+        "no client iteration write path with TeamHarness idempotent "
+        "re-decision semantics (K4 gap)"
+    ),
+}
+
+
+def _projectflow_unsupported_loop(action: str) -> dict[str, Any]:
+    return _error("projectflow", action, _LOOP_UNAVAILABLE_DETAIL[action], code="unsupported_remote_action")
+
+
 def projectflow(arguments: dict[str, Any], action: str, payload: dict[str, Any]) -> dict[str, Any] | None:
     if not enabled():
         return None
@@ -548,6 +575,9 @@ def projectflow(arguments: dict[str, Any], action: str, payload: dict[str, Any])
         "resume_project": lambda: _project_action("resume", payload),
         "plan_dag": lambda: _projectflow_plan_dag(arguments, payload),
         "ready_nodes": lambda: _projectflow_ready_nodes(payload),
+        "plan_loop": lambda: _projectflow_unsupported_loop("plan_loop"),
+        "ready_loop_nodes": lambda: _projectflow_unsupported_loop("ready_loop_nodes"),
+        "record_loop_iteration": lambda: _projectflow_unsupported_loop("record_loop_iteration"),
     }
     handler = handlers.get(action)
     if handler is None:
