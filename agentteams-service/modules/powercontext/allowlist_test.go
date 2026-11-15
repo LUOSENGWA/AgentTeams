@@ -36,19 +36,19 @@ func TestProxyRoutesMatchAllowlist(t *testing.T) {
 	for _, rt := range proxyRoutes {
 		covered := false
 		for _, p := range al.Prefixes {
-			if allowlistCovers(p, rt.internal) {
+			if allowlistCovers(p, routePath(rt)) {
 				covered = true
 				break
 			}
 		}
 		if !covered {
-			t.Errorf("route %s %s is not covered by any allowlist prefix", rt.method, rt.internal)
+			t.Errorf("route %s %s is not covered by any allowlist prefix", rt.method, routePath(rt))
 		}
 	}
 	for _, p := range al.Prefixes {
 		covered := false
 		for _, rt := range proxyRoutes {
-			if allowlistCovers(p, rt.internal) {
+			if allowlistCovers(p, routePath(rt)) {
 				covered = true
 				break
 			}
@@ -63,7 +63,7 @@ func TestProxyRoutesMatchAllowlist(t *testing.T) {
 		}
 		found := false
 		for _, rt := range proxyRoutes {
-			if rt.internal == e {
+			if routePath(rt) == e {
 				found = true
 				break
 			}
@@ -88,4 +88,9 @@ func allowlistCovers(prefix, c string) bool {
 		return len(c) > len(prefix)
 	}
 	return c[len(prefix)] == '/'
+}
+
+// routePath renders a Go route's internal projection path.
+func routePath(rt route) string {
+	return "/" + strings.Join(rt.pattern, "/")
 }
