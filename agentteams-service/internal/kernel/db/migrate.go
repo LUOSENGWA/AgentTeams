@@ -42,6 +42,24 @@ import (
 // UpgradeLeaseScope is the only upgrade lease the kernel holds.
 const UpgradeLeaseScope = "kernel:upgrade"
 
+// UpgradeLeaseHeld reports whether a module activation currently holds the
+// global upgrade lease. Background loops (scheduler/scanner/notify publisher)
+// consult it to freeze during the upgrade window (55 §5 / A3).
+func UpgradeLeaseHeld(ctx context.Context, database *sql.DB) (bool, error) {
+	if database == nil {
+		return false, nil
+	}
+	var until time.Time
+	err := database.QueryRowContext(ctx, "SELECT lease_until FROM upgrade_leases WHERE scope = ?", UpgradeLeaseScope).Scan(&until)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return until.After(time.Now()), nil
+}
+
 // leaseTableDDL is byte-identical to ops/0004-upgrade-leases.sql. The first
 // instance to start applies it out-of-band because the lease that
 // serializes migration runs must exist before any migration can run; the

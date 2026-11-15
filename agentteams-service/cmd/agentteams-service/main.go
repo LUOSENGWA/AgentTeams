@@ -290,10 +290,23 @@ func run(args []string) int {
 				scanner := task.NewScanner(taskStore, roleLeases)
 				scanner.Holder = cfg.ServiceID + "-scanner"
 				scanner.Interval = cfg.SchedulerInterval
+				// A3: freeze background work while a module activation holds the
+				// global upgrade lease (the HTTP write gate already returns 503).
+				paused := func(pctx context.Context) bool {
+					held, err := db.UpgradeLeaseHeld(pctx, pools.Ops)
+					if err != nil {
+						lg.Warn("upgrade lease probe", "err", err)
+						return false
+					}
+					return held
+				}
+				sched.Paused = paused
+				scanner.Paused = paused
 				go task.RunWorker(ctx, sched, scanner, cfg.SchedulerInterval)
 				publisher := &notify.Publisher{
 					Work: pools.Work, Ops: pools.Ops,
 					Leases: roleLeases, Holder: cfg.ServiceID + "-notify",
+					Paused: paused,
 					Channels: map[string]notify.Channel{
 						"webhook": &notify.WebhookChannel{},
 						"log":     &notify.LogChannel{Log: lg.With("component", "notify")},
