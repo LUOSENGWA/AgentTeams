@@ -128,7 +128,10 @@ type Store struct {
 	// Policies, when set, enforces config.policy quota (kind=quota) on task
 	// creation. nil disables enforcement.
 	Policies QuotaPolicySource
-	Now func() time.Time
+	// ApprovalPolicies, when set, overrides the built-in approval policy for
+	// approval requests and the r1 accept gate (config.policy kind=approval).
+	ApprovalPolicies ApprovalPolicySource
+	Now              func() time.Time
 }
 
 // NewStore returns a Store backed by db (the work pool).

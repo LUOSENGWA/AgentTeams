@@ -59,8 +59,10 @@ func run() int {
 			return 1
 		}
 		defer cfgDB.Close()
-		// config.policy quota enforcement for the supervised task module.
+		// config.policy enforcement (quota + approval) for the supervised
+		// task module.
 		store.Policies = &policy.Quota{DB: cfgDB}
+		store.ApprovalPolicies = &policy.Approval{DB: cfgDB}
 	}
 	if opsDSN != "" {
 		// The scanner's ops.idempotency_keys insert is schema-qualified with

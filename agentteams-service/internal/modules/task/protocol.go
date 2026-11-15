@@ -160,17 +160,42 @@ func (s *Store) protocolAcceptGate(ctx context.Context, t *Task, o TransitionOpt
 	if decisionClassOf(t) == "r1" {
 		// Upstream r1 gate: a resolved approval carrying trusted-human
 		// authority; self-approval by the assignee never counts, and the
-		// approver must differ from the requester.
-		var n int
-		if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM approvals a JOIN tasks t ON t.id = a.subject_id
-			WHERE a.subject_type = 'task' AND a.subject_id = ? AND a.action = 'accept' AND a.status = 'approved'
-			  AND a.resolved_role = 'human'
-			  AND a.approver_uid <> a.requested_by_uid
-			  AND (t.assignee_id IS NULL OR t.assignee_id = '' OR a.approver_uid <> t.assignee_id)`, t.ID).Scan(&n); err != nil {
-			return err
+		// approver must differ from the requester. A config.policy approval
+		// rule for this project/action can waive the gate or change the
+		// required role/quorum.
+		// Default (no config.policy rule): the upstream r1 gate requires one
+		// trusted-human approval. A project/global approval rule can waive it
+		// (require_approval=false) or change the role/quorum.
+		requireApproval := true
+		requiredRole := "human"
+		quorum := 1
+		if s.ApprovalPolicies != nil {
+			rule, ok, err := s.ApprovalPolicies.ApprovalRuleFor(ctx, t.ProjectUID, "accept")
+			if err != nil {
+				return err
+			}
+			if ok {
+				requireApproval = rule.RequireApproval
+				if rule.Policy.RequiredRole != "" {
+					requiredRole = rule.Policy.RequiredRole
+				}
+				if rule.Policy.Quorum > 0 {
+					quorum = rule.Policy.Quorum
+				}
+			}
 		}
-		if n == 0 {
-			return ErrApprovalRequired
+		if requireApproval {
+			var n int
+			if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM approvals a JOIN tasks t ON t.id = a.subject_id
+				WHERE a.subject_type = 'task' AND a.subject_id = ? AND a.action = 'accept' AND a.status = 'approved'
+				  AND a.resolved_role = ?
+				  AND a.approver_uid <> a.requested_by_uid
+				  AND (t.assignee_id IS NULL OR t.assignee_id = '' OR a.approver_uid <> t.assignee_id)`, t.ID, requiredRole).Scan(&n); err != nil {
+				return err
+			}
+			if n < quorum {
+				return ErrApprovalRequired
+			}
 		}
 	}
 	if strings.TrimSpace(o.SubmissionID) == "" {
