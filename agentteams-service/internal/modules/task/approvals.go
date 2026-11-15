@@ -116,13 +116,21 @@ func (s *Store) RequestApproval(ctx context.Context, subjectType, subjectID, act
 	if action == "" {
 		action = "restore"
 	}
-	policy := DefaultApprovalPolicy(action)
+	projectUID := ""
+	if subjectType == "task" {
+		_ = s.DB.QueryRowContext(ctx, "SELECT project_uid FROM tasks WHERE id = ?", subjectID).Scan(&projectUID)
+	}
+	rule, err := s.approvalRule(ctx, projectUID, action)
+	if err != nil {
+		return nil, err
+	}
+	policy := rule.Policy
 	if a.ID == "" {
 		a.ID = NewID()
 	}
 	now := s.now()
 	var out *Approval
-	err := s.withTx(ctx, func(tx *sql.Tx) error {
+	err = s.withTx(ctx, func(tx *sql.Tx) error {
 		var existingID string
 		err := tx.QueryRowContext(ctx, "SELECT approval_id FROM approvals WHERE subject_type = ? AND subject_id = ? AND action = ? AND requested_by_uid = ? AND status = 'pending' LIMIT 1", subjectType, subjectID, action, a.ID).Scan(&existingID)
 		if err == nil {
