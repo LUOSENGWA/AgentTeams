@@ -245,6 +245,9 @@ func (s *Store) ReassignTask(ctx context.Context, id, assigneeType, assigneeID s
 	if IsTerminal(t.Status) {
 		return nil, ErrTerminalTask
 	}
+	if err := s.checkAllowlist(ctx, t.ProjectUID, t.ExecutingTeamID, assigneeID); err != nil {
+		return nil, err
+	}
 	now := s.now()
 	err = s.withTx(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, `UPDATE tasks SET assignee_type = ?, assignee_id = ?, version = version + 1, updated_at = ? WHERE id = ? AND version = ?`,

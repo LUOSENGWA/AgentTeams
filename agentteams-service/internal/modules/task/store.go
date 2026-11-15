@@ -131,7 +131,10 @@ type Store struct {
 	// ApprovalPolicies, when set, overrides the built-in approval policy for
 	// approval requests and the r1 accept gate (config.policy kind=approval).
 	ApprovalPolicies ApprovalPolicySource
-	Now              func() time.Time
+	// Allowlists, when set, restricts task creates/reassigns to the configured
+	// assignee/team allowlist (config.policy kind=allowlist).
+	Allowlists TaskAllowlistSource
+	Now        func() time.Time
 }
 
 // NewStore returns a Store backed by db (the work pool).
@@ -166,6 +169,9 @@ func (s *Store) Create(ctx context.Context, t *Task, a Actor) (*Task, error) {
 			return fmt.Errorf("task: create %q: %w", t.ID, err)
 		}
 		if err := s.checkQuotaTx(ctx, tx, t.ProjectUID); err != nil {
+			return err
+		}
+		if err := s.checkAllowlist(ctx, t.ProjectUID, t.ExecutingTeamID, t.AssigneeID); err != nil {
 			return err
 		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO tasks (id, project_uid, parent_task_id, executing_team_id, title, description, status, priority, assignee_type, assignee_id, creator_type, creator_id, decision_class, version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,

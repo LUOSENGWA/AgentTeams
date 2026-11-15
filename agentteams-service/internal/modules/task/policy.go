@@ -25,6 +25,31 @@ type ApprovalRule struct {
 	Policy          ApprovalPolicy
 }
 
+// ErrNotAllowlisted marks a create/reassign rejected by a config.policy
+// allowlist (kind=allowlist).
+var ErrNotAllowlisted = errors.New("task: assignee or team is not in the allowlist")
+
+// TaskAllowlistSource resolves the configured allowlist for a project scope.
+// A nil source (or configured=false) means no allowlist enforcement.
+type TaskAllowlistSource interface {
+	TaskAllowed(ctx context.Context, projectUID, teamID, assigneeID string) (allowed bool, configured bool, err error)
+}
+
+// checkAllowlist enforces the configured assignee/team allowlist.
+func (s *Store) checkAllowlist(ctx context.Context, projectUID, teamID, assigneeID string) error {
+	if s.Allowlists == nil || (teamID == "" && assigneeID == "") {
+		return nil
+	}
+	allowed, configured, err := s.Allowlists.TaskAllowed(ctx, projectUID, teamID, assigneeID)
+	if err != nil {
+		return fmt.Errorf("task: allowlist policy: %w", err)
+	}
+	if configured && !allowed {
+		return fmt.Errorf("%w: assignee=%q team=%q", ErrNotAllowlisted, assigneeID, teamID)
+	}
+	return nil
+}
+
 // ApprovalPolicySource resolves the configured approval policy for
 // (project, action). A nil source (or ok=false) keeps the built-in defaults.
 type ApprovalPolicySource interface {

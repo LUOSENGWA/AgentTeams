@@ -228,6 +228,7 @@ func run(args []string) int {
 				// task routes.
 				taskStore.Policies = &policy.Quota{DB: pools.Cfg}
 				taskStore.ApprovalPolicies = &policy.Approval{DB: pools.Cfg}
+				taskStore.Allowlists = &policy.Allowlist{DB: pools.Cfg}
 			}
 			if cfg.TaskForgeSupervised {
 				token := bootToken()
