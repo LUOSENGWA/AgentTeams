@@ -106,6 +106,9 @@ func run(args []string) int {
 	// scanner / notify runtime leases) so a replacement instance can fail over
 	// without waiting for the lease TTL.
 	var shutdownHooks []func(context.Context)
+	// A3 health-to-process probe for supervised module activations (set when
+	// the taskforge supervisor starts).
+	var processProbe module.ProcessProbe
 
 	if err := db.MigrateAllWithMem(ctx, cfg.ResDSN, cfg.OpsDSN, cfg.WorkDSN, cfg.CfgDSN, cfg.MemDSN, cfg.ServiceID, lg); err != nil {
 		lg.Error("run migrations", "err", err)
@@ -287,6 +290,25 @@ func run(args []string) int {
 				if err := sup.Start(ctx, spec); err != nil {
 					lg.Error("taskforge supervised start failed; module routes return 503", "err", err)
 				}
+				// A3 health-to-process: on a taskforge activation, restart the
+				// supervised process on the new bytes and wait for readiness.
+				processProbe = func(pctx context.Context, moduleID string) (bool, string) {
+					if moduleID != "taskforge" {
+						return true, ""
+					}
+					_ = sup.Stop("taskforge")
+					if err := sup.Start(pctx, spec); err != nil {
+						return false, "restart: " + err.Error()
+					}
+					st, ok := sup.Status("taskforge")
+					if !ok {
+						return false, "process not found after restart"
+					}
+					if st.State != supervisor.StateHealthy {
+						return false, "state=" + string(st.State) + " last_error=" + st.LastError
+					}
+					return true, ""
+				}
 				inject := func(out *http.Request) {
 					task.InjectVerifiedHeaders(out)
 					out.Header.Set("X-Atf-Internal-Token", token)
@@ -405,6 +427,9 @@ func run(args []string) int {
 					return err
 				}
 			}
+			// A3 health-to-process: registry module health + supervised-process
+			// restart probe gate the activation (rollback on failure).
+			up.Health = module.HealthGate(reg, processProbe)
 			if pools.Ops != nil {
 				holder := cfg.ServiceID
 				up.Lease = func(ctx context.Context) (func(), error) {
