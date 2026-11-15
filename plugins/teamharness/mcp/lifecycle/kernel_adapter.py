@@ -22,12 +22,16 @@ import os
 import uuid
 from typing import Any
 
+from mcp.common.config import _protocol_enforce_enabled
+from mcp.lifecycle.review import ProtocolGuardError, _guard_delegate_decision_class
 from mcp.lifecycle.taskforge_client import (
     TaskForgeClient,
     TaskForgeConflict,
     TaskForgeError,
     TaskForgeUnavailable,
 )
+
+_WORKER_ROLES = {"worker", "remote-member"}
 
 ENV_FLAG = "AGENTTEAMS_KERNEL_TASKFORGE"
 ENV_BASE = "AGENTTEAMS_CONTROLLER_URL"
@@ -69,6 +73,17 @@ def _client() -> TaskForgeClient:
 
 def _identity() -> str:
     return str(os.getenv("AGENTTEAMS_WORKER_NAME", "")).strip() or "agent"
+
+
+def _explicit_identity() -> str:
+    """Configured worker identity, or '' when unset.
+
+    The file-backed ack guard only cross-checks the assignee against the
+    runtime identity when a trusted identity actually exists (taskflow.py
+    _require_task_assignee); mirror that leniency so unconfigured dev
+    setups are not rejected.
+    """
+    return str(os.getenv("AGENTTEAMS_WORKER_NAME", "")).strip()
 
 
 def _room(arguments: dict[str, Any], payload: dict[str, Any]) -> str:
@@ -155,6 +170,26 @@ def _taskflow_delegate(payload: dict[str, Any], role: str, room: str) -> dict[st
         return _error("taskflow", "delegate_task", "taskId and projectId are required")
     assigned = str(payload.get("assignedTo") or payload.get("assigned_to") or "").strip()
     client = _client()
+    # File-backed delegate refuses while the project is paused
+    # (taskflow.py delegate_task pause gate); the kernel has no such gate,
+    # so the adapter checks the project status first.
+    try:
+        project = client.get(f"/api/v1/projects/{project_id}")
+    except TaskForgeError as exc:
+        if exc.status != 404:
+            raise
+        project = None
+    if project is not None and str(project.get("status") or "") == "paused":
+        sources = [str(s) for s in (project.get("pause_sources") or [])]
+        return _error("taskflow", "delegate_task", "project is paused (sources: %s)" % ", ".join(sources), code="project_paused", status=409)
+    # W2 protocol guard (shared with the file-backed path): with the switch
+    # on, delegate requires a known r1..r6 decision class.
+    decision_class = str(payload.get("decisionClass") or payload.get("decision_class") or "").strip()
+    if _protocol_enforce_enabled():
+        try:
+            decision_class = _guard_delegate_decision_class(payload)
+        except ProtocolGuardError as exc:
+            return _error("taskflow", "delegate_task", exc.message, code=exc.error_code, status=400)
     existing = None
     try:
         existing = client.get(f"/api/v1/tasks/{task_id}")
@@ -199,7 +234,7 @@ def _taskflow_delegate(payload: dict[str, Any], role: str, room: str) -> dict[st
         "project_uid": project_id,
         "title": str(payload.get("title") or task_id),
         "description": str(payload.get("spec") or payload.get("description") or ""),
-        "decision_class": str(payload.get("decisionClass") or payload.get("decision_class") or ""),
+        "decision_class": decision_class,
         "assignee_type": "worker",
         "assignee_id": assigned,
     }
@@ -210,20 +245,49 @@ def _taskflow_delegate(payload: dict[str, Any], role: str, room: str) -> dict[st
     return {"ok": True, "tool": "taskflow", "action": "delegate_task", "task": _task_view(created, room), "synced": True, "remote": True}
 
 
-def _taskflow_ack(payload: dict[str, Any], room: str) -> dict[str, Any] | None:
+def _taskflow_ack(payload: dict[str, Any], room: str, role: str) -> dict[str, Any] | None:
+    if role not in _WORKER_ROLES:
+        return _error("taskflow", "ack_task", "ack_task requires worker or remote-member role", code="invalid_role", status=403)
     task_id = str(payload.get("taskId") or payload.get("task_id") or "").strip()
     if not task_id:
         return _error("taskflow", "ack_task", "taskId is required")
     client = _client()
+    task = _get_task(client, task_id)
+    cur = str(task.get("status") or "")
+    # File-backed ack discipline (taskflow.py ack_task): only assigned /
+    # in_progress tasks may be acknowledged (planned/prepared -> "delegate
+    # it first"); a re-ack of an already-submitted task is a no-op.  The
+    # kernel claim edge additionally allows start from planned, which the
+    # TH protocol forbids, so the gate is applied here.
+    if cur == "submitted":
+        return {"ok": True, "tool": "taskflow", "action": "ack_task", "task": _task_view(task, room), "remote": True}
+    if cur not in {"assigned", "in_progress"}:
+        return _error("taskflow", "ack_task", "task is '%s'; delegate_task it first (ack_task requires an assigned task)" % cur, code="invalid_transition", status=409)
+    assignee = str(task.get("assignee_id") or "").strip()
+    identity = _explicit_identity()
+    if assignee and identity and assignee != identity:
+        return _error("taskflow", "ack_task", "task is assigned to %s, not runtime member %s" % (assignee, identity), code="assignee_mismatch", status=409)
     client.post(f"/api/v1/tasks/{task_id}/claim", {"holder_type": "worker", "holder_id": _identity(), "ttl_seconds": 300})
     task = _get_task(client, task_id)
     return {"ok": True, "tool": "taskflow", "action": "ack_task", "task": _task_view(task, room), "remote": True}
 
 
-def _taskflow_submit(payload: dict[str, Any], room: str) -> dict[str, Any] | None:
+def _taskflow_submit(payload: dict[str, Any], room: str, role: str) -> dict[str, Any] | None:
+    if role not in _WORKER_ROLES:
+        return _error("taskflow", "submit_task", "submit_task requires worker or remote-member role", code="invalid_role", status=403)
     task_id = str(payload.get("taskId") or payload.get("task_id") or "").strip()
     if not task_id:
         return _error("taskflow", "submit_task", "taskId is required")
+    client = _client()
+    # Durable-ACK gate (taskflow.py submit_task L816-824): a worker may
+    # submit only after a durable ack, i.e. from in_progress (or
+    # resubmit, idempotently, from submitted).  The kernel transition
+    # table also allows submit straight from planned/assigned, which the
+    # TH protocol forbids, so the gate is applied here.
+    current = _get_task(client, task_id)
+    cur = str(current.get("status") or "")
+    if cur not in {"in_progress", "submitted"}:
+        return _error("taskflow", "submit_task", "task is '%s'; submit_task requires a durable acknowledgment: delegate the task first, then call ack_task" % cur, code="invalid_transition", status=409)
     status = str(payload.get("resultStatus") or payload.get("result_status") or payload.get("status") or "SUCCESS").strip().upper()
     if status not in {"SUCCESS", "SUCCESS_WITH_NOTES", "REVISION_NEEDED", "BLOCKED"}:
         return _error("taskflow", "submit_task", f"unsupported result status: {status}")
@@ -233,7 +297,6 @@ def _taskflow_submit(payload: dict[str, Any], room: str) -> dict[str, Any] | Non
         "deliverables": payload.get("deliverables") or [],
     }
     submission_id = str(payload.get("submissionId") or payload.get("submission_id") or uuid.uuid4().hex)
-    client = _client()
     task = client.post(
         f"/api/v1/tasks/{task_id}/submit",
         {"submission_id": submission_id, "result_status": status, "result": result},
@@ -244,7 +307,9 @@ def _taskflow_submit(payload: dict[str, Any], room: str) -> dict[str, Any] | Non
     return {"ok": True, "tool": "taskflow", "action": "submit_task", "task": view, "submission_id": submission_id, "remote": True}
 
 
-def _taskflow_cancel(payload: dict[str, Any], room: str) -> dict[str, Any] | None:
+def _taskflow_cancel(payload: dict[str, Any], room: str, role: str) -> dict[str, Any] | None:
+    if role != "leader":
+        return _error("taskflow", "cancel_task", "cancel_task requires leader role", code="invalid_role", status=403)
     task_id = str(payload.get("taskId") or payload.get("task_id") or "").strip()
     reason = str(payload.get("reason") or payload.get("cancelReason") or payload.get("cancel_reason") or "").strip()
     if not task_id or not reason:
@@ -303,9 +368,9 @@ def taskflow(arguments: dict[str, Any], action: str, payload: dict[str, Any], ro
     handlers = {
         "check_task": lambda: _taskflow_check(arguments, payload, room),
         "delegate_task": lambda: _taskflow_delegate(payload, role, room),
-        "ack_task": lambda: _taskflow_ack(payload, room),
-        "submit_task": lambda: _taskflow_submit(payload, room),
-        "cancel_task": lambda: _taskflow_cancel(payload, room),
+        "ack_task": lambda: _taskflow_ack(payload, room, role),
+        "submit_task": lambda: _taskflow_submit(payload, room, role),
+        "cancel_task": lambda: _taskflow_cancel(payload, room, role),
         "request_attention": lambda: _taskflow_attention(payload, room),
         "review_task": lambda: _taskflow_review(payload, room),
     }
