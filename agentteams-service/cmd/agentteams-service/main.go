@@ -457,8 +457,11 @@ func run(args []string) int {
 				backupRoot = filepath.Join(cfg.ModulesDir, "backups")
 			}
 			if backupRoot != "" {
+				// A3: bundle backup before migrations/activation. The root is a
+				// deployment-provided object-store mount point; archive + sha256
+				// sidecar let external sync tooling verify the synced object.
 				up.Backup = func(ctx context.Context, moduleID, version string) error {
-					_, err := mgr.BackupCurrent(ctx, moduleID, version, backupRoot)
+					_, err := mgr.ArchiveBackup(ctx, moduleID, version, backupRoot)
 					return err
 				}
 			}
