@@ -14,6 +14,19 @@ import (
 // ScopeTaskForgeWrite is the task module's scheduler/scanner write lease.
 const ScopeTaskForgeWrite = "taskforge:write"
 
+// The task module runs three independent single-writer roles. Each role keeps
+// its own scope so replicas of the same role still exclude each other while the
+// roles themselves can run concurrently in one process (a shared scope with
+// per-role holders starves every role but the first lease winner).
+const (
+	// ScopeTaskForgeScheduler serialises loop-window scheduling across replicas.
+	ScopeTaskForgeScheduler = "taskforge:scheduler"
+	// ScopeTaskForgeScanner serialises the T6 recovery scan across replicas.
+	ScopeTaskForgeScanner = "taskforge:scanner"
+	// ScopeTaskForgeNotify serialises the task outbox publisher across replicas.
+	ScopeTaskForgeNotify = "taskforge:notify"
+)
+
 // Store owns ops.runtime_leases.
 type Store struct {
 	DB  *sql.DB

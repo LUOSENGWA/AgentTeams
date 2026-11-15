@@ -59,7 +59,7 @@ func (s *Scanner) now() time.Time {
 func (s *Scanner) ScanOnce(ctx context.Context) (ScanStats, error) {
 	stats := ScanStats{}
 	if s.Leases != nil {
-		ok, err := s.Leases.Acquire(ctx, lease.ScopeTaskForgeWrite, s.Holder, s.LeaseTTL)
+		ok, err := s.Leases.Acquire(ctx, lease.ScopeTaskForgeScanner, s.Holder, s.LeaseTTL)
 		if err != nil {
 			return stats, err
 		}

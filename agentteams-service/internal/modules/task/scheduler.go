@@ -176,7 +176,7 @@ func (s *Scheduler) Run(ctx context.Context) {
 func (s *Scheduler) Tick(ctx context.Context) (SchedulerStats, error) {
 	stats := SchedulerStats{}
 	if s.Leases != nil {
-		ok, err := s.Leases.Acquire(ctx, lease.ScopeTaskForgeWrite, s.Holder, s.LeaseTTL)
+		ok, err := s.Leases.Acquire(ctx, lease.ScopeTaskForgeScheduler, s.Holder, s.LeaseTTL)
 		if err != nil {
 			return stats, err
 		}

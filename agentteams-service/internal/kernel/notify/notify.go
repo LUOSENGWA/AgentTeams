@@ -330,7 +330,7 @@ func (p *Publisher) PublishOnce(ctx context.Context) (Stats, error) {
 		return st, nil
 	}
 	if p.Leases != nil {
-		ok, err := p.Leases.Acquire(ctx, lease.ScopeTaskForgeWrite, p.Holder, 15*time.Second)
+		ok, err := p.Leases.Acquire(ctx, lease.ScopeTaskForgeNotify, p.Holder, 15*time.Second)
 		if err != nil {
 			return st, err
 		}
