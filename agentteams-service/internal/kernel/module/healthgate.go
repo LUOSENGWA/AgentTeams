@@ -17,21 +17,24 @@ type ProcessProbe func(ctx context.Context, moduleID string) (ok bool, detail st
 // the kernel itself is not a module process.
 func HealthGate(reg *Registry, probe ProcessProbe) func(ctx context.Context, moduleID, version string) error {
 	return func(ctx context.Context, moduleID, version string) error {
+		// Process-owned modules are restarted onto the activated bytes before
+		// their health is judged; registry modules (powercontext) then also go
+		// through the Module.Health check below.
+		if probe != nil {
+			if ok, detail := probe(ctx, moduleID); !ok {
+				return fmt.Errorf("module %s %s: process unhealthy: %s", moduleID, version, detail)
+			}
+		}
 		if reg != nil {
-			for _, m := range reg.Modules() {
-				if m.ID() != moduleID {
+			for _, module := range reg.Modules() {
+				if module.ID() != moduleID {
 					continue
 				}
-				h := m.Health(ctx)
+				h := module.Health(ctx)
 				if h.Status != StatusOK {
 					return fmt.Errorf("module %s %s: health %s: %s", moduleID, version, h.Status, h.Detail)
 				}
 				return nil
-			}
-		}
-		if probe != nil {
-			if ok, detail := probe(ctx, moduleID); !ok {
-				return fmt.Errorf("module %s %s: process unhealthy: %s", moduleID, version, detail)
 			}
 		}
 		return nil

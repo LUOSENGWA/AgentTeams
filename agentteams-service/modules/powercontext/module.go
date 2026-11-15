@@ -60,6 +60,14 @@ func (m *Module) log() *slog.Logger {
 
 func (m *Module) ID() string { return "powercontext" }
 
+// SetDir points the module at another installed bundle directory (module
+// update activation). Start/Stop use the current value under the module lock.
+func (m *Module) SetDir(dir string) {
+	m.mu.Lock()
+	m.Dir = dir
+	m.mu.Unlock()
+}
+
 func (m *Module) Init(ctx context.Context) error {
 	if m.Dir == "" || m.Python == "" || m.Socket == "" {
 		return errors.New("powercontext: dir, python and socket are required")

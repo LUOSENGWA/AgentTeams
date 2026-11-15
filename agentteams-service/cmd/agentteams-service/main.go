@@ -52,6 +52,32 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/modules/powercontext"
 )
 
+// waitForPCHealthy polls the restarted PowerContext adapter until /health/ready
+// answers or the deadline expires; the adapter needs a few seconds to spawn
+// the PC server and bind the UDS after Start.
+func waitForPCHealthy(ctx context.Context, mod *powercontext.Module, timeout time.Duration) string {
+	deadline := time.Now().Add(timeout)
+	last := module.Health{Status: module.StatusDown, Detail: "not started"}
+	for time.Now().Before(deadline) {
+		if err := ctx.Err(); err != nil {
+			return err.Error()
+		}
+		last = mod.Health(ctx)
+		if last.Status == module.StatusOK {
+			return ""
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	return string(last.Status) + ": " + last.Detail
+}
+
+func errString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
 func main() {
 	os.Exit(run(os.Args[1:]))
 }
@@ -106,6 +132,9 @@ func run(args []string) int {
 	// scanner / notify runtime leases) so a replacement instance can fail over
 	// without waiting for the lease TTL.
 	var shutdownHooks []func(context.Context)
+	// pcModule is the registered PowerContext module (A5); the module-update
+	// health probe reconfigures and restarts it onto the activated bundle.
+	var pcModule *powercontext.Module
 	// A3 health-to-process probe for supervised module activations (set when
 	// the taskforge supervisor starts).
 	var processProbe module.ProcessProbe
@@ -178,15 +207,22 @@ func run(args []string) int {
 		return 1
 	}
 	if cfg.PowerContextEnabled {
+		// PC server shutdown (uvicorn lifespan + SQLite) can exceed the kernel's
+		// default shutdown window; give the module a bounded longer stop wait.
+		pcStopWait := cfg.ShutdownTimeout
+		if pcStopWait < 45*time.Second {
+			pcStopWait = 45 * time.Second
+		}
 		pc := &powercontext.Module{
 			Dir: cfg.PowerContextDir, Python: cfg.PowerContextPython,
-			Socket: cfg.PowerContextSocket, StopWait: cfg.ShutdownTimeout,
+			Socket: cfg.PowerContextSocket, StopWait: pcStopWait,
 			Logger: lg.With("component", "powercontext"),
 		}
 		if err := reg.Register(pc); err != nil {
 			lg.Error("register PowerContext module", "err", err)
 			return 1
 		}
+		pcModule = pc
 	}
 	if err := reg.InitAll(ctx); err != nil {
 		lg.Error("init modules", "err", err)
@@ -426,9 +462,34 @@ func run(args []string) int {
 					return err
 				}
 			}
-			// A3 health-to-process: registry module health + supervised-process
-			// restart probe gate the activation (rollback on failure).
-			up.Health = module.HealthGate(reg, processProbe)
+			// A3 health-to-process: restart the module process onto the activated
+			// bundle, then judge health (registry modules are also checked through
+			// Module.Health by the gate). PowerContext activation points the module
+			// at <modules>/powercontext/<version> and restarts the adapter.
+			healthProbe := module.ProcessProbe(func(pctx context.Context, moduleID string) (bool, string) {
+				if moduleID == "powercontext" && pcModule != nil {
+					current, err := mgr.Current("powercontext")
+					if err != nil || current == "" {
+						return false, "no active powercontext bundle: " + errString(err)
+					}
+					pcModule.SetDir(filepath.Join(cfg.ModulesDir, "powercontext", current))
+					if err := pcModule.Stop(pctx); err != nil {
+						return false, "powercontext stop: " + err.Error()
+					}
+					if err := pcModule.Start(pctx); err != nil {
+						return false, "powercontext start: " + err.Error()
+					}
+					if detail := waitForPCHealthy(pctx, pcModule, 45*time.Second); detail != "" {
+						return false, "powercontext health: " + detail
+					}
+					return true, ""
+				}
+				if processProbe != nil {
+					return processProbe(pctx, moduleID)
+				}
+				return true, ""
+			})
+			up.Health = module.HealthGate(reg, healthProbe)
 			if pools.Ops != nil {
 				holder := cfg.ServiceID
 				up.Lease = func(ctx context.Context) (func(), error) {
