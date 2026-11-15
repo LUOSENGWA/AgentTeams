@@ -130,7 +130,7 @@ def _call(tool: str, action: str, fn: Any) -> dict[str, Any] | None:
     except TaskForgeConflict as exc:
         return _error(tool, action, str(exc), code=exc.code or "conflict_version", status=409)
     except TaskForgeError as exc:
-        return _error(tool, action, str(exc), code="taskforge_error", status=exc.status)
+        return _error(tool, action, str(exc), code=getattr(exc, "code", None) or "taskforge_error", status=exc.status)
     except (OSError, ValueError) as exc:
         return _error(tool, action, str(exc), code="invalid_request")
 

@@ -12,8 +12,10 @@ Error contract:
 * HTTP 503                     -> TaskForgeUnavailable
 * HTTP 409                     -> TaskForgeConflict (carries the server
                                   ``code`` when the JSON body has one)
-* any other HTTP status >= 400 -> TaskForgeError (carries the status and
-                                  at most the first 512 bytes of the body)
+* any other HTTP status >= 400 -> TaskForgeError (carries the status,
+                                  at most the first 512 bytes of the
+                                  body, and the server error code when
+                                  the JSON body has one)
 * HTTP 3xx                     -> TaskForgeError (redirects are not followed)
 * connection refused / timeout / dropped connection / truncated response
                                -> TaskForgeUnavailable
@@ -67,7 +69,10 @@ class TaskForgeError(Exception):
     ``status`` is the HTTP status code, or None for transport-level
     failures (connection refused, timeout, dropped connection) and for a
     malformed 2xx body (protocol violation). ``body`` carries at most the
-    first ``MAX_ERROR_BODY_BYTES`` bytes of the response body.
+    first ``MAX_ERROR_BODY_BYTES`` bytes of the response body. ``code``
+    carries the server error code parsed from the JSON body when
+    present (any status), so callers can forward it instead of masking
+    it.
     """
 
     def __init__(
@@ -76,10 +81,12 @@ class TaskForgeError(Exception):
         *,
         status: int | None = None,
         body: bytes = b"",
+        code: str | None = None,
     ) -> None:
         super().__init__(message)
         self.status = status
         self.body = body
+        self.code = code
 
 
 class TaskForgeUnavailable(TaskForgeError):
@@ -311,6 +318,7 @@ class TaskForgeClient:
                 f"TaskForge returned HTTP {status} for {method} {url}",
                 status=status,
                 body=_truncate(body),
+                code=_conflict_code(body),
             ) from exc
         except urllib.error.URLError as exc:
             raise TaskForgeUnavailable(
