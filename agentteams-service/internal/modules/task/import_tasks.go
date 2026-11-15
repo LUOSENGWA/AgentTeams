@@ -69,8 +69,15 @@ func (s *Store) importProjectTasks(ctx context.Context, projectUID string, legac
 				"legacy_status": metaString(lt, "status"),
 				"legacy_source": "imported",
 			})
-			res, err := tx.ExecContext(ctx, "INSERT IGNORE INTO tasks (id, project_uid, title, status, priority, assignee_type, assignee_id, creator_type, version, metadata_json, created_at, updated_at) VALUES (?, ?, ?, ?, 3, 'worker', ?, 'imported', 1, ?, ?, ?)",
-				id, projectUID, fallback(metaString(lt, "title"), id), string(status), nullStr(metaString(lt, "assigned_to")), meta, now, now)
+			// #1640 hierarchy: a converted legacy image (see
+			// scripts/migrate-task-hierarchy.py) carries parent_task_id on the
+			// subtasks; keep it so the DB copy matches the file-backed tree.
+			parentTaskID := metaString(lt, "parent_task_id")
+			if parentTaskID == "" {
+				parentTaskID = metaString(lt, "parentTaskId")
+			}
+			res, err := tx.ExecContext(ctx, "INSERT IGNORE INTO tasks (id, project_uid, parent_task_id, title, status, priority, assignee_type, assignee_id, creator_type, version, metadata_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 3, 'worker', ?, 'imported', 1, ?, ?, ?)",
+				id, projectUID, nullStr(parentTaskID), fallback(metaString(lt, "title"), id), string(status), nullStr(metaString(lt, "assigned_to")), meta, now, now)
 			if err != nil {
 				return fmt.Errorf("task: import task %q: %w", id, err)
 			}
@@ -104,6 +111,13 @@ func (s *Store) importProjectTasks(ctx context.Context, projectUID string, legac
 			}
 		}
 
+		// Parent references are validated after the rows land so an import
+		// batch cannot leave an unknown parent or a cycle behind (the whole
+		// transaction rolls back on error).
+		if err := validateImportedParents(ctx, tx, projectUID); err != nil {
+			return err
+		}
+
 		for _, lt := range tasks {
 			id := metaString(lt, "task_id")
 			if id == "" || !seen[id] {
@@ -127,4 +141,44 @@ func (s *Store) importProjectTasks(ctx context.Context, projectUID string, legac
 		return nil, err
 	}
 	return rep, nil
+}
+
+// validateImportedParents checks the parent graph of one project inside the
+// import transaction: every parent must exist in the same project and the
+// ancestor chain must not close a cycle.
+func validateImportedParents(ctx context.Context, tx *sql.Tx, projectUID string) error {
+	rows, err := tx.QueryContext(ctx, "SELECT id, COALESCE(parent_task_id, '') FROM tasks WHERE project_uid = ?", projectUID)
+	if err != nil {
+		return fmt.Errorf("task: import parent scan: %w", err)
+	}
+	defer rows.Close()
+	parentOf := map[string]string{}
+	for rows.Next() {
+		var id, parent string
+		if err := rows.Scan(&id, &parent); err != nil {
+			return fmt.Errorf("task: import parent scan: %w", err)
+		}
+		parentOf[id] = parent
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("task: import parent scan: %w", err)
+	}
+	for id, parent := range parentOf {
+		if parent == "" {
+			continue
+		}
+		if _, ok := parentOf[parent]; !ok {
+			return fmt.Errorf("%w: %s (import %s)", ErrParentNotFound, parent, id)
+		}
+	}
+	for id := range parentOf {
+		seen := map[string]bool{}
+		for cur := parentOf[id]; cur != ""; cur = parentOf[cur] {
+			if seen[cur] || len(seen) > maxParentDepth {
+				return fmt.Errorf("%w: %s (import %s)", ErrParentCycle, cur, id)
+			}
+			seen[cur] = true
+		}
+	}
+	return nil
 }
