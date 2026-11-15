@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/lease"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/opsqual"
 )
 
 // ScanStats summarises one scanner pass.
@@ -154,7 +155,7 @@ func (s *Scanner) scanUnblocks(ctx context.Context, now time.Time, stats *ScanSt
 
 func (s *Scanner) wake(ctx context.Context, key, projectUID, taskID, kind string, payload map[string]any, now time.Time) (bool, error) {
 	idem := "scanner:" + key
-	res, err := s.Store.DB.ExecContext(ctx, `INSERT IGNORE INTO ops.idempotency_keys (idem_key, principal_id, request_hash, worker_name, response_status, response_body, created_at, expires_at) VALUES (?, '', '', 'scanner', 200, '{}', ?, ?)`,
+	res, err := s.Store.DB.ExecContext(ctx, "INSERT IGNORE INTO "+opsqual.Table("idempotency_keys")+" (idem_key, principal_id, request_hash, worker_name, response_status, response_body, created_at, expires_at) VALUES (?, '', '', 'scanner', 200, '{}', ?, ?)",
 		idem, now, now.Add(24*time.Hour))
 	if err != nil {
 		return false, fmt.Errorf("task: scanner idem: %w", err)

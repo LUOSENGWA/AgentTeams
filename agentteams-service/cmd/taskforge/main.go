@@ -19,6 +19,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/db"
 	klog "github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/log"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/moduleproto"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/opsqual"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/task"
 )
 
@@ -51,6 +52,14 @@ func run() int {
 	defer work.Close()
 	store := task.NewStore(work)
 	if opsDSN != "" {
+		// The scanner's ops.idempotency_keys insert is schema-qualified with
+		// the schema named by TASKFORGE_OPS_DSN (opsqual).
+		opsSchema, err := db.SchemaOf(opsDSN)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "taskforge: parse ops schema:", err)
+			return 2
+		}
+		opsqual.Set(opsSchema)
 		ops, err := db.Open(ctx, opsDSN)
 		if err != nil {
 			lg.Error("open ops db", "err", err)

@@ -58,6 +58,25 @@ func Open(ctx context.Context, dsn string) (*sql.DB, error) {
 
 // OpenAll opens the schema pools. Work and Cfg are opened only when their
 // DSN is set; a failure closes everything opened so far.
+// SchemaOf extracts the schema (database) name from a MySQL/OceanBase DSN
+// of the form "user:pass@tcp(host:port)/dbname?params". The query part is
+// stripped first so parameterized DSNs parse correctly, and the last "/"
+// wins so unix-socket DSNs ("user:pass@unix(/sock)/ops?...") still resolve
+// to the schema, not the socket path. It fails on a DSN without a database
+// segment so misconfiguration surfaces at boot instead of misdirecting
+// ops-schema writes at runtime.
+func SchemaOf(dsn string) (string, error) {
+	s := dsn
+	if i := strings.IndexByte(s, '?'); i >= 0 {
+		s = s[:i]
+	}
+	i := strings.LastIndexByte(s, '/')
+	if i < 0 || i == len(s)-1 {
+		return "", fmt.Errorf("db: no schema in DSN %q", dsn)
+	}
+	return s[i+1:], nil
+}
+
 func OpenAll(ctx context.Context, resDSN, opsDSN, workDSN, cfgDSN string) (*Pools, error) {
 	res, err := Open(ctx, resDSN)
 	if err != nil {
