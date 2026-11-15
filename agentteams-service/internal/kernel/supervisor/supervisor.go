@@ -412,8 +412,46 @@ func (s *Supervisor) Healthy() bool {
 // Proxy returns the kernel-side reverse proxy for one module. Client-supplied
 // identity headers are stripped; inject must set the verified claims headers
 // (and the kernel internal token). A non-healthy module returns 503.
+// ProxyLimits controls the kernel->module reverse proxy limits. Zero values
+// keep the historical defaults (8 MiB body, no explicit request timeout).
+// RouteMaxBody maps path prefixes to larger/smaller body caps (upload routes
+// can opt in explicitly; see 68 §6).
+type ProxyLimits struct {
+	MaxBody      int64
+	RouteMaxBody map[string]int64
+	Timeout      time.Duration
+}
+
+func (l ProxyLimits) bodyLimit(path string) int64 {
+	limit := int64(0)
+	longest := ""
+	for prefix, v := range l.RouteMaxBody {
+		if v > 0 && strings.HasPrefix(path, prefix) && len(prefix) > len(longest) {
+			longest, limit = prefix, v
+		}
+	}
+	if limit > 0 {
+		return limit
+	}
+	if l.MaxBody > 0 {
+		return l.MaxBody
+	}
+	return 8 << 20
+}
+
+// Proxy serves the historical module proxy (8 MiB body cap).
 func (s *Supervisor) Proxy(id string, inject func(*http.Request)) http.Handler {
+	return s.ProxyWithLimits(id, inject, ProxyLimits{})
+}
+
+// ProxyWithLimits serves a module proxy with explicit limits.
+func (s *Supervisor) ProxyWithLimits(id string, inject func(*http.Request), limits ProxyLimits) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if limits.Timeout > 0 {
+			ctx, cancel := context.WithTimeout(r.Context(), limits.Timeout)
+			defer cancel()
+			r = r.WithContext(ctx)
+		}
 		st, ok := s.Status(id)
 		if !ok || st.State != StateHealthy {
 			w.Header().Set("Retry-After", "5")
@@ -424,7 +462,7 @@ func (s *Supervisor) Proxy(id string, inject func(*http.Request)) http.Handler {
 		}
 		socket := st.Socket
 		target := &url.URL{Scheme: "http", Host: "module", Path: r.URL.Path, RawQuery: r.URL.RawQuery}
-		r.Body = http.MaxBytesReader(w, r.Body, 8<<20)
+		r.Body = http.MaxBytesReader(w, r.Body, limits.bodyLimit(r.URL.Path))
 		proxy := &httputil.ReverseProxy{
 			Director: func(out *http.Request) {
 				stripIdentityHeaders(out.Header)

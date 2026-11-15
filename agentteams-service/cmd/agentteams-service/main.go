@@ -23,6 +23,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -348,7 +349,34 @@ func run(args []string) int {
 					task.InjectVerifiedHeaders(out)
 					out.Header.Set("X-Atf-Internal-Token", token)
 				}
-				internalMux.Handle("/internal/v1/", sup.Proxy("taskforge", inject))
+				// 68 §6: per-module proxy limits are configurable; upload routes can
+				// opt into a larger body via AGENTTEAMS_MODULE_PROXY_ROUTE_MAX_BODY
+				// (prefix=bytes,comma-separated).
+				proxyLimits := supervisor.ProxyLimits{}
+				if v := os.Getenv("AGENTTEAMS_MODULE_PROXY_MAX_BODY"); v != "" {
+					if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {
+						proxyLimits.MaxBody = n
+					}
+				}
+				if v := os.Getenv("AGENTTEAMS_MODULE_PROXY_TIMEOUT"); v != "" {
+					if d, err := time.ParseDuration(v); err == nil && d > 0 {
+						proxyLimits.Timeout = d
+					}
+				}
+				if v := os.Getenv("AGENTTEAMS_MODULE_PROXY_ROUTE_MAX_BODY"); v != "" {
+					proxyLimits.RouteMaxBody = map[string]int64{}
+					for _, pair := range strings.Split(v, ",") {
+						kv := strings.SplitN(strings.TrimSpace(pair), "=", 2)
+						if len(kv) != 2 {
+							continue
+						}
+						n, err := strconv.ParseInt(kv[1], 10, 64)
+						if err == nil && n > 0 && strings.HasPrefix(kv[0], "/") {
+							proxyLimits.RouteMaxBody[kv[0]] = n
+						}
+					}
+				}
+				internalMux.Handle("/internal/v1/", sup.ProxyWithLimits("taskforge", inject, proxyLimits))
 				internalMux.HandleFunc("GET /internal/v1/modules", sup.StatusHandler())
 				lg.Info("taskforge supervised (UDS)", "socket", socket)
 			} else {
