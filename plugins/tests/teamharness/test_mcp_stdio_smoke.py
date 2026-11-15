@@ -41,3 +41,25 @@ def test_mcp_stdio_initialize_and_tools_list() -> None:
     assert init["result"]["capabilities"]["tools"] == {}
     names = {tool["name"] for tool in tools["result"]["tools"]}
     assert names == {"health", "message", "roomflow", "filesync", "artifact", "projectflow", "taskflow", "build_review_context"}
+
+
+def test_mcp_version_from_qwenpaw_installed_layout(tmp_path: Path) -> None:
+    import shutil
+
+    plugin_root = tmp_path / "teamharness"
+    shutil.copytree(PLUGIN_ROOT / "mcp", plugin_root / "mcp")
+    (plugin_root / "plugin.json").write_text(
+        json.dumps({"id": "teamharness", "version": "9.9.9"}), encoding="utf-8"
+    )
+    completed = subprocess.run(
+        [sys.executable, str(plugin_root / "mcp" / "server.py")],
+        input=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize"}) + "\n",
+        text=True,
+        capture_output=True,
+        cwd=plugin_root,
+        timeout=30,
+    )
+    assert completed.returncode == 0, completed.stderr
+    init = json.loads(completed.stdout.splitlines()[0])
+    assert init["result"]["serverInfo"]["version"] == "9.9.9"
+
