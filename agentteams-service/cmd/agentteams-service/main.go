@@ -99,6 +99,10 @@ func run(args []string) int {
 		return 1
 	}
 	defer pools.Close()
+	// shutdownHooks release process-scoped resources (e.g. the scheduler /
+	// scanner / notify runtime leases) so a replacement instance can fail over
+	// without waiting for the lease TTL.
+	var shutdownHooks []func(context.Context)
 
 	if err := db.MigrateAll(ctx, cfg.ResDSN, cfg.OpsDSN, cfg.WorkDSN, cfg.CfgDSN, cfg.ServiceID, lg); err != nil {
 		lg.Error("run migrations", "err", err)
@@ -251,7 +255,22 @@ func run(args []string) int {
 				notifyHandler.RegisterAt(internalMux, "/internal/v1")
 			}
 			if cfg.SchedulerEnabled {
-				sched := task.NewScheduler(taskStore, &lease.Store{DB: pools.Ops})
+				// One lease store for the three single-writer roles; holders mirror
+				// the per-role scopes so shutdown can release exactly what we hold.
+				roleLeases := &lease.Store{DB: pools.Ops}
+				roleHolders := map[string]string{
+					lease.ScopeTaskForgeScheduler: cfg.ServiceID,
+					lease.ScopeTaskForgeScanner:   cfg.ServiceID + "-scanner",
+					lease.ScopeTaskForgeNotify:    cfg.ServiceID + "-notify",
+				}
+				shutdownHooks = append(shutdownHooks, func(sctx context.Context) {
+					for scope, holder := range roleHolders {
+						if err := roleLeases.Release(sctx, scope, holder); err != nil {
+							lg.Warn("role lease release", "scope", scope, "err", err)
+						}
+					}
+				})
+				sched := task.NewScheduler(taskStore, roleLeases)
 				sched.Holder = cfg.ServiceID
 				if cfg.SchedulerInterval > 0 {
 					sched.Interval = cfg.SchedulerInterval
@@ -259,13 +278,13 @@ func run(args []string) int {
 				if cfg.SchedulerGrace > 0 {
 					sched.Grace = cfg.SchedulerGrace
 				}
-				scanner := task.NewScanner(taskStore, &lease.Store{DB: pools.Ops})
+				scanner := task.NewScanner(taskStore, roleLeases)
 				scanner.Holder = cfg.ServiceID + "-scanner"
 				scanner.Interval = cfg.SchedulerInterval
 				go task.RunWorker(ctx, sched, scanner, cfg.SchedulerInterval)
 				publisher := &notify.Publisher{
 					Work: pools.Work, Ops: pools.Ops,
-					Leases: &lease.Store{DB: pools.Ops}, Holder: cfg.ServiceID + "-notify",
+					Leases: roleLeases, Holder: cfg.ServiceID + "-notify",
 					Channels: map[string]notify.Channel{
 						"webhook": &notify.WebhookChannel{},
 						"log":     &notify.LogChannel{Log: lg.With("component", "notify")},
@@ -413,6 +432,9 @@ func run(args []string) int {
 		case <-dispDone:
 		case <-time.After(2 * time.Second):
 			lg.Warn("outbox dispatcher did not stop in time")
+		}
+		for _, hook := range shutdownHooks {
+			hook(sctx)
 		}
 	}
 
