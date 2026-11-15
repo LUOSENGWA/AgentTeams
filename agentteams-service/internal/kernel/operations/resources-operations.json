@@ -1,0 +1,90 @@
+{
+  "version": "1.2.8",
+  "module": "resources",
+  "operations": [
+    {
+      "name": "worker.create",
+      "group": "workers",
+      "method": "POST",
+      "path": "/api/v1/workers",
+      "action": "create",
+      "kind": "worker",
+      "audit": true,
+      "description": "Create a worker (service R1 slice; container is started by the controller)",
+      "params": [
+        {
+          "name": "name",
+          "in": "body",
+          "required": true,
+          "description": "Worker name"
+        },
+        {
+          "name": "team",
+          "in": "body",
+          "required": false,
+          "description": "Owning team"
+        },
+        {
+          "name": "runtime",
+          "in": "body",
+          "required": false,
+          "description": "Worker runtime (qwenpaw/openclaw/hermes)"
+        },
+        {
+          "name": "image",
+          "in": "body",
+          "required": false,
+          "description": "Worker image override"
+        }
+      ]
+    },
+    {
+      "name": "worker.list",
+      "group": "workers",
+      "method": "GET",
+      "path": "/api/v1/workers",
+      "action": "list",
+      "kind": "worker",
+      "audit": false,
+      "description": "List workers",
+      "params": [
+        {
+          "name": "team",
+          "in": "query",
+          "required": false,
+          "description": "Filter by team"
+        },
+        {
+          "name": "limit",
+          "in": "query",
+          "required": false,
+          "description": "Page size"
+        },
+        {
+          "name": "cursor",
+          "in": "query",
+          "required": false,
+          "description": "Page cursor"
+        }
+      ]
+    },
+    {
+      "name": "worker.get",
+      "group": "workers",
+      "method": "GET",
+      "path": "/api/v1/workers/{name}",
+      "action": "get",
+      "kind": "worker",
+      "audit": false,
+      "description": "Get one worker by name",
+      "params": [
+        {
+          "name": "name",
+          "in": "path",
+          "required": true,
+          "description": "Worker name"
+        }
+      ]
+    }
+  ]
+}

@@ -21,6 +21,19 @@ func TestCatalogLoads(t *testing.T) {
 	}
 }
 
+func TestResourcesCatalogLoads(t *testing.T) {
+	c, err := LoadModule("resources")
+	if err != nil {
+		t.Fatalf("load resources: %v", err)
+	}
+	if len(c.Operations) < 3 || c.Module != "resources" {
+		t.Fatalf("resources catalog = %+v", c)
+	}
+	if _, err := LoadModule("missing"); err == nil {
+		t.Fatal("unknown module must fail")
+	}
+}
+
 func TestGeneratedSkillIsUpToDate(t *testing.T) {
 	c, err := Load()
 	if err != nil {
@@ -33,5 +46,20 @@ func TestGeneratedSkillIsUpToDate(t *testing.T) {
 	}
 	if !bytes.Equal(existing, c.SkillMarkdown()) {
 		t.Fatalf("%s is stale; run: go run ./cmd/gen-operations", path)
+	}
+}
+
+func TestGeneratedResourcesSkillIsUpToDate(t *testing.T) {
+	c, err := LoadModule("resources")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join("..", "..", "..", "skills", "resources-operations", "SKILL.md")
+	existing, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v (run: go run ./cmd/gen-operations -module resources)", path, err)
+	}
+	if !bytes.Equal(existing, c.SkillMarkdown()) {
+		t.Fatalf("%s is stale; run: go run ./cmd/gen-operations -module resources", path)
 	}
 }
