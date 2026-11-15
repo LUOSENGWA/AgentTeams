@@ -728,6 +728,20 @@ func (a *App) initHTTPServer(_ context.Context) error {
 			return taskForgeClient.SyncWorkflow(ctx, cl, projectUID, meta)
 		}
 	}
+	// B5 signal outbox mirror: controller-emitted signal events are also
+	// published into the task module's transactional outbox when dual write
+	// is on (the OSS signal file stays the legacy source of truth).
+	var signalOutbox server.SignalOutboxFunc
+	if a.cfg.TaskForgeDualWrite && taskForgeClient != nil {
+		audience := a.cfg.TaskForgeClaimsAudience
+		signalOutbox = func(ctx context.Context, eventKind, projectUID, taskID string, payload map[string]any) error {
+			cl := taskforge.Claims{ActorType: taskforge.ActorSystem, ActorID: "controller-signal", Audience: audience, IssuedAt: time.Now().Unix()}
+			return taskForgeClient.PublishEvent(ctx, cl, taskforge.PublishEventRequest{
+				EventKind: eventKind, ProjectUID: projectUID, TaskID: taskID,
+				Payload: payload, Source: "controller-signal",
+			})
+		}
+	}
 	// T4b task dual write: mirror the committed project/task projection into
 	// the task module so the DB copy learns task ids and parent links, and
 	// expose the dry-run reconciliation (slice B).
@@ -789,6 +803,7 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		WorkflowSync:               workflowSync,
 		TaskSync:                   taskSync,
 		TaskReconcile:              taskReconcile,
+		SignalOutbox:               signalOutbox,
 		WorkflowRead:               workflowRead,
 		TaskForgeRoutesCutover:     a.cfg.TaskForgeRoutesCutover,
 		TaskForgeDualWriteRequired: a.cfg.TaskForgeDualWriteRequired,

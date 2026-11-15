@@ -61,6 +61,7 @@ type ProjectHandler struct {
 	workflowSync  WorkflowSyncFunc
 	taskSync      TaskSyncFunc
 	taskReconcile TaskReconcileFunc
+	signalOutbox  SignalOutboxFunc
 	workflowRead  WorkflowReadFunc
 	// W4/W5 write policy.
 	dualWriteRequired bool
@@ -119,6 +120,13 @@ type TaskReconcileFunc func(ctx context.Context, snap TaskSyncSnapshot) (TaskRec
 // SetTaskReconcile installs the task reconciliation hook (nil disables the
 // reconcile endpoint with 503).
 func (h *ProjectHandler) SetTaskReconcile(fn TaskReconcileFunc) { h.taskReconcile = fn }
+
+// SignalOutboxFunc publishes one controller signal into the task module's
+// transactional outbox (B5).
+type SignalOutboxFunc func(ctx context.Context, eventKind, projectUID, taskID string, payload map[string]any) error
+
+// SetSignalOutbox installs the outbox mirror hook (nil disables it).
+func (h *ProjectHandler) SetSignalOutbox(fn SignalOutboxFunc) { h.signalOutbox = fn }
 
 // ReconcileProjectMeta is the dry-run endpoint comparing a project meta image
 // with the task module rows (missing tasks / parent mismatches / extra rows).
