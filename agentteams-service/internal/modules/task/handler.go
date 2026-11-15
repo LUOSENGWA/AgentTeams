@@ -418,6 +418,8 @@ func writeTaskError(w http.ResponseWriter, err error) {
 		status, code = http.StatusConflict, "unfinished_subtasks"
 	case errors.Is(err, ErrParentTerminal):
 		status, code = http.StatusConflict, "parent_terminal"
+	case errors.Is(err, ErrRateLimited):
+		status, code = http.StatusTooManyRequests, "rate_limited"
 	case errors.Is(err, ErrArtifactInvalid):
 		status, code = http.StatusUnprocessableEntity, "artifact_invalid"
 	case errors.Is(err, ErrConditionNotManual):

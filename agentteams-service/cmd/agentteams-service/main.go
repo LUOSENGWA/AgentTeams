@@ -41,6 +41,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/operations"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/opsqual"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/outbox"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/policy"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/supervisor"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/uds"
 	cfgmod "github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/config"
@@ -222,6 +223,10 @@ func run(args []string) int {
 		if pools.Work != nil {
 			taskStore := task.NewStore(pools.Work)
 			taskStore.Ops = pools.Ops
+			if pools.Cfg != nil {
+				// config.policy quota enforcement for in-process task routes.
+				taskStore.Policies = &policy.Quota{DB: pools.Cfg}
+			}
 			if cfg.TaskForgeSupervised {
 				token := bootToken()
 				sup := supervisor.New(lg.With("component", "supervisor"))
@@ -232,6 +237,7 @@ func run(args []string) int {
 					Env: []string{
 						"MODULE_ID=taskforge", "MODULE_SOCKET=" + socket, "MODULE_INTERNAL_TOKEN=" + token,
 						"TASKFORGE_WORK_DSN=" + cfg.WorkDSN, "TASKFORGE_OPS_DSN=" + cfg.OpsDSN,
+						"TASKFORGE_CFG_DSN=" + cfg.CfgDSN,
 						"TASKFORGE_LOG_LEVEL=" + cfg.LogLevel, "TASKFORGE_PROTOCOL_ENFORCE=" + strconv.FormatBool(cfg.ProtocolEnforce),
 					},
 					ReadyTimeout: time.Minute, MaxRestarts: 3,
