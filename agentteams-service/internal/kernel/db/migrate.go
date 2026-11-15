@@ -87,9 +87,16 @@ type Runner struct {
 	Ops    *sql.DB
 	Work   *sql.DB
 	Cfg    *sql.DB
+	Mem    *sql.DB
 	Holder string // lease holder identity (service instance)
 	Now    func() time.Time
 	Log    *slog.Logger
+}
+
+// MigrateWithMem runs res, ops and the optional mem schema migrations
+// (compatibility wrapper used by the PowerContext mem-schema tests).
+func MigrateWithMem(ctx context.Context, resDSN, opsDSN, memDSN string, holder string, lg *slog.Logger) error {
+	return MigrateAllWithMem(ctx, resDSN, opsDSN, "", "", memDSN, holder, lg)
 }
 
 // Migrate opens its own connections (the long-lived service pools are not
@@ -102,6 +109,12 @@ func Migrate(ctx context.Context, resDSN, opsDSN string, holder string, lg *slog
 // MigrateAll runs the migration flow for res, ops and (when set) the task
 // module's work schema and the config module's cfg schema.
 func MigrateAll(ctx context.Context, resDSN, opsDSN, workDSN, cfgDSN, holder string, lg *slog.Logger) error {
+	return MigrateAllWithMem(ctx, resDSN, opsDSN, workDSN, cfgDSN, "", holder, lg)
+}
+
+// MigrateAllWithMem also migrates the optional mem schema (PowerContext
+// anchor registry) when memDSN is set.
+func MigrateAllWithMem(ctx context.Context, resDSN, opsDSN, workDSN, cfgDSN, memDSN, holder string, lg *slog.Logger) error {
 	resDB, err := Open(ctx, resDSN)
 	if err != nil {
 		return fmt.Errorf("migrate: %w", err)
@@ -127,7 +140,15 @@ func MigrateAll(ctx context.Context, resDSN, opsDSN, workDSN, cfgDSN, holder str
 		}
 		defer cfgDB.Close()
 	}
-	return (&Runner{Res: resDB, Ops: opsDB, Work: workDB, Cfg: cfgDB, Holder: holder, Now: time.Now, Log: lg}).Migrate(ctx)
+	var memDB *sql.DB
+	if memDSN != "" {
+		memDB, err = Open(ctx, memDSN)
+		if err != nil {
+			return fmt.Errorf("migrate: %w", err)
+		}
+		defer memDB.Close()
+	}
+	return (&Runner{Res: resDB, Ops: opsDB, Work: workDB, Cfg: cfgDB, Mem: memDB, Holder: holder, Now: time.Now, Log: lg}).Migrate(ctx)
 }
 
 // Migrate runs the whole flow. It is safe to call on every boot: already
@@ -171,6 +192,11 @@ func (r *Runner) Migrate(ctx context.Context) error {
 	if r.Cfg != nil {
 		if err := r.applySchema(ctx, "cfg", r.Cfg, migrations.CfgSQL); err != nil {
 			return fmt.Errorf("migrate: cfg: %w", err)
+		}
+	}
+	if r.Mem != nil {
+		if err := r.applySchema(ctx, "mem", r.Mem, migrations.MemSQL); err != nil {
+			return fmt.Errorf("migrate: mem: %w", err)
 		}
 	}
 	return nil

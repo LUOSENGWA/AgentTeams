@@ -1,8 +1,8 @@
 // Package db opens the res / ops MySQL pools (MySQL 8 / seekdb 5.7).
 //
-// res and ops are separate schemas with separate DSNs: migration SQL uses
-// unqualified table names against the connection's default database, so each
-// schema gets its own pool.
+// res, ops and optional mem are separate schemas with separate DSNs: migration
+// SQL uses unqualified table names against the connection's default database,
+// so each schema gets its own pool.
 package db
 
 import (
@@ -31,6 +31,7 @@ type Pools struct {
 	Ops  *sql.DB
 	Work *sql.DB
 	Cfg  *sql.DB
+	Mem  *sql.DB
 }
 
 // Open opens one schema pool: validate the DSN, apply pool parameters, then
@@ -78,6 +79,12 @@ func SchemaOf(dsn string) (string, error) {
 }
 
 func OpenAll(ctx context.Context, resDSN, opsDSN, workDSN, cfgDSN string) (*Pools, error) {
+	return OpenAllWithMem(ctx, resDSN, opsDSN, workDSN, cfgDSN, "")
+}
+
+// OpenAllWithMem also opens the optional mem schema (PowerContext anchor
+// registry) when memDSN is set.
+func OpenAllWithMem(ctx context.Context, resDSN, opsDSN, workDSN, cfgDSN, memDSN string) (*Pools, error) {
 	res, err := Open(ctx, resDSN)
 	if err != nil {
 		return nil, fmt.Errorf("res: %w", err)
@@ -100,6 +107,12 @@ func OpenAll(ctx context.Context, resDSN, opsDSN, workDSN, cfgDSN string) (*Pool
 		if pools.Cfg, err = Open(ctx, cfgDSN); err != nil {
 			closeAll()
 			return nil, fmt.Errorf("cfg: %w", err)
+		}
+	}
+	if memDSN != "" {
+		if pools.Mem, err = Open(ctx, memDSN); err != nil {
+			closeAll()
+			return nil, fmt.Errorf("mem: %w", err)
 		}
 	}
 	return pools, nil

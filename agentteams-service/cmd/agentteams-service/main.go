@@ -44,10 +44,12 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/policy"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/supervisor"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/uds"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/anchors"
 	cfgmod "github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/config"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/resources"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/selfupdate"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/task"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/modules/powercontext"
 )
 
 func main() {
@@ -94,7 +96,7 @@ func run(args []string) int {
 		lg.Info("ops schema", "schema", opsSchema)
 	}
 
-	pools, err := db.OpenAll(ctx, cfg.ResDSN, cfg.OpsDSN, cfg.WorkDSN, cfg.CfgDSN)
+	pools, err := db.OpenAllWithMem(ctx, cfg.ResDSN, cfg.OpsDSN, cfg.WorkDSN, cfg.CfgDSN, cfg.MemDSN)
 	if err != nil {
 		lg.Error("open database pools", "err", err)
 		return 1
@@ -105,7 +107,7 @@ func run(args []string) int {
 	// without waiting for the lease TTL.
 	var shutdownHooks []func(context.Context)
 
-	if err := db.MigrateAll(ctx, cfg.ResDSN, cfg.OpsDSN, cfg.WorkDSN, cfg.CfgDSN, cfg.ServiceID, lg); err != nil {
+	if err := db.MigrateAllWithMem(ctx, cfg.ResDSN, cfg.OpsDSN, cfg.WorkDSN, cfg.CfgDSN, cfg.MemDSN, cfg.ServiceID, lg); err != nil {
 		lg.Error("run migrations", "err", err)
 		return 1
 	}
@@ -172,6 +174,17 @@ func run(args []string) int {
 		lg.Error("register noop module", "err", err)
 		return 1
 	}
+	if cfg.PowerContextEnabled {
+		pc := &powercontext.Module{
+			Dir: cfg.PowerContextDir, Python: cfg.PowerContextPython,
+			Socket: cfg.PowerContextSocket, StopWait: cfg.ShutdownTimeout,
+			Logger: lg.With("component", "powercontext"),
+		}
+		if err := reg.Register(pc); err != nil {
+			lg.Error("register PowerContext module", "err", err)
+			return 1
+		}
+	}
 	if err := reg.InitAll(ctx); err != nil {
 		lg.Error("init modules", "err", err)
 		return 1
@@ -195,6 +208,32 @@ func run(args []string) int {
 		return module.Health{Status: module.StatusOK}
 	})
 	api.AddReadyCheck("modules", reg.HealthAll)
+
+	// PowerContext anchor registry + internal UDS proxy (A5). The proxy is
+	// only mounted when the anchor registry is available: without it the
+	// scope/actor guards would have nothing to check against.
+	internalAuth := func(h http.Handler) http.Handler {
+		return httpapi.InternalAuth(cfg.InternalToken, config.ReplayWindow, nil, h)
+	}
+	var anchorStore *anchors.Store
+	if pools.Mem != nil {
+		anchorStore = &anchors.Store{DB: pools.Mem}
+		anchorHandler := &anchors.Handler{Store: anchorStore}
+		api.Mount("POST /internal/v1/mem/anchors", internalAuth(http.HandlerFunc(anchorHandler.UpsertHTTP)))
+		api.Mount("GET /internal/v1/mem/anchors/by-scope/{pc_scope_id}", internalAuth(http.HandlerFunc(anchorHandler.ByScopeHTTP)))
+		api.Mount("GET /internal/v1/mem/anchors/{anchor_type}/{anchor_id}", internalAuth(http.HandlerFunc(anchorHandler.GetHTTP)))
+	}
+	if cfg.PowerContextProxyEnabled {
+		if anchorStore == nil {
+			lg.Warn("refusing to mount PowerContext proxy", "reason", "proxy enabled but mem schema/anchor registry unavailable")
+		} else {
+			pcProxy := &powercontext.Proxy{
+				Socket: cfg.PowerContextSocket, ScopeGuard: anchorStore,
+				ActorScopes: anchorStore, RequireActor: cfg.PowerContextRequireActor,
+			}
+			api.Mount("/internal/v1/mem/", internalAuth(pcProxy.Handler()))
+		}
+	}
 
 	// Public face: every native route resolves the caller through the
 	// controller token-review cache, so handlers only see an
