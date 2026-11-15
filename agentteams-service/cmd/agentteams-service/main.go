@@ -354,6 +354,18 @@ func run(args []string) int {
 			}
 			up := module.NewUpgrader(mgr)
 			up.StopWrites = writeGate.Set
+			// A3: logical bundle backup before migrations/activation. The root is
+			// configurable (object-store backups stay a deployment concern).
+			backupRoot := os.Getenv("AGENTTEAMS_MODULES_BACKUP_DIR")
+			if backupRoot == "" {
+				backupRoot = filepath.Join(cfg.ModulesDir, "backups")
+			}
+			if backupRoot != "" {
+				up.Backup = func(ctx context.Context, moduleID, version string) error {
+					_, err := mgr.BackupCurrent(ctx, moduleID, version, backupRoot)
+					return err
+				}
+			}
 			if pools.Ops != nil {
 				holder := cfg.ServiceID
 				up.Lease = func(ctx context.Context) (func(), error) {
