@@ -38,6 +38,7 @@ var (
 type Task struct {
 	ID                string
 	ProjectUID        string
+	ParentTaskID      string
 	ExecutingTeamID   string
 	Title             string
 	Description       string
@@ -86,7 +87,11 @@ type ListQuery struct {
 	ProjectUID string
 	Status     State
 	AssigneeID string
-	Limit      int
+	// ParentTaskID filters the subtasks of one main task; RootsOnly keeps
+	// only tasks without a parent (the board's main-task view).
+	ParentTaskID string
+	RootsOnly    bool
+	Limit        int
 }
 
 // TransitionOpts are the action-specific inputs of Transition.
@@ -133,7 +138,7 @@ func (s *Store) now() time.Time {
 	return time.Now().UTC()
 }
 
-const taskColumns = "id, project_uid, executing_team_id, title, description, status, priority, assignee_type, assignee_id, creator_type, creator_id, blocked_reason, submission_id, attempt, version, COALESCE(decision_class,''), COALESCE(submitted_by_type,''), COALESCE(submitted_by_id,''), submitted_at, COALESCE(result_status,''), COALESCE(result_json,'null'), COALESCE(result_digest,''), COALESCE(cancel_reason,''), COALESCE(replacement_task_id,''), cancelled_at, COALESCE(decision_status,''), created_at, updated_at, lease_id, lease_holder_type, lease_holder_id, lease_until"
+const taskColumns = "id, project_uid, parent_task_id, executing_team_id, title, description, status, priority, assignee_type, assignee_id, creator_type, creator_id, blocked_reason, submission_id, attempt, version, COALESCE(decision_class,''), COALESCE(submitted_by_type,''), COALESCE(submitted_by_id,''), submitted_at, COALESCE(result_status,''), COALESCE(result_json,'null'), COALESCE(result_digest,''), COALESCE(cancel_reason,''), COALESCE(replacement_task_id,''), cancelled_at, COALESCE(decision_status,''), created_at, updated_at, lease_id, lease_holder_type, lease_holder_id, lease_until"
 
 // Create inserts a planned task and its first event in one transaction.
 func (s *Store) Create(ctx context.Context, t *Task, a Actor) (*Task, error) {
@@ -151,8 +156,11 @@ func (s *Store) Create(ctx context.Context, t *Task, a Actor) (*Task, error) {
 	t.Version = 1
 	t.CreatedAt, t.UpdatedAt = now, now
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO tasks (id, project_uid, executing_team_id, title, description, status, priority, assignee_type, assignee_id, creator_type, creator_id, decision_class, version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
-			t.ID, t.ProjectUID, nullStr(t.ExecutingTeamID), t.Title, nullStr(t.Description), string(t.Status), t.Priority,
+		if err := validateParentTx(ctx, tx, t.ID, t.ProjectUID, t.ParentTaskID); err != nil {
+			return fmt.Errorf("task: create %q: %w", t.ID, err)
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO tasks (id, project_uid, parent_task_id, executing_team_id, title, description, status, priority, assignee_type, assignee_id, creator_type, creator_id, decision_class, version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+			t.ID, t.ProjectUID, nullStr(t.ParentTaskID), nullStr(t.ExecutingTeamID), t.Title, nullStr(t.Description), string(t.Status), t.Priority,
 			nullStr(t.AssigneeType), nullStr(t.AssigneeID), nullStr(t.CreatorType), nullStr(t.CreatorID), t.DecisionClass, now, now)
 		if err != nil {
 			return fmt.Errorf("task: create %q: %w", t.ID, err)
@@ -203,6 +211,13 @@ func (s *Store) List(ctx context.Context, q ListQuery) ([]*Task, error) {
 	if q.AssigneeID != "" {
 		sqlStr += " AND assignee_id = ?"
 		args = append(args, q.AssigneeID)
+	}
+	if q.ParentTaskID != "" {
+		sqlStr += " AND parent_task_id = ?"
+		args = append(args, q.ParentTaskID)
+	}
+	if q.RootsOnly {
+		sqlStr += " AND parent_task_id IS NULL"
 	}
 	sqlStr += " ORDER BY updated_at DESC, id DESC LIMIT ?"
 	args = append(args, limit)
@@ -273,6 +288,9 @@ func (s *Store) Transition(ctx context.Context, id string, action Action, a Acto
 		}
 		if submittedDuplicate {
 			return ErrSubmissionConflict
+		}
+		if err := guardTaskTransitionTx(ctx, tx, t, action); err != nil {
+			return err
 		}
 		if action == ActionSubmit && t.Status == StateInProgress && !t.LeaseUntil.IsZero() && t.LeaseUntil.Before(s.now()) {
 			return fmt.Errorf("task: transition %q: %w", id, ErrLeaseExpired)
@@ -499,7 +517,7 @@ type rowScanner interface{ Scan(dest ...any) error }
 
 func scanTask(r rowScanner) (*Task, error) {
 	var t Task
-	var execTeam, desc, at, aid, ct, cid, blocked, submission sql.NullString
+	var parentID, execTeam, desc, at, aid, ct, cid, blocked, submission sql.NullString
 	var leaseID, leaseHT, leaseHI sql.NullString
 	var leaseUntil, submittedAt sql.NullTime
 	var decisionClass, submittedByType, submittedByID, resultStatus, resultDigest sql.NullString
@@ -507,10 +525,11 @@ func scanTask(r rowScanner) (*Task, error) {
 	var cancelReason, replacementTaskID, decisionStatus sql.NullString
 	var cancelledAt sql.NullTime
 	var status string
-	err := r.Scan(&t.ID, &t.ProjectUID, &execTeam, &t.Title, &desc, &status, &t.Priority, &at, &aid, &ct, &cid, &blocked, &submission, &t.Attempt, &t.Version, &decisionClass, &submittedByType, &submittedByID, &submittedAt, &resultStatus, &resultJSON, &resultDigest, &cancelReason, &replacementTaskID, &cancelledAt, &decisionStatus, &t.CreatedAt, &t.UpdatedAt, &leaseID, &leaseHT, &leaseHI, &leaseUntil)
+	err := r.Scan(&t.ID, &t.ProjectUID, &parentID, &execTeam, &t.Title, &desc, &status, &t.Priority, &at, &aid, &ct, &cid, &blocked, &submission, &t.Attempt, &t.Version, &decisionClass, &submittedByType, &submittedByID, &submittedAt, &resultStatus, &resultJSON, &resultDigest, &cancelReason, &replacementTaskID, &cancelledAt, &decisionStatus, &t.CreatedAt, &t.UpdatedAt, &leaseID, &leaseHT, &leaseHI, &leaseUntil)
 	if err != nil {
 		return nil, err
 	}
+	t.ParentTaskID = parentID.String
 	t.ExecutingTeamID, t.Description = execTeam.String, desc.String
 	t.AssigneeType, t.AssigneeID = at.String, aid.String
 	t.CreatorType, t.CreatorID = ct.String, cid.String
@@ -692,6 +711,11 @@ func (s *Store) Claim(ctx context.Context, id, holderType, holderID string, ttl 
 		}
 		if err != nil {
 			return fmt.Errorf("task: claim %q: %w", id, err)
+		}
+		if total, _, err := childStatsTx(ctx, tx, id); err != nil {
+			return err
+		} else if total > 0 {
+			return fmt.Errorf("task: claim %q: %w (%d subtask(s))", id, ErrCoordinatingParent, total)
 		}
 		if t.Status == StateInProgress && t.LeaseUntil.After(now) {
 			if t.LeaseHolderType == holderType && t.LeaseHolderID == holderID {
