@@ -34,6 +34,7 @@ func (h *Handler) createTask(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		ID              string `json:"id"`
 		ProjectUID      string `json:"project_uid"`
+		ParentTaskID    string `json:"parent_task_id"`
 		ExecutingTeamID string `json:"executing_team_id"`
 		Title           string `json:"title"`
 		Description     string `json:"description"`
@@ -55,7 +56,7 @@ func (h *Handler) createTask(w http.ResponseWriter, r *http.Request) {
 	}
 	a := actorOf(r)
 	t, err := h.Store.Create(r.Context(), &Task{
-		ID: body.ID, ProjectUID: body.ProjectUID, ExecutingTeamID: body.ExecutingTeamID,
+		ID: body.ID, ProjectUID: body.ProjectUID, ParentTaskID: body.ParentTaskID, ExecutingTeamID: body.ExecutingTeamID,
 		Title: body.Title, Description: body.Description, Priority: body.Priority,
 		AssigneeType: body.AssigneeType, AssigneeID: body.AssigneeID, DecisionClass: body.DecisionClass,
 		CreatorType: a.Type, CreatorID: a.ID,

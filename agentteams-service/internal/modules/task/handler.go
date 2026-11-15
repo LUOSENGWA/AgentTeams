@@ -106,6 +106,7 @@ var actionRoutes = map[Action]bool{
 type taskView struct {
 	ID                string    `json:"id"`
 	ProjectUID        string    `json:"project_uid"`
+	ParentTaskID      string    `json:"parent_task_id,omitempty"`
 	ExecutingTeamID   string    `json:"executing_team_id,omitempty"`
 	Title             string    `json:"title"`
 	Description       string    `json:"description,omitempty"`
@@ -132,7 +133,7 @@ type taskView struct {
 
 func toView(t *Task) taskView {
 	v := taskView{
-		ID: t.ID, ProjectUID: t.ProjectUID, ExecutingTeamID: t.ExecutingTeamID,
+		ID: t.ID, ProjectUID: t.ProjectUID, ParentTaskID: t.ParentTaskID, ExecutingTeamID: t.ExecutingTeamID,
 		Title: t.Title, Description: t.Description, Status: string(t.Status),
 		Priority: t.Priority, AssigneeType: t.AssigneeType, AssigneeID: t.AssigneeID,
 		CreatorType: t.CreatorType, CreatorID: t.CreatorID, BlockedReason: t.BlockedReason,
@@ -160,11 +161,17 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	rootsOnly := false
+	if v := r.URL.Query().Get("roots_only"); v == "1" || v == "true" {
+		rootsOnly = true
+	}
 	list, err := h.Store.List(r.Context(), ListQuery{
-		ProjectUID: r.URL.Query().Get("project_uid"),
-		Status:     State(r.URL.Query().Get("status")),
-		AssigneeID: r.URL.Query().Get("assignee_id"),
-		Limit:      limit,
+		ProjectUID:   r.URL.Query().Get("project_uid"),
+		Status:       State(r.URL.Query().Get("status")),
+		AssigneeID:   r.URL.Query().Get("assignee_id"),
+		ParentTaskID: r.URL.Query().Get("parent_task_id"),
+		RootsOnly:    rootsOnly,
+		Limit:        limit,
 	})
 	if err != nil {
 		writeTaskError(w, err)
@@ -401,6 +408,14 @@ func writeTaskError(w http.ResponseWriter, err error) {
 		status, code = http.StatusConflict, "approval_rejected"
 	case errors.Is(err, ErrDependencyNotSatisfied):
 		status, code = http.StatusConflict, "dependency_not_satisfied"
+	case errors.Is(err, ErrParentNotFound):
+		status, code = http.StatusBadRequest, "parent_not_found"
+	case errors.Is(err, ErrParentCycle):
+		status, code = http.StatusBadRequest, "parent_cycle"
+	case errors.Is(err, ErrCoordinatingParent):
+		status, code = http.StatusConflict, "coordinating_parent_not_executable"
+	case errors.Is(err, ErrUnfinishedSubtasks):
+		status, code = http.StatusConflict, "unfinished_subtasks"
 	case errors.Is(err, ErrArtifactInvalid):
 		status, code = http.StatusUnprocessableEntity, "artifact_invalid"
 	case errors.Is(err, ErrConditionNotManual):
