@@ -377,6 +377,16 @@ def test_default_shared_prefix_prefers_runtime_global_shared(monkeypatch: pytest
     monkeypatch.delenv("AGENTTEAMS_SHARED_STORAGE_PREFIX", raising=False)
     assert th_paths._default_shared_prefix() == "shared"
 
+    # The live controller runtime.yaml carries BOTH keys (sharedPrefix and
+    # globalSharedPrefix); sharedPrefix is consulted first and must not be
+    # wrapped in the mc alias root either.
+    config.write_text(
+        "storage:\n  sharedPrefix: shared\n  globalSharedPrefix: shared\n"
+        "  memberPrefix: agents/d41-w2\n",
+        encoding="utf-8",
+    )
+    assert th_paths._default_shared_prefix() == "shared"
+
 
 def test_default_shared_prefix_standalone_storage_root(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Without a runtime config the mc-style storage root remains the
