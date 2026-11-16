@@ -11,7 +11,7 @@ CREATE TABLE IF NOT EXISTS module_outbox (
   scope_kind VARCHAR(16) NOT NULL,
   scope_id VARCHAR(191) NOT NULL,
   actor_type VARCHAR(16) NULL,
-  actor_id VARCHAR(191) NULL,
+  actor_id VARCHAR(255) NULL,   -- canonical actor ref max 253B (worker name ≤253); payload keeps full value
   payload_json JSON NOT NULL,
   status VARCHAR(16) NOT NULL DEFAULT 'pending',
   attempts INT NOT NULL DEFAULT 0,
