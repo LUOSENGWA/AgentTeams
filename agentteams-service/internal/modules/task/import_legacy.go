@@ -419,7 +419,7 @@ func (s *Store) RollbackImportBatch(ctx context.Context, batchID string, a Actor
 			return err
 		}
 		if status != "completed" {
-			return errors.New("task: rollback requires a completed batch")
+			return stateConflict("task: rollback requires a completed batch")
 		}
 		rows, err := tx.QueryContext(ctx, "SELECT entity_type, entity_id FROM import_rows WHERE batch_id = ?", batchID)
 		if err != nil {

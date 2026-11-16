@@ -102,7 +102,7 @@ func (s *Store) SetReview(ctx context.Context, taskID, verdict, note string, a A
 		return nil, err
 	}
 	if t.Status != StateSubmitted {
-		return nil, fmt.Errorf("task: review %q: invalid transition (status %s)", taskID, t.Status)
+		return nil, stateConflict(fmt.Sprintf("task: review %q: invalid transition (status %s)", taskID, t.Status))
 	}
 	if t.SubmittedByID != "" && (a.ID == t.SubmittedByID || a.OnBehalfOfID == t.SubmittedByID) {
 		return nil, ErrSelfReview
