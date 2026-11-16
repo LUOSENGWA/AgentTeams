@@ -3,6 +3,7 @@ package task
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -142,6 +143,45 @@ func TestValidationErrorsReturn400(t *testing.T) {
 			}
 			if err := mock.ExpectationsWereMet(); err != nil {
 				t.Fatalf("unmet expectations: %v", err)
+			}
+		})
+	}
+}
+
+// TestStateConflictErrorsReturn409 verifies that state-precondition failures
+// (operation valid in shape, target not in the required state) map to 409
+// conflict via the ErrStateConflict sentinel, preserving the wire text —
+// mirroring the existing 409 codes (review_missing, submission_conflict, ...).
+func TestStateConflictErrorsReturn409(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+	}{
+		{"review non-submitted task", stateConflict(fmt.Sprintf("task: review %q: invalid transition (status %s)", "t1", "in_progress"))},
+		{"checkpoint restore non-blocked", stateConflict("task: checkpoint restore can only change blocked status")},
+		{"rollback incomplete batch", stateConflict("task: rollback requires a completed batch")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if !errors.Is(tc.err, ErrStateConflict) {
+				t.Fatalf("sentinel wrap broken")
+			}
+			w := httptest.NewRecorder()
+			writeTaskError(w, tc.err)
+			if w.Code != http.StatusConflict {
+				t.Fatalf("want 409, got %d, body=%s", w.Code, w.Body.String())
+			}
+			if !strings.Contains(w.Body.String(), "conflict") {
+				t.Fatalf("want code conflict, body=%s", w.Body.String())
+			}
+			var out struct {
+				Error struct{ Code, Message string } `json:"error"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			if out.Error.Message != tc.err.Error() {
+				t.Fatalf("wire text changed: want %q got %q", tc.err.Error(), out.Error.Message)
 			}
 		})
 	}

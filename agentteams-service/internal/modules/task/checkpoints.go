@@ -244,7 +244,7 @@ func (s *Store) RestoreCheckpoint(ctx context.Context, taskID, checkpointID, app
 		}
 		if from != to {
 			if from != string(StateBlocked) {
-				return errors.New("task: checkpoint restore can only change blocked status")
+				return stateConflict("task: checkpoint restore can only change blocked status")
 			}
 			if err := checkRestoreApproval(ctx, tx, taskID, approvalID); err != nil {
 				return err

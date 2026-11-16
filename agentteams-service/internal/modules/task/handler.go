@@ -374,6 +374,20 @@ func (e *invalidRequestError) Unwrap() error { return ErrInvalidRequest }
 
 func invalidRequest(msg string) error { return &invalidRequestError{msg: msg} }
 
+// ErrStateConflict marks an operation whose shape is valid but whose target
+// is not in the state the operation requires (reviewing a task that is not
+// submitted, restoring a non-blocked checkpoint, rolling back an incomplete
+// import batch). The caller must change what it asks for, not retry blindly:
+// a conflict, not a server fault.
+var ErrStateConflict = errors.New("task: state conflict")
+
+type stateConflictError struct{ msg string }
+
+func (e *stateConflictError) Error() string { return e.msg }
+func (e *stateConflictError) Unwrap() error { return ErrStateConflict }
+
+func stateConflict(msg string) error { return &stateConflictError{msg: msg} }
+
 func writeTaskError(w http.ResponseWriter, err error) {
 	status, code := http.StatusInternalServerError, "internal"
 	switch {
@@ -461,6 +475,8 @@ func writeTaskError(w http.ResponseWriter, err error) {
 		status, code = http.StatusConflict, "lease_expired"
 	case errors.Is(err, ErrApprovalRequired):
 		status, code = http.StatusConflict, "approval_required"
+	case errors.Is(err, ErrStateConflict):
+		status, code = http.StatusConflict, "conflict"
 	case errors.Is(err, ErrInvalidRequest):
 		status, code = http.StatusBadRequest, "invalid_request"
 	case errors.Is(err, ErrMissingSubmission), errors.Is(err, ErrMissingReason), errors.Is(err, ErrMissingHolder),
