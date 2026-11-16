@@ -216,11 +216,7 @@ func (p *Proxy) handle(w http.ResponseWriter, r *http.Request) {
 				break // scope creation: no scope to guard yet
 			}
 		case "capabilities":
-			break // global capability report: no scope dimension
-			if scopeID == "" {
-				httputil.WriteError(w, http.StatusBadRequest, httputil.CodeInvalidRequest, "scope_id is required")
-				return
-			}
+			// Global capability report: no scope dimension, so no guard.
 		default:
 			if scopeID == "" {
 				httputil.WriteError(w, http.StatusBadRequest, httputil.CodeInvalidRequest, "scope_id is required")
