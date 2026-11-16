@@ -98,14 +98,16 @@ func insertTemplateVersion(ctx context.Context, tx *sql.Tx, id string, version i
 func (s *Store) GetWorkflowTemplate(ctx context.Context, id string, version int) (*WorkflowTemplate, error) {
 	var t WorkflowTemplate
 	var def []byte
-	if version <= 0 {
-		if err := s.DB.QueryRowContext(ctx, "SELECT template_id, template_key, name, scope, current_version FROM workflow_templates WHERE template_id = ?", id).
-			Scan(&t.ID, &t.Key, &t.Name, &t.Scope, &t.Version); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return nil, ErrNotFound
-			}
-			return nil, fmt.Errorf("task: get workflow template: %w", err)
+	// Always load the identity row: version-pinned reads (version > 0) must
+	// return the template fields, not just the version payload.
+	if err := s.DB.QueryRowContext(ctx, "SELECT template_id, template_key, name, scope, current_version FROM workflow_templates WHERE template_id = ?", id).
+		Scan(&t.ID, &t.Key, &t.Name, &t.Scope, &t.Version); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
 		}
+		return nil, fmt.Errorf("task: get workflow template: %w", err)
+	}
+	if version <= 0 {
 		version = t.Version
 	}
 	if err := s.DB.QueryRowContext(ctx, "SELECT COALESCE(definition_json, '{}') FROM workflow_template_versions WHERE template_id = ? AND version = ?", id, version).Scan(&def); err != nil {
