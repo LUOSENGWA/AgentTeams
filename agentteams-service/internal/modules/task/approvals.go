@@ -110,7 +110,7 @@ func roleSatisfies(required, actual string) bool {
 // subject+action. The requester is recorded for self-approval denial.
 func (s *Store) RequestApproval(ctx context.Context, subjectType, subjectID, action string, a Actor, reason string) (*Approval, error) {
 	if strings.TrimSpace(subjectType) == "" || strings.TrimSpace(subjectID) == "" {
-		return nil, errors.New("task: approval subject_type and subject_id are required")
+		return nil, invalidRequest("task: approval subject_type and subject_id are required")
 	}
 	action = strings.TrimSpace(action)
 	if action == "" {
@@ -209,7 +209,7 @@ func (s *Store) DecideApproval(ctx context.Context, approvalID string, a Actor, 
 	case "reject", "rejected":
 		decision = "rejected"
 	default:
-		return nil, errors.New("task: decision must be approve|reject")
+		return nil, invalidRequest("task: decision must be approve|reject")
 	}
 	if a.Type == "worker" {
 		return nil, fmt.Errorf("%w: worker cannot decide approvals", ErrForbidden)

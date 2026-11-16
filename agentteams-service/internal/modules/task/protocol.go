@@ -95,7 +95,7 @@ type TaskReview struct {
 func (s *Store) SetReview(ctx context.Context, taskID, verdict, note string, a Actor) (*TaskReview, error) {
 	verdict = strings.ToLower(strings.TrimSpace(verdict))
 	if verdict != "pass" && verdict != "fail" {
-		return nil, errors.New("task: verdict must be pass|fail")
+		return nil, invalidRequest("task: verdict must be pass|fail")
 	}
 	t, err := s.Get(ctx, taskID)
 	if err != nil {

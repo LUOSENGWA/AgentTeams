@@ -33,7 +33,7 @@ func (h *Handler) idempotent(next http.HandlerFunc) http.HandlerFunc {
 		}
 		raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20+1))
 		if err != nil || len(raw) > 1<<20 {
-			writeTaskError(w, errors.New("task: invalid request body"))
+			writeTaskError(w, invalidRequest("task: invalid request body"))
 			return
 		}
 		r.Body = io.NopCloser(bytes.NewReader(raw))

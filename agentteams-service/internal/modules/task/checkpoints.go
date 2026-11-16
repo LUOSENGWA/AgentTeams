@@ -143,7 +143,7 @@ func (s *Store) CreateCheckpoint(ctx context.Context, taskID, kind, name string,
 	switch kind {
 	case "auto", "manual", "pre_restore", "imported":
 	default:
-		return nil, errors.New("task: checkpoint kind must be auto|manual|pre_restore|imported")
+		return nil, invalidRequest("task: checkpoint kind must be auto|manual|pre_restore|imported")
 	}
 	now := s.now()
 	var out *CheckpointDetail

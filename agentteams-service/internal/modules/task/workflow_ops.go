@@ -26,7 +26,7 @@ type WorkflowTemplate struct {
 // no-op.
 func (s *Store) UpsertWorkflowTemplate(ctx context.Context, id, key, name, scope string, definition []byte, a Actor) (*WorkflowTemplate, error) {
 	if key == "" || name == "" {
-		return nil, errors.New("task: workflow template key and name are required")
+		return nil, invalidRequest("task: workflow template key and name are required")
 	}
 	if scope == "" {
 		scope = "global"
@@ -153,10 +153,10 @@ func (s *Store) DecideWorkflowApproval(ctx context.Context, projectUID, instance
 	switch decision {
 	case "approved", "rejected", "changes_requested":
 	default:
-		return nil, errors.New("task: decision must be approved|rejected|changes_requested")
+		return nil, invalidRequest("task: decision must be approved|rejected|changes_requested")
 	}
 	if nodeKey == "" {
-		return nil, errors.New("task: node_key is required")
+		return nil, invalidRequest("task: node_key is required")
 	}
 	if instanceID == "" {
 		id, err := s.instanceForProject(ctx, projectUID)
