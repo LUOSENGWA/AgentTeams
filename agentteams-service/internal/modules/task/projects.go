@@ -196,7 +196,7 @@ func (s *Store) ProjectAction(ctx context.Context, uid, action, source string, e
 		case "cancel":
 			status = "cancelled"
 		default:
-			return invalidRequest("task: project action must be pause|resume|complete|cancel")
+			return invalidRequest("task: project action must be pause|resume|replan|complete|cancel")
 		}
 		var rawOut any
 		if len(sources) > 0 {

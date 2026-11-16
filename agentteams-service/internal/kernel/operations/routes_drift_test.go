@@ -1,6 +1,7 @@
 package operations
 
 import (
+	"net/http"
 	"regexp"
 	"strings"
 	"testing"
@@ -100,5 +101,62 @@ func TestRegisteredRoutesAreCataloguedOrExempt(t *testing.T) {
 	}
 	for _, r := range notify.Routes {
 		check(r.Method, r.Pattern)
+	}
+}
+
+// canonRoute is the shared route-shape key: normalize path parameters, then
+// fold the nine concrete task-transition routes onto the single wildcard the
+// static table uses (mirroring catalogRoute).
+func canonRoute(method, pattern string) string {
+	n := normalize(pattern)
+	if method == "POST" && strings.HasPrefix(n, "/internal/v1/tasks/{}/") {
+		rest := strings.TrimPrefix(n, "/internal/v1/tasks/{}/")
+		if dynamicTaskActions[rest] {
+			n = "/internal/v1/tasks/{}/{}"
+		}
+	}
+	return method + " " + n
+}
+
+// TestRegisterAtMatchesStaticRoutes is the mechanism half of the drift gate:
+// it registers the real task handler on a fresh mux and requires the live
+// registration set and the static Routes table to agree exactly, both
+// directions. A route registered in RegisterAt but never listed (or listed
+// but never registered) fails here, which the catalog halves alone cannot
+// see because they only read the static table.
+func TestRegisterAtMatchesStaticRoutes(t *testing.T) {
+	h := &task.Handler{}
+	m := http.NewServeMux()
+	h.RegisterAt(m, "/internal/v1")
+	liveCount := map[string]int{}
+	for _, r := range h.RegisteredRoutes() {
+		liveCount[canonRoute(r.Method, r.Pattern)]++
+	}
+	for k, n := range liveCount {
+		if k == "POST /internal/v1/tasks/{}/{}" {
+			if n != len(dynamicTaskActions) {
+				t.Errorf("expected %d concrete task-transition routes, saw %d", len(dynamicTaskActions), n)
+			}
+		} else if n > 1 {
+			t.Errorf("duplicate live route %s (%d registrations)", k, n)
+		}
+	}
+	liveSet := map[string]bool{}
+	for k := range liveCount {
+		liveSet[k] = true
+	}
+	staticSet := map[string]bool{}
+	for _, r := range task.Routes {
+		staticSet[canonRoute(r.Method, r.Pattern)] = true
+	}
+	for k := range liveSet {
+		if !staticSet[k] {
+			t.Errorf("route %s is registered by RegisterAt but missing from the static Routes table", k)
+		}
+	}
+	for k := range staticSet {
+		if !liveSet[k] {
+			t.Errorf("static route %s is not registered by RegisterAt", k)
+		}
 	}
 }

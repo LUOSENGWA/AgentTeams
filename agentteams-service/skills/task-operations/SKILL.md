@@ -38,6 +38,7 @@ Regenerate with: go run ./cmd/gen-operations -module task
 | `project.get` | GET | `/api/v1/projects/{id}` | get/project | no | Get one project |
 | `project.list` | GET | `/api/v1/projects` | list/project | no | List projects |
 | `project.pause` | POST | `/api/v1/projects/{id}/pause` | update/project | yes | Pause a project |
+| `project.replan` | POST | `/api/v1/projects/{id}/replan` | update/project | yes | Emit a project replan intent event (no lifecycle state change) |
 | `project.resume` | POST | `/api/v1/projects/{id}/resume` | update/project | yes | Resume a project |
 | `task.accept` | POST | `/api/v1/tasks/{id}/accept` | update/task | yes | Accept submitted work |
 | `task.approvals.request` | POST | `/api/v1/tasks/{id}/approvals` | update/task | yes | Request a restore approval |
@@ -57,6 +58,7 @@ Regenerate with: go run ./cmd/gen-operations -module task
 | `task.get` | GET | `/api/v1/tasks/{id}` | get/task | no | Get one task |
 | `task.list` | GET | `/api/v1/tasks` | list/task | no | List tasks (project_uid required for non-admin) |
 | `task.prepare` | POST | `/api/v1/tasks/{id}/prepare` | update/task | yes | planned -> prepared |
+| `task.progress` | POST | `/api/v1/tasks/{id}/progress` | update/task | yes | Record a progress report on an assigned or in_progress task |
 | `task.reassign` | POST | `/api/v1/tasks/{id}/reassign` | update/task | yes | Change the assignee with a version CAS |
 | `task.reject` | POST | `/api/v1/tasks/{id}/reject` | update/task | yes | Reject submitted work |
 | `task.renew` | POST | `/api/v1/tasks/{id}/renew` | update/task | yes | Renew the live lease (60-3600s, from renew time) |
@@ -229,6 +231,12 @@ Regenerate with: go run ./cmd/gen-operations -module task
 - `status` (query) — Filter by state
 - `assignee_id` (query) — Filter by assignee
 - `limit` (query) — Page size
+
+### task.progress
+
+- `id` (path) (required) — Task id
+- `status` (body) — Progress status note
+- `notes` (body) — Progress notes (<= 4000 chars)
 
 ### task.reassign
 
