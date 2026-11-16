@@ -173,8 +173,9 @@ func (s *Scheduler) Run(ctx context.Context) {
 	}
 }
 
-// Tick runs one scheduler pass. It is a no-op when another instance holds
-// the taskforge:write lease.
+// Tick runs one scheduler pass. It is a no-op while the upgrade lease is
+// held (Paused) or when another instance holds the ScopeTaskForgeScheduler
+// lease.
 func (s *Scheduler) Tick(ctx context.Context) (SchedulerStats, error) {
 	if s.Paused != nil && s.Paused(ctx) {
 		return SchedulerStats{}, nil
