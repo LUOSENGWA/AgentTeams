@@ -77,6 +77,49 @@ func TestLegacyImportDryRunAndRollback(t *testing.T) {
 	}
 }
 
+// TestLegacyImportIdempotentWithoutPath pins the D.6 regression: rerunning a
+// pathless import (path stored as NULL) must reuse the completed batch instead
+// of creating a second one.
+func TestLegacyImportIdempotentWithoutPath(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newTaskStore(t)
+	var meta map[string]any
+	if err := json.Unmarshal([]byte(legacyMetaJSON), &meta); err != nil {
+		t.Fatal(err)
+	}
+	req := task.LegacyImportRequest{Source: "legacy-meta-nopath", Scope: "global", Path: "", DirName: "p1", ProjectUID: "01ARZ3NDEKTSV4RRFFQ69G5FAV", Meta: meta}
+	rep, err := s.ImportLegacyProject(ctx, req, task.Actor{Type: "system", ID: "importer"})
+	if err != nil {
+		t.Fatalf("import: %v", err)
+	}
+	if rep.Reused || rep.BatchID == "" {
+		t.Fatalf("first import reused = %+v", rep)
+	}
+	var batches, tasks int
+	if err := s.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM import_batches").Scan(&batches); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM tasks").Scan(&tasks); err != nil {
+		t.Fatal(err)
+	}
+	if batches != 1 || tasks != 2 {
+		t.Fatalf("batches=%d tasks=%d", batches, tasks)
+	}
+	rep2, err := s.ImportLegacyProject(ctx, req, task.Actor{Type: "system", ID: "importer"})
+	if err != nil {
+		t.Fatalf("reimport: %v", err)
+	}
+	if !rep2.Reused || rep2.BatchID != rep.BatchID {
+		t.Fatalf("pathless rerun did not reuse batch: first=%s second=%s reused=%v", rep.BatchID, rep2.BatchID, rep2.Reused)
+	}
+	if err := s.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM import_batches").Scan(&batches); err != nil {
+		t.Fatal(err)
+	}
+	if batches != 1 {
+		t.Fatalf("duplicate batch rows = %d", batches)
+	}
+}
+
 func TestLegacyImportValidation(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newTaskStore(t)
