@@ -21,6 +21,9 @@ type Handler struct {
 	// ACL, when set, enforces the project access matrix on every route
 	// (nil keeps the internal/test handler without enforcement).
 	ACL *ACLEvaluator
+	// registered records every route mounted by RegisterAt, in order;
+	// the drift gate reads it via RegisteredRoutes.
+	registered []Route
 }
 
 // Register mounts the task routes under /api/v1 (the controller-facing
@@ -28,76 +31,91 @@ type Handler struct {
 func (h *Handler) Register(m *http.ServeMux) { h.RegisterAt(m, "/api/v1") }
 
 // RegisterAt mounts the task routes under prefix (the service internal face
-// uses /internal/v1).
+// uses /internal/v1). Every route is also recorded in h.registered so the
+// catalog<->mux drift gate can compare the live mux against the static
+// Routes table instead of trusting the table alone.
 func (h *Handler) RegisterAt(m *http.ServeMux, prefix string) {
+	add := func(pattern string, hdl http.HandlerFunc) {
+		sp := strings.IndexByte(pattern, ' ')
+		h.registered = append(h.registered, Route{Method: pattern[:sp], Pattern: pattern[sp+1:]})
+		m.HandleFunc(pattern, hdl)
+	}
 	// The controller gateway health-checks this path before proxying.
-	m.HandleFunc("GET "+prefix+"/healthz", func(w http.ResponseWriter, _ *http.Request) {
+	add("GET "+prefix+"/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
-	m.HandleFunc("POST "+prefix+"/workflows/templates", h.upsertTemplate)
-	m.HandleFunc("GET "+prefix+"/workflows/templates", h.listTemplates)
-	m.HandleFunc("POST "+prefix+"/workflows/{uid}/approvals", h.decideApproval)
-	m.HandleFunc("GET "+prefix+"/workflows/{uid}/approvals", h.listApprovals)
-	m.HandleFunc("POST "+prefix+"/workflows/{uid}/checkpoints", h.createCheckpoint)
-	m.HandleFunc("GET "+prefix+"/workflows/{uid}/checkpoints", h.listCheckpoints)
-	m.HandleFunc("GET "+prefix+"/workflows/{uid}", h.getWorkflow)
-	m.HandleFunc("POST "+prefix+"/workflows/{uid}/sync", h.syncWorkflow)
-	m.HandleFunc("POST "+prefix+"/tasks/{id}/approvals", h.requestRestore)
-	m.HandleFunc("POST "+prefix+"/approvals/{id}/decide", h.decideApprovalHTTP)
-	m.HandleFunc("POST "+prefix+"/tasks", h.idempotent(h.createTask))
-	m.HandleFunc("POST "+prefix+"/tasks/{id}/progress", h.progress)
-	m.HandleFunc("POST "+prefix+"/tasks/{id}/reassign", h.idempotent(h.reassign))
-	m.HandleFunc("POST "+prefix+"/tasks/{id}/renew", h.renewLease)
-	m.HandleFunc("POST "+prefix+"/tasks/{id}/attention", h.requestAttention)
-	m.HandleFunc("GET "+prefix+"/tasks/{id}/attention", h.listAttention)
-	m.HandleFunc("POST "+prefix+"/tasks/{id}/reviews", h.reviewTask)
-	m.HandleFunc("GET "+prefix+"/tasks/{id}/reviews", h.getReview)
-	m.HandleFunc("GET "+prefix+"/projects/{uid}/acl", h.getProjectACL)
-	m.HandleFunc("PUT "+prefix+"/projects/{uid}/acl", h.putProjectACL)
-	m.HandleFunc("POST "+prefix+"/projects", h.createProject)
-	m.HandleFunc("GET "+prefix+"/projects", h.listProjects)
-	m.HandleFunc("GET "+prefix+"/projects/{uid}", h.getProject)
-	m.HandleFunc("POST "+prefix+"/projects/{uid}/pause", func(w http.ResponseWriter, r *http.Request) { h.projectAction(w, r, "pause") })
-	m.HandleFunc("POST "+prefix+"/projects/{uid}/resume", func(w http.ResponseWriter, r *http.Request) { h.projectAction(w, r, "resume") })
-	m.HandleFunc("POST "+prefix+"/projects/{uid}/complete", func(w http.ResponseWriter, r *http.Request) { h.projectAction(w, r, "complete") })
-	m.HandleFunc("POST "+prefix+"/projects/{uid}/replan", func(w http.ResponseWriter, r *http.Request) { h.projectAction(w, r, "replan") })
-	m.HandleFunc("POST "+prefix+"/projects/{uid}/cancel", func(w http.ResponseWriter, r *http.Request) { h.projectAction(w, r, "cancel") })
-	m.HandleFunc("POST "+prefix+"/imports/legacy", h.createLegacyImport)
-	m.HandleFunc("GET "+prefix+"/imports", h.listLegacyImports)
-	m.HandleFunc("GET "+prefix+"/imports/{id}", h.getLegacyImport)
-	m.HandleFunc("POST "+prefix+"/imports/{id}/rollback", h.rollbackLegacyImport)
-	m.HandleFunc("GET "+prefix+"/imports/{id}/conflicts", h.listLegacyImportConflicts)
-	m.HandleFunc("POST "+prefix+"/loops", h.createLoop)
-	m.HandleFunc("POST "+prefix+"/loops/{id}/pause", func(w http.ResponseWriter, r *http.Request) { h.loopAction(w, r, "pause") })
-	m.HandleFunc("POST "+prefix+"/loops/{id}/resume", func(w http.ResponseWriter, r *http.Request) { h.loopAction(w, r, "resume") })
-	m.HandleFunc("POST "+prefix+"/loops/{id}/trigger", h.triggerLoop)
-	m.HandleFunc("GET "+prefix+"/loops/{id}/occurrences", h.listLoopOccurrences)
-	m.HandleFunc("GET "+prefix+"/loops/{id}/iterations", h.listLoopIterations)
-	m.HandleFunc("GET "+prefix+"/occurrences/{id}", h.getOccurrence)
-	m.HandleFunc("POST "+prefix+"/tasks/{id}/checkpoints", h.createTaskCheckpoint)
-	m.HandleFunc("GET "+prefix+"/tasks/{id}/checkpoints/{cid}", h.getTaskCheckpoint)
-	m.HandleFunc("POST "+prefix+"/tasks/{id}/checkpoints/{cid}", h.restoreTaskCheckpoint)
-	m.HandleFunc("GET "+prefix+"/loops", h.listLoops)
-	m.HandleFunc("GET "+prefix+"/loops/{name}", h.getLoop)
-	m.HandleFunc("GET "+prefix+"/events", h.listEvents)
-	m.HandleFunc("POST "+prefix+"/events", h.publishEvent)
-	m.HandleFunc("GET "+prefix+"/approvals", h.listApprovalsHTTP)
-	m.HandleFunc("GET "+prefix+"/approvals/{id}", h.getApprovalHTTP)
-	m.HandleFunc("POST "+prefix+"/approvals/{id}", h.decideApprovalPath)
-	m.HandleFunc("GET "+prefix+"/tasks", h.list)
-	m.HandleFunc("GET "+prefix+"/tasks/{id}", h.get)
-	m.HandleFunc("GET "+prefix+"/tasks/{id}/timeline", h.timeline)
-	m.HandleFunc("GET "+prefix+"/tasks/{id}/checkpoints", h.checkpoints)
-	m.HandleFunc("GET "+prefix+"/tasks/{id}/artifacts", h.artifacts)
-	m.HandleFunc("POST "+prefix+"/tasks/{id}/artifacts", h.idempotent(h.registerArtifact))
-	m.HandleFunc("POST "+prefix+"/tasks/{id}/claim", h.claim)
+	add("POST "+prefix+"/workflows/templates", h.upsertTemplate)
+	add("GET "+prefix+"/workflows/templates", h.listTemplates)
+	add("POST "+prefix+"/workflows/{uid}/approvals", h.decideApproval)
+	add("GET "+prefix+"/workflows/{uid}/approvals", h.listApprovals)
+	add("POST "+prefix+"/workflows/{uid}/checkpoints", h.createCheckpoint)
+	add("GET "+prefix+"/workflows/{uid}/checkpoints", h.listCheckpoints)
+	add("GET "+prefix+"/workflows/{uid}", h.getWorkflow)
+	add("POST "+prefix+"/workflows/{uid}/sync", h.syncWorkflow)
+	add("POST "+prefix+"/tasks/{id}/approvals", h.requestRestore)
+	add("POST "+prefix+"/approvals/{id}/decide", h.decideApprovalHTTP)
+	add("POST "+prefix+"/tasks", h.idempotent(h.createTask))
+	add("POST "+prefix+"/tasks/{id}/progress", h.progress)
+	add("POST "+prefix+"/tasks/{id}/reassign", h.idempotent(h.reassign))
+	add("POST "+prefix+"/tasks/{id}/renew", h.renewLease)
+	add("POST "+prefix+"/tasks/{id}/attention", h.requestAttention)
+	add("GET "+prefix+"/tasks/{id}/attention", h.listAttention)
+	add("POST "+prefix+"/tasks/{id}/reviews", h.reviewTask)
+	add("GET "+prefix+"/tasks/{id}/reviews", h.getReview)
+	add("GET "+prefix+"/projects/{uid}/acl", h.getProjectACL)
+	add("PUT "+prefix+"/projects/{uid}/acl", h.putProjectACL)
+	add("POST "+prefix+"/projects", h.createProject)
+	add("GET "+prefix+"/projects", h.listProjects)
+	add("GET "+prefix+"/projects/{uid}", h.getProject)
+	add("POST "+prefix+"/projects/{uid}/pause", func(w http.ResponseWriter, r *http.Request) { h.projectAction(w, r, "pause") })
+	add("POST "+prefix+"/projects/{uid}/resume", func(w http.ResponseWriter, r *http.Request) { h.projectAction(w, r, "resume") })
+	add("POST "+prefix+"/projects/{uid}/complete", func(w http.ResponseWriter, r *http.Request) { h.projectAction(w, r, "complete") })
+	add("POST "+prefix+"/projects/{uid}/replan", func(w http.ResponseWriter, r *http.Request) { h.projectAction(w, r, "replan") })
+	add("POST "+prefix+"/projects/{uid}/cancel", func(w http.ResponseWriter, r *http.Request) { h.projectAction(w, r, "cancel") })
+	add("POST "+prefix+"/imports/legacy", h.createLegacyImport)
+	add("GET "+prefix+"/imports", h.listLegacyImports)
+	add("GET "+prefix+"/imports/{id}", h.getLegacyImport)
+	add("POST "+prefix+"/imports/{id}/rollback", h.rollbackLegacyImport)
+	add("GET "+prefix+"/imports/{id}/conflicts", h.listLegacyImportConflicts)
+	add("POST "+prefix+"/loops", h.createLoop)
+	add("POST "+prefix+"/loops/{id}/pause", func(w http.ResponseWriter, r *http.Request) { h.loopAction(w, r, "pause") })
+	add("POST "+prefix+"/loops/{id}/resume", func(w http.ResponseWriter, r *http.Request) { h.loopAction(w, r, "resume") })
+	add("POST "+prefix+"/loops/{id}/trigger", h.triggerLoop)
+	add("GET "+prefix+"/loops/{id}/occurrences", h.listLoopOccurrences)
+	add("GET "+prefix+"/loops/{id}/iterations", h.listLoopIterations)
+	add("GET "+prefix+"/occurrences/{id}", h.getOccurrence)
+	add("POST "+prefix+"/tasks/{id}/checkpoints", h.createTaskCheckpoint)
+	add("GET "+prefix+"/tasks/{id}/checkpoints/{cid}", h.getTaskCheckpoint)
+	add("POST "+prefix+"/tasks/{id}/checkpoints/{cid}", h.restoreTaskCheckpoint)
+	add("GET "+prefix+"/loops", h.listLoops)
+	add("GET "+prefix+"/loops/{name}", h.getLoop)
+	add("GET "+prefix+"/events", h.listEvents)
+	add("POST "+prefix+"/events", h.publishEvent)
+	add("GET "+prefix+"/approvals", h.listApprovalsHTTP)
+	add("GET "+prefix+"/approvals/{id}", h.getApprovalHTTP)
+	add("POST "+prefix+"/approvals/{id}", h.decideApprovalPath)
+	add("GET "+prefix+"/tasks", h.list)
+	add("GET "+prefix+"/tasks/{id}", h.get)
+	add("GET "+prefix+"/tasks/{id}/timeline", h.timeline)
+	add("GET "+prefix+"/tasks/{id}/checkpoints", h.checkpoints)
+	add("GET "+prefix+"/tasks/{id}/artifacts", h.artifacts)
+	add("POST "+prefix+"/tasks/{id}/artifacts", h.idempotent(h.registerArtifact))
+	add("POST "+prefix+"/tasks/{id}/claim", h.claim)
 	for action := range actionRoutes {
 		a := action
-		m.HandleFunc("POST "+prefix+"/tasks/{id}/"+string(a), h.idempotent(func(w http.ResponseWriter, r *http.Request) {
+		add("POST "+prefix+"/tasks/{id}/"+string(a), h.idempotent(func(w http.ResponseWriter, r *http.Request) {
 			h.transition(w, r, a)
 		}))
 	}
-	m.HandleFunc("POST "+prefix+"/tasks/{id}/unblock", h.unblock)
+	add("POST "+prefix+"/tasks/{id}/unblock", h.unblock)
+}
+
+// RegisteredRoutes returns the routes recorded by RegisterAt in registration
+// order.
+func (h *Handler) RegisteredRoutes() []Route {
+	out := make([]Route, len(h.registered))
+	copy(out, h.registered)
+	return out
 }
 
 var actionRoutes = map[Action]bool{

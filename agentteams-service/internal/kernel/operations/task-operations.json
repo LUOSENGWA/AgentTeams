@@ -587,6 +587,17 @@
       ]
     },
     {
+      "name": "project.replan",
+      "group": "projects",
+      "method": "POST",
+      "path": "/api/v1/projects/{id}/replan",
+      "action": "update",
+      "kind": "project",
+      "audit": true,
+      "description": "Emit a project replan intent event (no lifecycle state change)",
+      "params": []
+    },
+    {
       "name": "project.complete",
       "group": "projects",
       "method": "POST",
@@ -1138,6 +1149,36 @@
           "in": "path",
           "required": true,
           "description": "Task id"
+        }
+      ]
+    },
+    {
+      "name": "task.progress",
+      "group": "tasks",
+      "method": "POST",
+      "path": "/api/v1/tasks/{id}/progress",
+      "action": "update",
+      "kind": "task",
+      "audit": true,
+      "description": "Record a progress report on an assigned or in_progress task",
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "description": "Task id"
+        },
+        {
+          "name": "status",
+          "in": "body",
+          "required": false,
+          "description": "Progress status note"
+        },
+        {
+          "name": "notes",
+          "in": "body",
+          "required": false,
+          "description": "Progress notes (<= 4000 chars)"
         }
       ]
     },
