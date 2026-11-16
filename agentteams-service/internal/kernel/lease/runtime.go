@@ -11,7 +11,9 @@ import (
 	"time"
 )
 
-// ScopeTaskForgeWrite is the task module's scheduler/scanner write lease.
+// ScopeTaskForgeWrite is the legacy shared task-module lease. The task module
+// now acquires the per-role scopes below; production code no longer takes this
+// scope (tests pin it for compatibility).
 const ScopeTaskForgeWrite = "taskforge:write"
 
 // The task module runs three independent single-writer roles. Each role keeps

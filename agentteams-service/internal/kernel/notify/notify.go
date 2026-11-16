@@ -324,8 +324,9 @@ const (
 	retryMaxDelay       = 60 * time.Second
 )
 
-// PublishOnce acquires the taskforge:write lease, fans out pending task_outbox
-// rows into deliveries and drains due deliveries.
+// PublishOnce acquires the ScopeTaskForgeNotify lease (each role keeps its own
+// scope; the shared taskforge:write scope would starve the other roles), fans
+// out pending task_outbox rows into deliveries and drains due deliveries.
 func (p *Publisher) PublishOnce(ctx context.Context) (Stats, error) {
 	if p.Paused != nil && p.Paused(ctx) {
 		return Stats{}, nil
