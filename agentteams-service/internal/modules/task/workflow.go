@@ -47,7 +47,7 @@ func MapLegacyStatus(s string) State {
 // The input is the decoded project meta JSON.
 func (s *Store) ImportProjectWorkflow(ctx context.Context, projectUID string, legacy map[string]any, a Actor) (*WorkflowImportReport, error) {
 	if strings.TrimSpace(projectUID) == "" {
-		return nil, errors.New("task: import workflow: project_uid is required")
+		return nil, invalidRequest("task: import workflow: project_uid is required")
 	}
 	rep := &WorkflowImportReport{}
 	tasks := legacyTasks(legacy)
@@ -55,7 +55,7 @@ func (s *Store) ImportProjectWorkflow(ctx context.Context, projectUID string, le
 		now := s.now()
 		projectKey := legacyProjectKey(legacy)
 		if projectKey == "" {
-			return errors.New("task: import workflow: project_id or title is required")
+			return invalidRequest("task: import workflow: project_id or title is required")
 		}
 		title := fallback(metaString(legacy, "title"), projectKey)
 		if _, err := tx.ExecContext(ctx, "INSERT INTO projects (project_uid, project_key, owner_scope, name, status, version, created_at, updated_at) VALUES (?, ?, 'team', ?, 'active', 1, ?, ?) ON DUPLICATE KEY UPDATE name = VALUES(name), updated_at = VALUES(updated_at)",

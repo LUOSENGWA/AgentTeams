@@ -335,7 +335,7 @@ func parseIfMatch(r *http.Request) (int64, error) {
 	v = strings.Trim(v, `"`)
 	n, err := strconv.ParseInt(v, 10, 64)
 	if err != nil || n < 0 {
-		return 0, errors.New("task: invalid If-Match")
+		return 0, invalidRequest("task: invalid If-Match")
 	}
 	return n, nil
 }
@@ -351,7 +351,7 @@ func actorOf(r *http.Request) Actor {
 func decodeBody(r *http.Request, dst any) error {
 	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20))
 	if err := dec.Decode(dst); err != nil {
-		return errors.New("task: invalid request body")
+		return invalidRequest("task: invalid request body")
 	}
 	return nil
 }
@@ -361,6 +361,18 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
 }
+
+// ErrInvalidRequest marks a request that failed field-level validation.
+var ErrInvalidRequest = errors.New("task: invalid request")
+
+// invalidRequestError wraps a field-validation failure as ErrInvalidRequest
+// while keeping the wire message stable for contract consumers.
+type invalidRequestError struct{ msg string }
+
+func (e *invalidRequestError) Error() string { return e.msg }
+func (e *invalidRequestError) Unwrap() error { return ErrInvalidRequest }
+
+func invalidRequest(msg string) error { return &invalidRequestError{msg: msg} }
 
 func writeTaskError(w http.ResponseWriter, err error) {
 	status, code := http.StatusInternalServerError, "internal"
@@ -449,6 +461,8 @@ func writeTaskError(w http.ResponseWriter, err error) {
 		status, code = http.StatusConflict, "lease_expired"
 	case errors.Is(err, ErrApprovalRequired):
 		status, code = http.StatusConflict, "approval_required"
+	case errors.Is(err, ErrInvalidRequest):
+		status, code = http.StatusBadRequest, "invalid_request"
 	case errors.Is(err, ErrMissingSubmission), errors.Is(err, ErrMissingReason), errors.Is(err, ErrMissingHolder),
 		strings.Contains(err.Error(), "invalid If-Match"), strings.Contains(err.Error(), "invalid request body"),
 		strings.Contains(err.Error(), "decision must"), strings.Contains(err.Error(), "kind must"),
@@ -488,7 +502,7 @@ func (h *Handler) syncWorkflow(w http.ResponseWriter, r *http.Request) {
 	var legacy map[string]any
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20))
 	if err := dec.Decode(&legacy); err != nil {
-		writeTaskError(w, errors.New("task: invalid request body"))
+		writeTaskError(w, invalidRequest("task: invalid request body"))
 		return
 	}
 	uid := r.PathValue("uid")
@@ -571,7 +585,7 @@ func (h *Handler) decideApproval(w http.ResponseWriter, r *http.Request) {
 	switch body.Decision {
 	case "approved", "rejected", "changes_requested":
 	default:
-		writeTaskError(w, errors.New("task: decision must be approved|rejected|changes_requested"))
+		writeTaskError(w, invalidRequest("task: decision must be approved|rejected|changes_requested"))
 		return
 	}
 	instanceID, ok := h.workflowInstance(w, r)

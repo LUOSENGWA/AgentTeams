@@ -152,7 +152,7 @@ const taskColumns = "id, project_uid, parent_task_id, executing_team_id, title, 
 // Create inserts a planned task and its first event in one transaction.
 func (s *Store) Create(ctx context.Context, t *Task, a Actor) (*Task, error) {
 	if t == nil || strings.TrimSpace(t.ID) == "" || strings.TrimSpace(t.ProjectUID) == "" || strings.TrimSpace(t.Title) == "" {
-		return nil, errors.New("task: create: id, project_uid and title are required")
+		return nil, invalidRequest("task: create: id, project_uid and title are required")
 	}
 	if err := validateDecisionClass(t.DecisionClass); err != nil {
 		return nil, err

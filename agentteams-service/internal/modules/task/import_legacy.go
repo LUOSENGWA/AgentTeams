@@ -264,7 +264,7 @@ func (s *Store) ImportLegacyProject(ctx context.Context, req LegacyImportRequest
 		req.Scope = "global"
 	}
 	if strings.TrimSpace(req.ProjectUID) == "" {
-		return nil, errors.New("task: import legacy: project_uid is required (map the legacy project_id first)")
+		return nil, invalidRequest("task: import legacy: project_uid is required (map the legacy project_id first)")
 	}
 	val := ValidateLegacyProject(req.Meta, req.DirName)
 	rep := &LegacyImportReport{DryRun: req.DryRun, Validation: val}

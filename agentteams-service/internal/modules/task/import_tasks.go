@@ -4,8 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
-	"fmt"
+		"fmt"
 	"strings"
 )
 
@@ -37,7 +36,7 @@ func (s *Store) ImportProjectTasks(ctx context.Context, projectUID string, legac
 // conflict log (kept-live resolution, deduped by entity+field).
 func (s *Store) importProjectTasks(ctx context.Context, projectUID string, legacy map[string]any, a Actor, batchID string) (*TaskImportReport, error) {
 	if strings.TrimSpace(projectUID) == "" {
-		return nil, errors.New("task: import tasks: project_uid is required")
+		return nil, invalidRequest("task: import tasks: project_uid is required")
 	}
 	tasks := legacyTasks(legacy)
 	rep := &TaskImportReport{}
@@ -45,7 +44,7 @@ func (s *Store) importProjectTasks(ctx context.Context, projectUID string, legac
 		now := s.now()
 		projectKey := legacyProjectKey(legacy)
 		if projectKey == "" {
-			return errors.New("task: import tasks: project_id or title is required")
+			return invalidRequest("task: import tasks: project_id or title is required")
 		}
 		// A legacy image usually carries its team id; keep the project row
 		// readable by the project API (owner_team_id is NULL for global

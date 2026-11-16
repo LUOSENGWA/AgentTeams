@@ -35,7 +35,7 @@ const occurrenceColumns = "id, loop_id, trigger_kind, window_start, window_end, 
 // this call inserted the row (the unique (loop, kind, window_start) wins).
 func (s *Store) CreateOccurrence(ctx context.Context, loopID, kind string, windowStart, windowEnd time.Time, status string, now time.Time) (*Occurrence, bool, error) {
 	if loopID == "" || kind == "" {
-		return nil, false, errors.New("task: occurrence loop_id and kind are required")
+		return nil, false, invalidRequest("task: occurrence loop_id and kind are required")
 	}
 	if status == "" {
 		status = "pending"
@@ -214,7 +214,7 @@ func (s *Store) ListIterations(ctx context.Context, loopID string, limit int) ([
 // CreateLoop inserts an active loop.
 func (s *Store) CreateLoop(ctx context.Context, l *Loop, a Actor) (*Loop, error) {
 	if l == nil || l.Name == "" || l.ProjectUID == "" || l.TeamUID == "" {
-		return nil, errors.New("task: loop create: name, project_uid and team_uid are required")
+		return nil, invalidRequest("task: loop create: name, project_uid and team_uid are required")
 	}
 	if len(l.Trigger) == 0 {
 		l.Trigger = json.RawMessage(`{"kind":"manual"}`)
@@ -287,7 +287,7 @@ func (s *Store) LoopAction(ctx context.Context, loopID, action, source string) (
 				status = "active"
 			}
 		default:
-			return errors.New("task: loop action must be pause|resume")
+			return invalidRequest("task: loop action must be pause|resume")
 		}
 		var raw any
 		if len(sources) > 0 {

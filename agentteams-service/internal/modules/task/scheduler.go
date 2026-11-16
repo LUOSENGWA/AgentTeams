@@ -105,7 +105,7 @@ func (s *Scheduler) dueWindows(loop *Loop, spec triggerSpec, now time.Time) ([]t
 	switch spec.Kind {
 	case "cron":
 		if spec.Expr == "" {
-			return nil, nil, errors.New("task: cron trigger without expr")
+			return nil, nil, invalidRequest("task: cron trigger without expr")
 		}
 		c, err := ParseCron(spec.Expr)
 		if err != nil {

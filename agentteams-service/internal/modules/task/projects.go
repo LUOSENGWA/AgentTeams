@@ -39,7 +39,7 @@ const projectColumns = "project_uid, project_key, owner_scope, COALESCE(owner_te
 // CreateProject inserts an active project.
 func (s *Store) CreateProject(ctx context.Context, p *Project, a Actor) (*Project, error) {
 	if p == nil || strings.TrimSpace(p.UID) == "" || strings.TrimSpace(p.Key) == "" || strings.TrimSpace(p.Name) == "" {
-		return nil, errors.New("task: project create: uid, key and name are required")
+		return nil, invalidRequest("task: project create: uid, key and name are required")
 	}
 	if p.OwnerScope == "" {
 		p.OwnerScope = "team"
@@ -196,7 +196,7 @@ func (s *Store) ProjectAction(ctx context.Context, uid, action, source string, e
 		case "cancel":
 			status = "cancelled"
 		default:
-			return errors.New("task: project action must be pause|resume|complete|cancel")
+			return invalidRequest("task: project action must be pause|resume|complete|cancel")
 		}
 		var rawOut any
 		if len(sources) > 0 {
@@ -237,7 +237,7 @@ func (s *Store) ProjectAction(ctx context.Context, uid, action, source string, e
 // ReassignTask updates the assignee with version CAS; the state does not change.
 func (s *Store) ReassignTask(ctx context.Context, id, assigneeType, assigneeID string, expectedVersion int64, a Actor) (*Task, error) {
 	if assigneeType == "" || assigneeID == "" {
-		return nil, errors.New("task: reassign requires assignee_type and assignee_id")
+		return nil, invalidRequest("task: reassign requires assignee_type and assignee_id")
 	}
 	t, err := s.Get(ctx, id)
 	if err != nil {

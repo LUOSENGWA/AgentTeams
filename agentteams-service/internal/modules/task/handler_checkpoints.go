@@ -1,8 +1,7 @@
 package task
 
 import (
-	"errors"
-	"net/http"
+		"net/http"
 	"strings"
 )
 
@@ -49,7 +48,7 @@ func (h *Handler) restoreTaskCheckpoint(w http.ResponseWriter, r *http.Request) 
 	}
 	cpid := strings.TrimSuffix(r.PathValue("cid"), ":restore")
 	if cpid == r.PathValue("cid") {
-		writeTaskError(w, errors.New("task: use /tasks/{id}/checkpoints/{cid}:restore"))
+		writeTaskError(w, invalidRequest("task: use /tasks/{id}/checkpoints/{cid}:restore"))
 		return
 	}
 	var body struct {

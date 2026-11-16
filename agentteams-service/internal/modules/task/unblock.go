@@ -35,7 +35,7 @@ func upsertUnblockConditionTx(ctx context.Context, tx *sql.Tx, taskID, kind, ref
 	switch kind {
 	case "dependency", "approval", "attention", "time":
 	default:
-		return errors.New("task: unblock kind must be dependency|approval|attention|time")
+		return invalidRequest("task: unblock kind must be dependency|approval|attention|time")
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO task_unblock_conditions (task_id, kind, ref_id, ready_at, satisfied_at, created_at, updated_at) VALUES (?, ?, ?, ?, NULL, ?, ?) ON DUPLICATE KEY UPDATE kind = VALUES(kind), ref_id = VALUES(ref_id), ready_at = VALUES(ready_at), satisfied_at = NULL, updated_at = VALUES(updated_at)`,
 		taskID, kind, nullStr(refID), nullTime(readyAt), now, now); err != nil {
