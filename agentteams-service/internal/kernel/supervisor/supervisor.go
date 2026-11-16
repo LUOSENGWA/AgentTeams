@@ -337,13 +337,16 @@ func (s *Supervisor) Stop(id string) error {
 
 func (s *Supervisor) terminate(m *managed, final bool) error {
 	s.mu.Lock()
+	// m.stopping is read by monitor() under s.mu; set it in the same
+	// critical section as the cmd/done snapshot to avoid a data race
+	// (caught by -race on darwin/arm64 with TestSupervisorReadyFailure).
+	m.stopping = true
 	cmd := m.cmd
 	done := m.done
 	s.mu.Unlock()
 	if cmd == nil || cmd.Process == nil {
 		return nil
 	}
-	m.stopping = true
 	_ = cmd.Process.Signal(syscall.SIGTERM)
 	if done != nil {
 		select {
