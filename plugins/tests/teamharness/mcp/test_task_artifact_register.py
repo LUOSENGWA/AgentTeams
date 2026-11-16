@@ -397,3 +397,35 @@ def test_default_shared_prefix_standalone_storage_root(monkeypatch: pytest.Monke
     monkeypatch.setenv("AGENTTEAMS_STORAGE_PREFIX", "agentteams/agentteams-storage")
     monkeypatch.delenv("AGENTTEAMS_SHARED_STORAGE_PREFIX", raising=False)
     assert th_paths._default_shared_prefix() == "agentteams/agentteams-storage/shared"
+
+def test_explicit_mc_form_shared_prefix_stripped(
+    matrix: _MatrixState,
+    taskforge: _TaskForgeState,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An explicit storage.sharedPrefix that carries the mc alias root
+    (AGENTTEAMS_STORAGE_PREFIX, e.g. "alias/bucket/teams/...") must still be
+    registered as the in-bucket key — the value filesync actually writes.
+    Skills document mc targets, so models can pass the mc form; the register
+    contract must not store a key that never exists in the bucket (T4b
+    live row postmortem: d41 t4b-art-e2e-001)."""
+    monkeypatch.setenv("AGENTTEAMS_STORAGE_PROVIDER", "s3")
+    monkeypatch.setenv("AGENTTEAMS_FS_BUCKET", "t4a-bucket")
+    monkeypatch.setenv("AGENTTEAMS_STORAGE_PREFIX", "agentteams/agentteams-storage")
+    _task_files(tmp_path)
+    task = {"task_id": TASK_ID, "project_id": PROJECT_ID, "room_id": ROOM, "status": "in_progress"}
+    server._publish_task_artifacts(
+        {
+            "workspaceDir": str(tmp_path),
+            "storage": {"sharedPrefix": "agentteams/agentteams-storage/teams/d41-team/shared"},
+        },
+        task,
+        TASK_ID,
+        [f"shared/tasks/{TASK_ID}/notes.md"],
+        "",
+    )
+    keys = {c["payload"]["name"]: c["payload"]["object_key"] for c in taskforge.register_calls}
+    assert keys[f"{TASK_ID}-notes.md"] == f"teams/d41-team/shared/tasks/{TASK_ID}/notes.md"
+    assert keys[f"{TASK_ID}-result.md"] == f"teams/d41-team/shared/tasks/{TASK_ID}/result.md"
+

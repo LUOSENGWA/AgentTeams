@@ -32,7 +32,7 @@ import urllib.request
 from mcp.common import refs
 from mcp.common.identity import _canonical_room_id
 from mcp.common.io import _read_json
-from mcp.common.paths import _default_shared_prefix, _task_state_path, _workspace_dir, _task_result_path
+from mcp.common.paths import _default_shared_prefix, _storage_root_prefix, _task_state_path, _workspace_dir, _task_result_path
 from mcp.common.payload import _string_list
 from mcp.room.matrix import _matrix_env, _team_leader_matrix_id
 from mcp.room.mention import MATRIX_MENTION_MXID_RE, MATRIX_ROOM_RE, _matrix_content, _matrix_target
@@ -657,6 +657,16 @@ def _task_artifact_registration(
     # at shared/tasks/<task_id>/<file>.
     storage = arguments.get("storage") if isinstance(arguments.get("storage"), dict) else {}
     shared_prefix = str(storage.get("sharedPrefix") or "").strip() or _default_shared_prefix()
+    # Defensive: the register contract stores the in-bucket key (what the
+    # filesync layer actually writes).  Explicit storage.sharedPrefix values
+    # can carry the mc alias root (AGENTTEAMS_STORAGE_PREFIX, e.g.
+    # "alias/bucket") because skills document mc targets — strip the root so
+    # the stored key exists in the bucket (T4b live row postmortem).
+    storage_root = _storage_root_prefix()
+    if storage_root and shared_prefix.startswith(f"{storage_root}/"):
+        stripped = shared_prefix[len(storage_root) + 1:]
+        if stripped:
+            shared_prefix = stripped
     object_key = f"{shared_prefix.rstrip('/')}/{normalized[len('shared/'):]}"
     payload = {
         "name": filename,
