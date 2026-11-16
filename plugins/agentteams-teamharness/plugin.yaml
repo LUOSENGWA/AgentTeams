@@ -50,6 +50,9 @@ skills:
     - id: project-management
       path: skills/team/project-management
       roles: [leader]
+    - id: organization
+      path: skills/team/organization
+      roles: [leader, worker, manager, remote-member]
     - id: task-delegation
       path: skills/team/task-delegation
       roles: [leader]
