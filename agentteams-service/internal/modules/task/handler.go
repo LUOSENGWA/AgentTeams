@@ -470,6 +470,8 @@ func writeTaskError(w http.ResponseWriter, err error) {
 		strings.Contains(err.Error(), "task: create:"), strings.Contains(err.Error(), "task: project create:"),
 		strings.Contains(err.Error(), "project action must"), strings.Contains(err.Error(), "reassign requires"):
 		status, code = http.StatusBadRequest, "invalid_request"
+	case strings.Contains(err.Error(), "Duplicate entry"):
+		status, code = http.StatusConflict, "conflict"
 	default:
 		var te *TransitionError
 		if errors.As(err, &te) {
