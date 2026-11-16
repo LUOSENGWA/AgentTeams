@@ -7,7 +7,7 @@ import (
 )
 
 func TestSupervisorRestart(t *testing.T) {
-	socket := filepath.Join(t.TempDir(), "restart.sock")
+	socket := filepath.Join(shortTempDir(t), "restart.sock")
 	sup := startHelper(t, socket)
 	first, ok := sup.Status("echo")
 	if !ok || first.State != StateHealthy {
