@@ -157,6 +157,12 @@ func (h *Handler) listProjects(w http.ResponseWriter, r *http.Request) {
 
 // getProject serves GET /projects/{uid}.
 func (h *Handler) getProject(w http.ResponseWriter, r *http.Request) {
+	// Project metadata is read-gated like every other project-scoped route
+	// (P0-10 matrix): callers need at least read access on the project.
+	if err := h.authorizeProject(r.Context(), r, r.PathValue("uid"), false); err != nil {
+		writeTaskError(w, err)
+		return
+	}
 	p, err := h.Store.GetProject(r.Context(), r.PathValue("uid"))
 	if err != nil {
 		writeTaskError(w, err)
