@@ -60,6 +60,7 @@ func (h *Handler) RegisterAt(m *http.ServeMux, prefix string) {
 	m.HandleFunc("POST "+prefix+"/projects/{uid}/pause", func(w http.ResponseWriter, r *http.Request) { h.projectAction(w, r, "pause") })
 	m.HandleFunc("POST "+prefix+"/projects/{uid}/resume", func(w http.ResponseWriter, r *http.Request) { h.projectAction(w, r, "resume") })
 	m.HandleFunc("POST "+prefix+"/projects/{uid}/complete", func(w http.ResponseWriter, r *http.Request) { h.projectAction(w, r, "complete") })
+	m.HandleFunc("POST "+prefix+"/projects/{uid}/replan", func(w http.ResponseWriter, r *http.Request) { h.projectAction(w, r, "replan") })
 	m.HandleFunc("POST "+prefix+"/projects/{uid}/cancel", func(w http.ResponseWriter, r *http.Request) { h.projectAction(w, r, "cancel") })
 	m.HandleFunc("POST "+prefix+"/imports/legacy", h.createLegacyImport)
 	m.HandleFunc("GET "+prefix+"/imports", h.listLegacyImports)
