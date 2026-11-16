@@ -77,11 +77,39 @@ func (h *Handler) getLoop(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, toLoopView(l))
 }
 
+// maxUnixSeconds bounds the event window: 9999-12-31T23:59:59Z, the last
+// instant MySQL DATETIME can hold. Out-of-domain values must be rejected:
+// seekdb in non-strict mode silently degrades them into a full-table match
+// while strict engines raise a 1292 error (500).
+const maxUnixSeconds = 253402300799
+
+// parseUnixParam parses an optional unix-second window bound. Empty means
+// unbounded (0); anything non-numeric, negative or past maxUnixSeconds is a
+// client error.
+func parseUnixParam(name, raw string) (int64, error) {
+	if raw == "" {
+		return 0, nil
+	}
+	v, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || v < 0 || v > maxUnixSeconds {
+		return 0, invalidRequest("task: " + name + " must be unix seconds within [0, " + strconv.FormatInt(maxUnixSeconds, 10) + "]")
+	}
+	return v, nil
+}
+
 // listEvents serves GET /events.
 func (h *Handler) listEvents(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	before, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64)
-	after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+	before, err := parseUnixParam("before", r.URL.Query().Get("before"))
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	after, err := parseUnixParam("after", r.URL.Query().Get("after"))
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
 	list, err := h.Store.EventFeed(r.Context(), r.URL.Query().Get("project_uid"), r.URL.Query().Get("task_id"), before, after, limit)
 	if err != nil {
 		writeTaskError(w, err)
