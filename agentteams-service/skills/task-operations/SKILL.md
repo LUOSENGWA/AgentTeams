@@ -62,6 +62,7 @@ Regenerate with: go run ./cmd/gen-operations -module task
 | `task.reassign` | POST | `/api/v1/tasks/{id}/reassign` | update/task | yes | Change the assignee with a version CAS |
 | `task.reject` | POST | `/api/v1/tasks/{id}/reject` | update/task | yes | Reject submitted work |
 | `task.renew` | POST | `/api/v1/tasks/{id}/renew` | update/task | yes | Renew the live lease (60-3600s, from renew time) |
+| `task.reopen` | POST | `/api/v1/tasks/{id}/reopen` | delete/task | yes | Reopen a terminal task as a new attempt from a checkpoint (B13-1; reviewer/lead approval required) |
 | `task.restore` | POST | `/api/v1/tasks/{id}/restore` | delete/task | yes | Restore a blocked task (approval required) |
 | `task.review.create` | POST | `/api/v1/tasks/{id}/reviews` | create/task | yes | Record a review verdict (submitted tasks; reviewer != submitter) |
 | `task.review.get` | GET | `/api/v1/tasks/{id}/reviews` | read/task | no | Read the review record |
@@ -252,6 +253,12 @@ Regenerate with: go run ./cmd/gen-operations -module task
 - `holder_type` (body) — worker (default)
 - `holder_id` (body) (required) — Current lease holder id
 - `ttl_seconds` (body) — 60-3600, default 300
+
+### task.reopen
+
+- `checkpoint_id` (body) — Source checkpoint (latest checkpoint if omitted)
+- `approval_id` (body) (required) — Approved reopen approval decided by reviewer/lead
+- `reason` (body) — Reopen reason
 
 ### task.restore
 

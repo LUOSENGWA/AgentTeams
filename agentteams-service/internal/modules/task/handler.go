@@ -1,8 +1,11 @@
 package task
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -86,7 +89,8 @@ func (h *Handler) RegisterAt(m *http.ServeMux, prefix string) {
 	add("GET "+prefix+"/occurrences/{id}", h.getOccurrence)
 	add("POST "+prefix+"/tasks/{id}/checkpoints", h.createTaskCheckpoint)
 	add("GET "+prefix+"/tasks/{id}/checkpoints/{cid}", h.getTaskCheckpoint)
-	add("POST "+prefix+"/tasks/{id}/checkpoints/{cid}", h.restoreTaskCheckpoint)
+	add("POST "+prefix+"/tasks/{id}/checkpoints/{cid}", h.idempotent(h.restoreTaskCheckpoint))
+	add("POST "+prefix+"/tasks/{id}/reopen", h.idempotent(h.reopenTask))
 	add("GET "+prefix+"/loops", h.listLoops)
 	add("GET "+prefix+"/loops/{name}", h.getLoop)
 	add("GET "+prefix+"/events", h.listEvents)
@@ -366,9 +370,39 @@ func actorOf(r *http.Request) Actor {
 	}
 }
 
+// DefaultBodyLimit is the request-body cap for task routes (B13-8): a body
+// over the limit is rejected with 413 request_too_large.
+const DefaultBodyLimit = 1 << 20
+
+// syncWorkflowBodyLimit relaxes the cap for the workflow sync route, whose
+// payload carries whole workflow graphs.
+const syncWorkflowBodyLimit = 4 << 20
+
 func decodeBody(r *http.Request, dst any) error {
-	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20))
-	if err := dec.Decode(dst); err != nil {
+	return decodeBodyLimit(r, dst, DefaultBodyLimit)
+}
+
+func decodeBodyLimit(r *http.Request, dst any, limit int64) error {
+	// A declared length over the limit fails fast before any read (B13-8).
+	if r.ContentLength > limit {
+		return requestTooLarge(limit)
+	}
+	// MaxBytesReader guards chunked bodies whose length is unknown.
+	body, err := io.ReadAll(http.MaxBytesReader(nil, r.Body, limit))
+	if err != nil {
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			return requestTooLarge(mbe.Limit)
+		}
+		return invalidRequest("task: invalid request body")
+	}
+	if int64(len(body)) > limit {
+		return requestTooLarge(limit)
+	}
+	if len(bytes.TrimSpace(body)) == 0 {
+		return invalidRequest("task: invalid request body")
+	}
+	if err := json.Unmarshal(body, dst); err != nil {
 		return invalidRequest("task: invalid request body")
 	}
 	return nil
@@ -392,6 +426,32 @@ func (e *invalidRequestError) Unwrap() error { return ErrInvalidRequest }
 
 func invalidRequest(msg string) error { return &invalidRequestError{msg: msg} }
 
+// ErrRequestTooLarge marks a request body over the route limit (B13-8).
+// The HTTP layer answers 413 with an RFC 7807 problem+json body carrying
+// the limit, instead of a 400 invalid_request.
+var ErrRequestTooLarge = errors.New("task: request too large")
+
+type requestTooLargeError struct{ limit int64 }
+
+func (e *requestTooLargeError) Error() string { return fmt.Sprintf("task: request body exceeds the %d byte limit", e.limit) }
+func (e *requestTooLargeError) Unwrap() error { return ErrRequestTooLarge }
+func (e *requestTooLargeError) Limit() int64 { return e.limit }
+
+func requestTooLarge(limit int64) error { return &requestTooLargeError{limit: limit} }
+
+// writeProblem writes an RFC 7807 problem+json body (B13-8: request_too_large
+// must carry the limit as a machine-readable field).
+func writeProblem(w http.ResponseWriter, status int, code, title, detail string, limit int64) {
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(status)
+	p := map[string]any{"status": status, "code": code, "title": title, "detail": detail}
+	if limit > 0 {
+		p["limit"] = limit
+	}
+	_ = json.NewEncoder(w).Encode(p)
+}
+
 // ErrStateConflict marks an operation whose shape is valid but whose target
 // is not in the state the operation requires (reviewing a task that is not
 // submitted, restoring a non-blocked checkpoint, rolling back an incomplete
@@ -408,6 +468,15 @@ func stateConflict(msg string) error { return &stateConflictError{msg: msg} }
 
 func writeTaskError(w http.ResponseWriter, err error) {
 	status, code := http.StatusInternalServerError, "internal"
+	if errors.Is(err, ErrRequestTooLarge) {
+		var tle *requestTooLargeError
+		var limit int64
+		if errors.As(err, &tle) {
+			limit = tle.Limit()
+		}
+		writeProblem(w, http.StatusRequestEntityTooLarge, "request_too_large", "Request Entity Too Large", err.Error(), limit)
+		return
+	}
 	switch {
 	case errors.Is(err, errUnauthenticated):
 		status, code = http.StatusUnauthorized, "unauthenticated"
@@ -451,6 +520,8 @@ func writeTaskError(w http.ResponseWriter, err error) {
 		status, code = http.StatusForbidden, "approval_requires_human"
 	case errors.Is(err, ErrIdempotencyConflict):
 		status, code = http.StatusConflict, "idempotency_conflict"
+	case errors.Is(err, ErrIdempotencyReplayUnavailable):
+		status, code = http.StatusConflict, "idempotency_replay_unavailable"
 	case errors.Is(err, ErrApprovalRejected), errors.Is(err, ErrApprovalExpired):
 		status, code = http.StatusConflict, "approval_rejected"
 	case errors.Is(err, ErrDependencyNotSatisfied):
@@ -536,9 +607,8 @@ func (h *Handler) getWorkflow(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) syncWorkflow(w http.ResponseWriter, r *http.Request) {
 	var legacy map[string]any
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20))
-	if err := dec.Decode(&legacy); err != nil {
-		writeTaskError(w, invalidRequest("task: invalid request body"))
+	if err := decodeBodyLimit(r, &legacy, syncWorkflowBodyLimit); err != nil {
+		writeTaskError(w, err)
 		return
 	}
 	uid := r.PathValue("uid")

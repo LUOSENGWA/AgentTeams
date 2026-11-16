@@ -157,14 +157,14 @@ func (f *fakeIdem) Get(_ context.Context, principal, key string) (*IdemRecord, e
 	return &cp, nil
 }
 
-func (f *fakeIdem) Put(_ context.Context, principal, key, requestHash, workerName string, status int, body []byte, _ time.Duration) error {
+func (f *fakeIdem) Put(_ context.Context, principal, key string, p IdemPut) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.putCalls++
 	if f.putErr != nil {
 		return f.putErr
 	}
-	f.recs[fakeIdemKey(principal, key)] = &IdemRecord{WorkerName: workerName, RequestHash: requestHash, Status: status, Body: append([]byte(nil), body...)}
+	f.recs[fakeIdemKey(principal, key)] = &IdemRecord{WorkerName: p.WorkerName, RequestHash: p.RequestHash, Status: p.Status, Body: append([]byte(nil), p.Body...), Replayable: p.Replayable, ResourceRef: p.ResourceRef, ResponseHash: p.ResponseHash}
 	return nil
 }
 
