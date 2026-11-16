@@ -63,8 +63,8 @@ func TestMigrationsEmbedded(t *testing.T) {
 	if len(res) != 1 || res[0] != "0001-workers.sql" {
 		t.Errorf("res files = %v, want [0001-workers.sql]", res)
 	}
-	if len(ops) != 10 {
-		t.Errorf("ops files = %v, want 10", ops)
+	if len(ops) != 11 {
+		t.Errorf("ops files = %v, want 11", ops)
 	}
 
 	if _, err := migrations.SQL(migrations.ResSQL, "res", "0001-workers.sql"); err != nil {
@@ -142,6 +142,12 @@ func freshOpsNamespace(mock sqlmock.Sqlmock) {
 	mock.ExpectExec(regexp.QuoteMeta(recordSQL)).
 		WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectCommit()
+	mock.ExpectBegin()
+	mock.ExpectExec(`(?i)CREATE TABLE IF NOT EXISTS module_outbox`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(regexp.QuoteMeta(recordSQL)).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
 }
 
 func newTestRunner(resDB, opsDB *sql.DB) *Runner {
@@ -206,7 +212,7 @@ func TestMigrateIdempotent(t *testing.T) {
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	opsMock.ExpectQuery(regexp.QuoteMeta(appliedSQL)).
 		WillReturnRows(sqlmock.NewRows([]string{"version"}).
-			AddRow("0001").AddRow("0002").AddRow("0003").AddRow("0004").AddRow("0005").AddRow("0024").AddRow("0025").AddRow("0026").AddRow("0027").AddRow("0028"))
+			AddRow("0001").AddRow("0002").AddRow("0003").AddRow("0004").AddRow("0005").AddRow("0024").AddRow("0025").AddRow("0026").AddRow("0027").AddRow("0028").AddRow("0029"))
 	opsMock.ExpectExec(regexp.QuoteMeta(releaseLeaseSQL)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
@@ -378,6 +384,13 @@ func TestMigrateCrashWindowDupField(t *testing.T) {
 	// 0028 is also unrecorded: it applies cleanly.
 	opsMock.ExpectBegin()
 	opsMock.ExpectExec(`(?i)ALTER TABLE idempotency_keys`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	opsMock.ExpectExec(regexp.QuoteMeta(recordSQL)).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	opsMock.ExpectCommit()
+	// 0029 is unrecorded too: the generic module outbox table.
+	opsMock.ExpectBegin()
+	opsMock.ExpectExec(`(?i)CREATE TABLE IF NOT EXISTS module_outbox`).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	opsMock.ExpectExec(regexp.QuoteMeta(recordSQL)).
 		WillReturnResult(sqlmock.NewResult(1, 1))
