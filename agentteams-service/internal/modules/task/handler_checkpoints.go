@@ -75,7 +75,13 @@ func (h *Handler) restoreTaskCheckpoint(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if body.DryRun {
-		writeJSON(w, http.StatusOK, map[string]any{"dry_run": true, "checkpoint_id": cpid, "plan": plan, "version": t.Version})
+		// Keep the pre-B13 top-level fields for existing clients while
+		// exposing the full planner result under plan.
+		writeJSON(w, http.StatusOK, map[string]any{
+			"dry_run": true, "checkpoint_id": cpid,
+			"from_status": plan.From, "to_status": plan.To, "kind": plan.Kind,
+			"changed": plan.FieldChanges, "version": t.Version, "plan": plan,
+		})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"restore": plan, "task": toView(t)})
