@@ -356,3 +356,34 @@ def test_project_artifact_with_task_id_not_registered(
     assert results[0]["status"] == "published"
     assert "registered" not in results[0]
     assert taskforge.register_calls == []
+
+
+def test_default_shared_prefix_prefers_runtime_global_shared(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Embedded-S3 agent layout (d41): AGENTTEAMS_STORAGE_PREFIX is the
+    mc alias path (alias/bucket), NOT an in-bucket prefix.  The object
+    key filesync writes is the worker's shared_prefix from runtime.yaml
+    storage.globalSharedPrefix, so the register key must derive from it,
+    otherwise task_artifacts.object_key points at a key that never exists.
+    """
+    from common import paths as th_paths
+
+    config = tmp_path / "runtime.yaml"
+    config.write_text(
+        "storage:\n  globalSharedPrefix: shared\n  memberPrefix: agents/d41-w2\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("TEAMHARNESS_RUNTIME_CONFIG", str(config))
+    monkeypatch.setenv("AGENTTEAMS_STORAGE_PREFIX", "agentteams/agentteams-storage")
+    monkeypatch.delenv("AGENTTEAMS_SHARED_STORAGE_PREFIX", raising=False)
+    assert th_paths._default_shared_prefix() == "shared"
+
+
+def test_default_shared_prefix_standalone_storage_root(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Without a runtime config the mc-style storage root remains the
+    last resort (standalone deployments without a controller)."""
+    from common import paths as th_paths
+
+    monkeypatch.delenv("TEAMHARNESS_RUNTIME_CONFIG", raising=False)
+    monkeypatch.setenv("AGENTTEAMS_STORAGE_PREFIX", "agentteams/agentteams-storage")
+    monkeypatch.delenv("AGENTTEAMS_SHARED_STORAGE_PREFIX", raising=False)
+    assert th_paths._default_shared_prefix() == "agentteams/agentteams-storage/shared"
