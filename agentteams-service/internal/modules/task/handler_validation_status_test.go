@@ -2,6 +2,7 @@ package task
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
@@ -77,7 +78,43 @@ func TestValidationErrorsReturn400(t *testing.T) {
 	if !strings.Contains(w2.Body.String(), "conflict") {
 		t.Fatalf("want code conflict, body=%s", w2.Body.String())
 	}
-	if err := mock2.ExpectationsWereMet(); err != nil {
+	// Upsert with no definition defaults to '{}' (mirrors read-path
+	// COALESCE) instead of hitting the NOT NULL column.
+	db3, mock3, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mock3.ExpectBegin()
+	mock3.ExpectQuery("SELECT current_version FROM workflow_templates WHERE template_id = ?").
+		WithArgs("v43-nod").
+		WillReturnError(sql.ErrNoRows)
+	mock3.ExpectExec("INSERT INTO workflow_templates").
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock3.ExpectExec("INSERT INTO workflow_template_versions").
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock3.ExpectCommit()
+	mock3.ExpectQuery("SELECT template_id, template_key, name, scope, current_version FROM workflow_templates WHERE template_id = ?").
+		WithArgs("v43-nod").
+		WillReturnRows(sqlmock.NewRows([]string{"template_id", "template_key", "name", "scope", "current_version"}).
+			AddRow("v43-nod", "v43-nod", "v43 nod", "global", 1))
+	mock3.ExpectQuery("SELECT COALESCE\\(definition_json").
+		WillReturnRows(sqlmock.NewRows([]string{"definition"}).AddRow([]byte("{}")))
+	h3 := &Handler{Store: NewStore(db3)}
+	mux3 := http.NewServeMux()
+	h3.RegisterAt(mux3, "/internal/v1")
+	req3 := httptest.NewRequest(http.MethodPost, "/internal/v1/workflows/templates", strings.NewReader("{\"template_id\":\"v43-nod\",\"key\":\"v43-nod\",\"name\":\"v43 nod\"}"))
+	req3.Header.Set("Content-Type", "application/json")
+	req3.Header.Set("X-Atf-Actor-Type", "system")
+	req3.Header.Set("X-Atf-Actor", "svc-test")
+	w3 := httptest.NewRecorder()
+	mux3.ServeHTTP(w3, req3)
+	if w3.Code != http.StatusOK {
+		t.Fatalf("want 200 for definition-less upsert, got %d, body=%s", w3.Code, w3.Body.String())
+	}
+	if !strings.Contains(w3.Body.String(), "v43-nod") {
+		t.Fatalf("want template_id echoed, body=%s", w3.Body.String())
+	}
+	if err := mock3.ExpectationsWereMet(); err != nil {
 		t.Fatalf("unmet expectations: %v", err)
 	}
 

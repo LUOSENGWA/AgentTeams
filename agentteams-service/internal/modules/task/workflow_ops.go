@@ -31,6 +31,12 @@ func (s *Store) UpsertWorkflowTemplate(ctx context.Context, id, key, name, scope
 	if scope == "" {
 		scope = "global"
 	}
+	if len(definition) == 0 {
+		// Read path treats a missing definition as '{}' (COALESCE); mirror
+		// that on write so a metadata-only upsert does not hit the
+		// NOT NULL column.
+		definition = []byte("{}")
+	}
 	if id == "" {
 		id = NewID()
 	}
