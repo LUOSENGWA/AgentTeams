@@ -276,7 +276,9 @@ func (s *Store) ImportLegacyProject(ctx context.Context, req LegacyImportRequest
 	}
 	// Idempotent rerun: same source/path/content already completed.
 	var existingID string
-	err := s.DB.QueryRowContext(ctx, "SELECT id FROM import_batches WHERE source = ? AND path = ? AND content_sha256 = ? AND status = 'completed' LIMIT 1", req.Source, req.Path, req.SHA256).Scan(&existingID)
+	// NULL-safe path equality: pathless imports store NULL, and NULL = NULL
+	// never matches, which broke idempotent reruns (duplicate batches).
+	err := s.DB.QueryRowContext(ctx, "SELECT id FROM import_batches WHERE source = ? AND path <=> ? AND content_sha256 = ? AND status = 'completed' LIMIT 1", req.Source, nullStr(req.Path), req.SHA256).Scan(&existingID)
 	if err == nil {
 		rep.BatchID, rep.Reused = existingID, true
 		return rep, nil
