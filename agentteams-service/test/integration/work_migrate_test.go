@@ -10,11 +10,13 @@ import (
 
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/db"
 	klog "github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/log"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/migrations"
 	gomysql "github.com/go-sql-driver/mysql"
 )
 
 // TestMigrateWorkSchema applies the task module's work schema migrations
-// (23 business tables) against a real database, checks the table set, the
+// (32 business tables; the recorded migration count is derived from the
+// embedded work/*.sql set) against a real database, checks the table set, the
 // generated key column and that a second run is a no-op.
 func TestMigrateWorkSchema(t *testing.T) {
 	resDSN, opsDSN := os.Getenv("AGENTTEAMS_TEST_RES_DSN"), os.Getenv("AGENTTEAMS_TEST_OPS_DSN")
@@ -95,7 +97,13 @@ func TestMigrateWorkSchema(t *testing.T) {
 	if err := wdb.QueryRowContext(ctx, "SELECT COUNT(*) FROM schema_migrations").Scan(&recorded); err != nil {
 		t.Fatalf("count schema_migrations: %v", err)
 	}
-	if recorded != 39 {
-		t.Fatalf("schema_migrations rows = %d, want 39", recorded)
+	// Derive the expected count from the embedded work migrations so adding a
+	// migration never leaves this assertion stale (it did at 0040/0041).
+	want, err := migrations.SQLFiles(migrations.WorkSQL, "work")
+	if err != nil {
+		t.Fatalf("list work migrations: %v", err)
+	}
+	if recorded != len(want) {
+		t.Fatalf("schema_migrations rows = %d, want %d", recorded, len(want))
 	}
 }
