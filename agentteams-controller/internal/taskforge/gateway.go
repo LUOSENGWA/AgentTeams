@@ -110,6 +110,7 @@ func (g *Gateway) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/projects/{id}/pause", g.forward("POST", "/internal/v1/projects/%s/pause"))
 	mux.HandleFunc("POST /api/v1/projects/{id}/resume", g.forward("POST", "/internal/v1/projects/%s/resume"))
 	mux.HandleFunc("POST /api/v1/projects/{id}/complete", g.forward("POST", "/internal/v1/projects/%s/complete"))
+	mux.HandleFunc("POST /api/v1/projects/{id}/replan", g.forward("POST", "/internal/v1/projects/%s/replan"))
 	mux.HandleFunc("POST /api/v1/projects/{id}/cancel", g.forward("POST", "/internal/v1/projects/%s/cancel"))
 	mux.HandleFunc("POST /api/v1/tasks", g.forward("POST", "/internal/v1/tasks"))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/prepare", g.forward("POST", "/internal/v1/tasks/%s/prepare"))

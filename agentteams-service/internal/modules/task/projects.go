@@ -133,6 +133,7 @@ var projectEventKind = map[string]string{
 	"pause":    "project.pause",
 	"resume":   "project.resume",
 	"complete": "project.complete",
+	"replan":   "project.replan",
 }
 
 func (s *Store) ProjectAction(ctx context.Context, uid, action, source string, expectedVersion int64, a Actor) (*Project, error) {
@@ -187,6 +188,9 @@ func (s *Store) ProjectAction(ctx context.Context, uid, action, source string, e
 			} else {
 				status = "active"
 			}
+		case "replan":
+			// Replan does not change the lifecycle state; it is an intent event
+			// consumed by the notifier/Matrix adapter (project.replanned).
 		case "complete":
 			status = "completed"
 		case "cancel":
