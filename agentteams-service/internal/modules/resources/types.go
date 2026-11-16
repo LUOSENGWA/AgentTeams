@@ -243,8 +243,29 @@ type IdemRecord struct {
 	RequestHash string
 	Status      int
 	Body        []byte
-	CreatedAt   time.Time
-	ExpiresAt   time.Time
+	// Replayable reports whether Body is the complete first response and can
+	// be replayed byte-for-byte (B13-8). When the first response exceeded the
+	// capture limit the store keeps no body; ResourceRef/ResponseHash then
+	// drive reference replay.
+	Replayable   bool
+	ResourceRef  string
+	ResponseHash string
+	CreatedAt    time.Time
+	ExpiresAt    time.Time
+}
+
+// IdemPut is the first response persisted for one Idempotency-Key (B13-8).
+// Body may be empty when Replayable is false; ResourceRef and ResponseHash
+// then carry the reference-replay semantics for that key.
+type IdemPut struct {
+	RequestHash  string
+	WorkerName   string
+	Status       int
+	Body         []byte
+	Replayable   bool
+	ResourceRef  string
+	ResponseHash string
+	TTL          time.Duration
 }
 
 // IdemStore is the 24h idempotency-key store. Keys are scoped to the caller;
@@ -252,5 +273,5 @@ type IdemRecord struct {
 // the same key conflicts instead of replaying the first response.
 type IdemStore interface {
 	Get(ctx context.Context, principal, key string) (*IdemRecord, error)
-	Put(ctx context.Context, principal, key, requestHash, workerName string, status int, body []byte, ttl time.Duration) error
+	Put(ctx context.Context, principal, key string, p IdemPut) error
 }

@@ -45,8 +45,8 @@ func TestGetHit(t *testing.T) {
 	body := []byte("{\n  \"b\": 2,\n  \"a\": 1\n}")
 	mock.ExpectQuery(regexp.QuoteMeta(selectSQL())).
 		WithArgs(scopedKey("alice", "key-1"), idemNow).
-		WillReturnRows(sqlmock.NewRows([]string{"worker_name", "request_hash", "response_status", "response_body", "created_at", "expires_at"}).
-			AddRow("worker-a", "hash-a", 201, encodedBody(t, body), idemNow, expires))
+		WillReturnRows(sqlmock.NewRows([]string{"worker_name", "request_hash", "response_status", "response_body", "replayable", "resource_ref", "response_hash", "created_at", "expires_at"}).
+			AddRow("worker-a", "hash-a", 201, encodedBody(t, body), 1, nil, "sha-of-body", idemNow, expires))
 
 	rec, err := store.Get(context.Background(), "alice", "key-1")
 	if err != nil {
@@ -75,7 +75,7 @@ func TestGetMissAndExpired(t *testing.T) {
 	}
 	mock.ExpectQuery(regexp.QuoteMeta(selectSQL())).
 		WithArgs(scopedKey("alice", "expired-key"), idemNow).
-		WillReturnRows(sqlmock.NewRows([]string{"worker_name", "request_hash", "response_status", "response_body", "created_at", "expires_at"}))
+		WillReturnRows(sqlmock.NewRows([]string{"worker_name", "request_hash", "response_status", "response_body", "replayable", "resource_ref", "response_hash", "created_at", "expires_at"}))
 
 	_, err := store.Get(context.Background(), "alice", "expired-key")
 	if !errors.Is(err, resources.ErrIdemMiss) {
@@ -99,10 +99,10 @@ func TestPut(t *testing.T) {
 	store, mock := newTestStore(t)
 	body := []byte("{\n  \"name\": \"worker-a\"\n}")
 	mock.ExpectExec(regexp.QuoteMeta(putSQL())).
-		WithArgs(scopedKey("alice", "key-1"), "alice", "hash-a", "worker-a", 201, encodedBody(t, body), idemNow, idemNow.Add(24*time.Hour)).
+		WithArgs(scopedKey("alice", "key-1"), "alice", "hash-a", "worker-a", 201, encodedBody(t, body), 1, nil, "", idemNow, idemNow.Add(24*time.Hour)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
-	if err := store.Put(context.Background(), "alice", "key-1", "hash-a", "worker-a", 201, body, 24*time.Hour); err != nil {
+	if err := store.Put(context.Background(), "alice", "key-1", resources.IdemPut{RequestHash: "hash-a", WorkerName: "worker-a", Status: 201, Body: body, Replayable: true, TTL: 24 * time.Hour}); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
@@ -117,10 +117,10 @@ func TestPutUpsertShapeAndEmptyBody(t *testing.T) {
 	}
 	store, mock := newTestStore(t)
 	mock.ExpectExec(regexp.QuoteMeta(putSQL())).
-		WithArgs(scopedKey("alice", "key-2"), "alice", "", "worker-b", 409, nil, idemNow, idemNow.Add(time.Hour)).
+		WithArgs(scopedKey("alice", "key-2"), "alice", "", "worker-b", 409, nil, 0, nil, "", idemNow, idemNow.Add(time.Hour)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
-	if err := store.Put(context.Background(), "alice", "key-2", "", "worker-b", 409, nil, time.Hour); err != nil {
+	if err := store.Put(context.Background(), "alice", "key-2", resources.IdemPut{WorkerName: "worker-b", Status: 409, TTL: time.Hour}); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
@@ -133,7 +133,7 @@ func TestPutError(t *testing.T) {
 	mock.ExpectExec(regexp.QuoteMeta(putSQL())).
 		WillReturnError(errors.New("db down"))
 
-	if err := store.Put(context.Background(), "alice", "key-1", "hash-a", "worker-a", 201, []byte(`{}`), time.Hour); err == nil {
+	if err := store.Put(context.Background(), "alice", "key-1", resources.IdemPut{RequestHash: "hash-a", WorkerName: "worker-a", Status: 201, Body: []byte(`{}`), Replayable: true, TTL: time.Hour}); err == nil {
 		t.Fatal("Put: want error, got nil")
 	}
 }

@@ -62,6 +62,8 @@ type ApprovalPolicy struct {
 
 var destructiveApprovalActions = map[string]bool{
 	"restore": true, "delete": true, "rollback": true, "rotate": true,
+	// B13-1: terminal reopen is destructive and approval-gated.
+	"reopen": true,
 }
 
 // ApprovalRequired reports whether the action is approval-gated by default
@@ -70,11 +72,13 @@ func ApprovalRequired(action string) bool { return destructiveApprovalActions[ac
 
 // DefaultApprovalPolicy returns the v1 one-step approval policy. Quorum > 1
 // is reserved for a later decision (21 §4.6: v1 has no double sign-off).
+// B13-1: reopen requires a reviewer/lead decider (RequiredRole "reviewer").
 func DefaultApprovalPolicy(action string) ApprovalPolicy {
-	if !ApprovalRequired(action) {
-		return ApprovalPolicy{Quorum: 1, TTL: 24 * time.Hour}
+	p := ApprovalPolicy{Quorum: 1, TTL: 24 * time.Hour}
+	if action == "reopen" {
+		p.RequiredRole = ReopenRequiredRole
 	}
-	return ApprovalPolicy{Quorum: 1, TTL: 24 * time.Hour}
+	return p
 }
 
 func actorRole(a Actor) string {

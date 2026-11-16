@@ -518,6 +518,39 @@ func checkRestoreApproval(ctx context.Context, tx *sql.Tx, taskID, approvalID st
 	}
 }
 
+// checkReopenApproval classifies the approval for a terminal reopen
+// (B13-1): the approval must target this task with action "reopen", and the
+// deciding side must have satisfied the reviewer/lead bucket (defense in
+// depth — DecideApproval already gates the decision on the row's
+// required_role). Missing or pending is approval_required; rejected,
+// expired, or decided by a role below reviewer is approval_rejected.
+func checkReopenApproval(ctx context.Context, tx *sql.Tx, taskID, approvalID string) error {
+	if strings.TrimSpace(approvalID) == "" {
+		return ErrApprovalRequired
+	}
+	a, err := getApprovalTx(ctx, tx, approvalID)
+	if errors.Is(err, ErrNotFound) {
+		return ErrApprovalRequired
+	}
+	if err != nil {
+		return err
+	}
+	if a.SubjectType != "task" || a.SubjectID != taskID || a.Action != "reopen" {
+		return ErrApprovalRequired
+	}
+	switch a.Status {
+	case "approved":
+		if !roleSatisfies(ReopenRequiredRole, a.ResolvedRole) && !roleSatisfies(ReopenRequiredRole, a.RequiredRole) {
+			return ErrApprovalRejected
+		}
+		return nil
+	case "pending":
+		return ErrApprovalRequired
+	default:
+		return ErrApprovalRejected
+	}
+}
+
 func auditRecord(ctx context.Context, tx *sql.Tx, t *Task, a Actor, action string, now time.Time) error {
 	v := t.Version
 	return audit.Record(ctx, tx, audit.Event{

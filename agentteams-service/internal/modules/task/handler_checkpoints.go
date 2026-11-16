@@ -41,6 +41,9 @@ func (h *Handler) getTaskCheckpoint(w http.ResponseWriter, r *http.Request) {
 
 // restoreTaskCheckpoint serves POST /tasks/{id}/checkpoints/{cid}:restore.
 // The wildcard captures the ":restore" suffix (canonical 21/26 path form).
+// B13-1: dry-run and execute share the planner; the response carries the
+// RestorePlan (kind field_only/resume/reopen/blocked). If-Match sets the
+// CAS version (409 conflict_version on mismatch).
 func (h *Handler) restoreTaskCheckpoint(w http.ResponseWriter, r *http.Request) {
 	if err := h.authorizeTask(r.Context(), r, r.PathValue("id"), true); err != nil {
 		writeTaskError(w, err)
@@ -49,6 +52,11 @@ func (h *Handler) restoreTaskCheckpoint(w http.ResponseWriter, r *http.Request) 
 	cpid := strings.TrimSuffix(r.PathValue("cid"), ":restore")
 	if cpid == r.PathValue("cid") {
 		writeTaskError(w, invalidRequest("task: use /tasks/{id}/checkpoints/{cid}:restore"))
+		return
+	}
+	expectedVersion, err := parseIfMatch(r)
+	if err != nil {
+		writeTaskError(w, err)
 		return
 	}
 	var body struct {
@@ -61,14 +69,47 @@ func (h *Handler) restoreTaskCheckpoint(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
-	diff, t, err := h.Store.RestoreCheckpoint(r.Context(), r.PathValue("id"), cpid, body.ApprovalID, body.DryRun, actorOf(r))
+	plan, t, err := h.Store.RestoreCheckpoint(r.Context(), r.PathValue("id"), cpid, body.ApprovalID, expectedVersion, body.DryRun, actorOf(r))
 	if err != nil {
 		writeTaskError(w, err)
 		return
 	}
 	if body.DryRun {
-		writeJSON(w, http.StatusOK, diff)
+		writeJSON(w, http.StatusOK, map[string]any{"dry_run": true, "checkpoint_id": cpid, "plan": plan, "version": t.Version})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"restore": diff, "task": toView(t)})
+	writeJSON(w, http.StatusOK, map[string]any{"restore": plan, "task": toView(t)})
+}
+
+// reopenTask serves POST /tasks/{id}/reopen (B13-1): reopens a terminal
+// task as a new attempt from a checkpoint (latest when checkpoint_id is
+// empty). Requires an approved "reopen" approval (reviewer/lead);
+// If-Match sets the CAS version.
+func (h *Handler) reopenTask(w http.ResponseWriter, r *http.Request) {
+	if err := h.authorizeTask(r.Context(), r, r.PathValue("id"), true); err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	expectedVersion, err := parseIfMatch(r)
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	var body struct {
+		CheckpointID string `json:"checkpoint_id"`
+		ApprovalID   string `json:"approval_id"`
+		Reason       string `json:"reason"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		if err := decodeBody(r, &body); err != nil {
+			writeTaskError(w, err)
+			return
+		}
+	}
+	plan, t, err := h.Store.ReopenTask(r.Context(), r.PathValue("id"), body.CheckpointID, body.ApprovalID, body.Reason, expectedVersion, actorOf(r))
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"reopen": plan, "task": toView(t)})
 }

@@ -271,7 +271,16 @@ func (h *Handler) createWorker(w http.ResponseWriter, r *http.Request) {
 	// moment it sees 201, and a Put failure is logged only (the worker exists
 	// and the client must still see its 201 — best-effort write side).
 	if key != "" && h.Idem != nil {
-		if err := h.Idem.Put(r.Context(), principal, key, requestHash, created.Name, http.StatusCreated, body, config.IdempotencyTTL); err != nil {
+		if err := h.Idem.Put(r.Context(), principal, key, IdemPut{
+			RequestHash:  requestHash,
+			WorkerName:   created.Name,
+			Status:       http.StatusCreated,
+			Body:         body,
+			Replayable:   true,
+			ResourceRef:  created.Name,
+			ResponseHash: fmt.Sprintf("%x", sha256.Sum256(body)),
+			TTL:          config.IdempotencyTTL,
+		}); err != nil {
 			h.logger().Warn("idempotency record write failed",
 				"err", err, "key", key, "request_id", httputil.RequestID(r))
 		}

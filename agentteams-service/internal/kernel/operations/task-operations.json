@@ -393,6 +393,36 @@
       ]
     },
     {
+      "name": "task.reopen",
+      "group": "tasks",
+      "method": "POST",
+      "path": "/api/v1/tasks/{id}/reopen",
+      "action": "delete",
+      "kind": "task",
+      "audit": true,
+      "description": "Reopen a terminal task as a new attempt from a checkpoint (B13-1; reviewer/lead approval required)",
+      "params": [
+        {
+          "name": "checkpoint_id",
+          "in": "body",
+          "required": false,
+          "description": "Source checkpoint (latest checkpoint if omitted)"
+        },
+        {
+          "name": "approval_id",
+          "in": "body",
+          "required": true,
+          "description": "Approved reopen approval decided by reviewer/lead"
+        },
+        {
+          "name": "reason",
+          "in": "body",
+          "required": false,
+          "description": "Reopen reason"
+        }
+      ]
+    },
+    {
       "name": "task.artifacts",
       "group": "tasks",
       "method": "GET",

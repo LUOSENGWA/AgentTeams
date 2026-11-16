@@ -34,6 +34,10 @@ const (
 	ActionBlock   Action = "block"
 	ActionCancel  Action = "cancel"
 	ActionRestore Action = "restore"
+	// ActionReopen is the 1.2.8 terminal-reopen event action. It is NOT a
+	// contract transition: Apply always rejects it; only the reopen store
+	// path (B13-1) uses it as the audit/event action label.
+	ActionReopen Action = "reopen"
 )
 
 var allStates = []State{
