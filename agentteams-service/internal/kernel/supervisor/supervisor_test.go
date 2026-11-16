@@ -81,7 +81,7 @@ func startHelper(t *testing.T, socket string, extraEnv ...string) *Supervisor {
 }
 
 func TestSupervisorLifecycleAndProxy(t *testing.T) {
-	socket := filepath.Join(t.TempDir(), "echo.sock")
+	socket := filepath.Join(shortTempDir(t), "echo.sock")
 	sup := startHelper(t, socket)
 	st, ok := sup.Status("echo")
 	if !ok || st.State != StateHealthy || st.PID == 0 {
@@ -126,7 +126,7 @@ func TestSupervisorLifecycleAndProxy(t *testing.T) {
 }
 
 func TestSupervisorCrashRestart(t *testing.T) {
-	socket := filepath.Join(t.TempDir(), "crash.sock")
+	socket := filepath.Join(shortTempDir(t), "crash.sock")
 	sup := startHelper(t, socket, "SUP_HELPER_CRASH_AFTER_READY=1")
 	deadline := time.Now().Add(8 * time.Second)
 	for {
@@ -142,7 +142,7 @@ func TestSupervisorCrashRestart(t *testing.T) {
 }
 
 func TestSupervisorReadyFailure(t *testing.T) {
-	socket := filepath.Join(t.TempDir(), "unready.sock")
+	socket := filepath.Join(shortTempDir(t), "unready.sock")
 	sup := New(testLogger())
 	spec := Spec{ID: "echo", SocketPath: socket, Command: []string{os.Args[0], "-test.run=TestHelperModuleProcess", "--"},
 		Env: []string{"SUP_HELPER_SOCKET=" + socket, "SUP_HELPER_UNREADY=1"}, ReadyTimeout: 2 * time.Second, StopTimeout: 2 * time.Second}
@@ -156,7 +156,7 @@ func TestSupervisorReadyFailure(t *testing.T) {
 }
 
 func TestSupervisorRestartLimit(t *testing.T) {
-	socket := filepath.Join(t.TempDir(), "loop.sock")
+	socket := filepath.Join(shortTempDir(t), "loop.sock")
 	sup := startHelper(t, socket, "SUP_HELPER_CRASH_AFTER_READY=1")
 	deadline := time.Now().Add(10 * time.Second)
 	for {
