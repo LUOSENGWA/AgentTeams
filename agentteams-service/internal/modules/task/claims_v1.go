@@ -90,6 +90,10 @@ type ClaimsVerifier struct {
 	Previous string
 	Now      func() time.Time
 	Replay   *ReplayCache
+	// V0Disabled rejects the legacy v0 fallback (v0 claims carry no
+	// audience binding and no replay check). Default false preserves the
+	// fallback until every emitter signs v1.
+	V0Disabled bool
 	// Deny, when set, records a failed verification (best effort; it must
 	// not change the 401 response).
 	Deny func(ctx context.Context, r *http.Request, err error)
@@ -159,7 +163,10 @@ func (v *ClaimsVerifier) Verify(r *http.Request) error {
 		}
 		return nil
 	}
-	// Legacy v0 claims.
+	// Legacy v0 claims (no audience binding, no replay check).
+	if v.V0Disabled {
+		return ErrClaims
+	}
 	for _, s := range secrets {
 		if _, err := ClaimsFromHeader(s, now, r.Header); err == nil {
 			return nil
