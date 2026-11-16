@@ -43,6 +43,7 @@ const (
 	EnvClaimsSecret         = EnvPrefix + "_CLAIMS_SECRET"
 	EnvClaimsSecretPrevious = EnvPrefix + "_CLAIMS_SECRET_PREVIOUS"
 	EnvClaimsAudience       = EnvPrefix + "_CLAIMS_AUDIENCE"
+	EnvClaimsV0Disabled     = EnvPrefix + "_CLAIMS_V0_DISABLED"
 	EnvMemDSN               = EnvPrefix + "_MEM_DSN"
 	EnvControllerURL        = EnvPrefix + "_CONTROLLER_URL"
 	EnvInternalToken        = EnvPrefix + "_INTERNAL_TOKEN"
@@ -131,6 +132,11 @@ type Config struct {
 	// ClaimsAudience is the v1 audience this service accepts (default
 	// "agentteams-service"); legacy v0 claims carry no audience.
 	ClaimsAudience string
+	// ClaimsV0Disabled rejects the legacy v0 claims fallback (v0 has no
+	// audience binding and no replay check). Default false keeps the
+	// fallback for emitters still signing v0; set true once every emitter
+	// signs v1 (AGENTTEAMS_CLAIMS_V0_DISABLED).
+	ClaimsV0Disabled bool
 	// MemDSN is the optional MySQL/OceanBase DSN for the mem schema
 	// (PowerContext anchor registry). Empty leaves mem features off.
 	MemDSN string
@@ -235,6 +241,7 @@ func Load(args []string) (*Config, error) {
 	fs.StringVar(&cfg.ClaimsSecret, "claims-secret", cfg.ClaimsSecret, "HMAC secret for controller task claims, required with work-dsn (env "+EnvClaimsSecret+")")
 	fs.StringVar(&cfg.ClaimsSecretPrevious, "claims-secret-previous", cfg.ClaimsSecretPrevious, "previous HMAC secret during rotation (env "+EnvClaimsSecretPrevious+")")
 	fs.StringVar(&cfg.ClaimsAudience, "claims-audience", cfg.ClaimsAudience, "v1 claims audience, default agentteams-service (env "+EnvClaimsAudience+")")
+	fs.BoolVar(&cfg.ClaimsV0Disabled, "claims-v0-disabled", cfg.ClaimsV0Disabled, "reject legacy v0 claims fallback (env "+EnvClaimsV0Disabled+")")
 	fs.StringVar(&cfg.MemDSN, "mem-dsn", cfg.MemDSN, "optional MySQL DSN for the mem schema (env "+EnvMemDSN+")")
 	fs.StringVar(&cfg.ControllerURL, "controller-url", cfg.ControllerURL, "controller internal API base URL, required when enabled (env "+EnvControllerURL+")")
 	fs.StringVar(&cfg.InternalToken, "internal-token", cfg.InternalToken, "service<->controller shared secret, required when enabled (env "+EnvInternalToken+")")
@@ -311,6 +318,13 @@ func Load(args []string) (*Config, error) {
 	}
 	if v, ok := envIfNotSet(explicit, "claims-audience", EnvClaimsAudience); ok {
 		cfg.ClaimsAudience = v
+	}
+	if v, ok := envIfNotSet(explicit, "claims-v0-disabled", EnvClaimsV0Disabled); ok {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return nil, fmt.Errorf("%s=%q: %w", EnvClaimsV0Disabled, v, err)
+		}
+		cfg.ClaimsV0Disabled = b
 	}
 	if v, ok := envIfNotSet(explicit, "mem-dsn", EnvMemDSN); ok {
 		cfg.MemDSN = v

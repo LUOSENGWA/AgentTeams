@@ -117,3 +117,21 @@ func TestVerifierLegacyV0(t *testing.T) {
 		t.Fatalf("legacy v0: %v", err)
 	}
 }
+
+func TestVerifierLegacyV0Disabled(t *testing.T) {
+	v, now := newV1Verifier()
+	v.V0Disabled = true
+	c := Claims{ActorType: "worker", ActorID: "w1", IssuedAt: now.Unix()}
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	r.Header = signedHeaders("current-secret", c)
+	if err := v.Verify(r); err == nil {
+		t.Fatal("v0 accepted with V0Disabled=true")
+	}
+	// v1 must still verify while v0 is disabled
+	c1 := ClaimsV1{Audience: "agentteams-service", ActorType: "worker", ActorID: "w1", IssuedAt: now.Unix()}
+	r2 := httptest.NewRequest(http.MethodGet, "/", nil)
+	r2.Header = v1Headers("current-secret", c1)
+	if err := v.Verify(r2); err != nil {
+		t.Fatalf("v1 with V0Disabled: %v", err)
+	}
+}

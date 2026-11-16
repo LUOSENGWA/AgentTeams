@@ -446,7 +446,7 @@ func run(args []string) int {
 			cfgHandler := &cfgmod.Handler{Store: cfgmod.NewStore(pools.Cfg)}
 			cfgHandler.RegisterAt(internalMux, "/internal/v1/config")
 		}
-		verifier := &task.ClaimsVerifier{Audience: cfg.ClaimsAudience, Secret: cfg.ClaimsSecret, Previous: cfg.ClaimsSecretPrevious}
+		verifier := &task.ClaimsVerifier{Audience: cfg.ClaimsAudience, Secret: cfg.ClaimsSecret, Previous: cfg.ClaimsSecretPrevious, V0Disabled: cfg.ClaimsV0Disabled}
 		verifier.Deny = claimsDenyAuditor(pools.Res, lg.With("component", "audit"))
 		guarded := task.BearerGuard(cfg.InternalToken, writeGate.Middleware(verifier.Middleware(internalMux)))
 		api.Mount("/internal/v1/", guarded)
