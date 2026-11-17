@@ -51,6 +51,10 @@ func (i *Initializer) initUnifiedEntryRoutes(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("/api backend %q: %w", apiURL, err)
 		}
+		host, err = resolveEntryHost(host)
+		if err != nil {
+			return fmt.Errorf("/api backend host: %w", err)
+		}
 		if err := i.ensureCustomServiceSource(ctx, apiSource, host, port, protocol); err != nil {
 			return fmt.Errorf("service source %s: %w", apiSource, err)
 		}
@@ -65,6 +69,10 @@ func (i *Initializer) initUnifiedEntryRoutes(ctx context.Context) error {
 		host, port, protocol, err := parseEntryURL(dashboardURL)
 		if err != nil {
 			return fmt.Errorf("/dashboard backend %q: %w", dashboardURL, err)
+		}
+		host, err = resolveEntryHost(host)
+		if err != nil {
+			return fmt.Errorf("/dashboard backend host: %w", err)
 		}
 		if err := i.ensureCustomServiceSource(ctx, "unified-entry-dashboard", host, port, protocol); err != nil {
 			return fmt.Errorf("service source unified-entry-dashboard: %w", err)
@@ -85,6 +93,32 @@ func (i *Initializer) unifiedEntrySuffix(host string) string {
 		return "static"
 	}
 	return "dns"
+}
+
+// entryLookupHost resolves single-label hostnames (docker/pod DNS names such
+// as "agentteams-controller"). It is a variable so tests can stub resolution.
+var entryLookupHost = net.LookupHost
+
+// resolveEntryHost turns a unified-entry backend host into a form Higress can
+// register: IPs and dotted DNS names are used as-is, while single-label
+// container/pod names are resolved to their first IPv4 address. Higress
+// rejects non-FQDN DNS service sources ("Invalid domain format: <name>"), which
+// is exactly what embedded docker names look like.
+func resolveEntryHost(host string) (string, error) {
+	if net.ParseIP(host) != nil || strings.Contains(host, ".") {
+		return host, nil
+	}
+	ips, err := entryLookupHost(host)
+	if err != nil {
+		return "", fmt.Errorf("resolve %q: %w", host, err)
+	}
+	for _, ip := range ips {
+		parsed := net.ParseIP(ip)
+		if parsed != nil && parsed.To4() != nil {
+			return ip, nil
+		}
+	}
+	return "", fmt.Errorf("no IPv4 address for %q", host)
 }
 
 // parseEntryURL validates a unified-entry backend URL and returns its host,
