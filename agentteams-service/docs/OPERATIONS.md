@@ -26,8 +26,9 @@ env wins over defaults).
 
 1. Open res and ops pools, ping both.
 2. Acquire the kernel:upgrade lease in ops.upgrade_leases (one migrator across
-   replicas), then apply embedded migrations forward-only, one statement per
-   file, per schema schema_migrations.
+   replicas), then apply embedded migrations forward-only per schema
+   schema_migrations. A file usually holds one statement; several statements
+   in one file are split and executed sequentially inside one transaction.
 3. Start the outbox dispatcher only when CONTROLLER_URL and INTERNAL_TOKEN are
    both set; otherwise events accumulate for a later deployment.
 4. Serve TCP (and optional UDS) health and API.

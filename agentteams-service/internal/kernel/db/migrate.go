@@ -1,8 +1,11 @@
 // Forward-only migration runner for the res / ops schemas.
 //
 // Design:
-//   - No external migration tool. Each frozen .sql is a single DDL
+//   - No external migration tool. Each frozen .sql usually holds one DDL
 //     statement (CREATE TABLE IF NOT EXISTS), applied in lexical NNN order.
+//     A file may hold several statements: the runner splits them
+//     (splitStatements) and executes them sequentially in one transaction,
+//     so multi-statement files also work on MySQL 8 (no multiStatements=true).
 //   - Cross-instance serialization via the kernel:upgrade row in
 //     ops.upgrade_leases (the kernel is the only lease owner): INSERT to
 //     acquire, steal-if-expired with an optimistic
@@ -303,8 +306,10 @@ func (r *Runner) applySchema(ctx context.Context, name string, pool *sql.DB, fsy
 	return nil
 }
 
-// applyOne runs one migration statement and records its version. See the
-// package doc for the DDL auto-commit note.
+// applyOne runs a migration file and records its version. A file normally
+// holds one statement; multi-statement files are split (splitStatements) and
+// executed sequentially inside the same transaction. See the package doc for
+// the DDL auto-commit note.
 func (r *Runner) applyOne(ctx context.Context, pool *sql.DB, fsys embed.FS, schema, file, version string) error {
 	stmt, err := migrations.SQL(fsys, schema, file)
 	if err != nil {
@@ -315,15 +320,21 @@ func (r *Runner) applyOne(ctx context.Context, pool *sql.DB, fsys embed.FS, sche
 		return fmt.Errorf("apply %s: %w", file, err)
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, string(stmt)); err != nil {
-		var myerr *mysql.MySQLError
-		if errors.As(err, &myerr) && (myerr.Number == mysqlErrDupField || myerr.Number == mysqlErrDupKey) {
-			// Crash window documented in the package doc: the DDL
-			// auto-committed before the bookkeeping INSERT. The object
-			// already exists, so record the version and keep booting.
-			r.Log.Warn("migration statement already applied; recording version",
-				"file", file, "version", version, "code", myerr.Number)
-		} else {
+	statements := splitStatements(string(stmt))
+	if len(statements) == 0 {
+		return fmt.Errorf("apply %s: empty migration", file)
+	}
+	for _, one := range statements {
+		if _, err := tx.ExecContext(ctx, one); err != nil {
+			var myerr *mysql.MySQLError
+			if errors.As(err, &myerr) && (myerr.Number == mysqlErrDupField || myerr.Number == mysqlErrDupKey) {
+				// Crash window documented in the package doc: the DDL
+				// auto-committed before the bookkeeping INSERT. The object
+				// already exists, so record the version and keep booting.
+				r.Log.Warn("migration statement already applied; recording version",
+					"file", file, "version", version, "code", myerr.Number)
+				continue
+			}
 			return fmt.Errorf("apply %s: %w", file, err)
 		}
 	}
