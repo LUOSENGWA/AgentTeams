@@ -31,7 +31,7 @@ from mcp.artifact import filesync, publish, sync
 
 from mcp.common import config, constants, errors, identity, io, payload, paths, refs, tool_schemas
 
-from mcp.lifecycle import review, review_context, signal_events, taskflow, transitions
+from mcp.lifecycle import checklist, review, review_context, signal_events, taskflow, transitions
 
 from mcp.project import flow, state
 
@@ -45,7 +45,7 @@ from mcp import roomflow_tool
 
 refs.register_modules((
     constants, tool_schemas, paths, config, io, payload, errors, identity,
-    transitions, signal_events, review, review_context, taskflow, state, flow,
+    transitions, signal_events, review, review_context, taskflow, checklist, state, flow,
     filesync, publish, sync, mention, matrix, rooms, notify, route,
     message, message_tool, roomflow_tool,
 ))
@@ -63,6 +63,7 @@ from mcp.common.task_cli import run as _task, schema as _task_schema
 from mcp.lifecycle.transitions import _append_transition_history, _assert_transition, _transition_actor
 from mcp.artifact.publish import _artifact
 from mcp.lifecycle.review_context import build_review_context
+from mcp.lifecycle.checklist import checklist as _checklist
 from mcp.lifecycle.taskflow import _taskflow
 from mcp.project.flow import _projectflow
 from mcp.room.rooms import _roomflow
@@ -181,6 +182,8 @@ def call_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str, A
         payload = _taskflow(args)
     elif name == "task":
         payload = _task(args)
+    elif name == "checklist":
+        payload = _checklist(args)
     elif name == "build_review_context":
         payload = build_review_context(args)
     else:

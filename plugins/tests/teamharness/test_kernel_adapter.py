@@ -80,6 +80,13 @@ class _Stub(BaseHTTPRequestHandler):
         if self.path == "/api/v1/tasks/t1/attention":
             self._send(200, {"attention": []})
             return
+        if self.path.endswith("/checklist"):
+            tid = self.path.rsplit("/", 2)[-2]
+            cl = getattr(self.server, "checklists", {}).get(
+                tid, {"task_id": tid, "items": [], "done": 0, "total": 0, "version": 1}
+            )
+            self._send(200, cl)
+            return
         if self.path.startswith("/api/v1/tasks/"):
             single = getattr(self.server, "task_by_id", {}).get(self.path.rsplit("/", 1)[-1])
             if single is not None:
@@ -187,6 +194,23 @@ class _Stub(BaseHTTPRequestHandler):
         if path == "/api/v1/projects/p1/complete":
             self._send(200, {"project_uid": "p1", "status": "completed"})
             return
+        if path.endswith("/checklist"):
+            tid = path.rsplit("/", 2)[-2]
+            if tid == "stale" and (self.headers.get("If-Match") or "") != "1":
+                self._send(409, {"error": {"code": "conflict_version", "message": "version conflict"}})
+                return
+            payload = json.loads(body or b"{}")
+            items = payload.get("items", [])
+            cl = {
+                "task_id": tid, "items": items,
+                "done": sum(1 for i in items if i.get("done")),
+                "total": len(items), "version": 2,
+            }
+            self.server.checklists[tid] = cl
+            task = self._find_task(tid)
+            task["version"] = 2
+            self._send(200, task)
+            return
         parts = path.split("/")
         if len(parts) == 6 and parts[3] == "projects" and parts[5] in ("pause", "resume"):
             self.server.last_project_action = {"path": path, "body": json.loads(body or b"{}")}
@@ -213,6 +237,7 @@ def stub(monkeypatch: pytest.MonkeyPatch):
     server.task_list = []
     server.created_tasks = {}
     server.task_by_id = {}
+    server.checklists: dict[str, dict[str, Any]] = {}
     server.last_project_action = None
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -665,3 +690,76 @@ def test_error_code_mapping_u8() -> None:
     assert m("already_exists", "taskflow") == "task_already_exists"
     assert m("already_exists", "projectflow") == "project_already_exists"
     assert m("conflict_version", "taskflow") == "conflict_version"
+
+
+# -- checklist (P2 A+) --------------------------------------------------------
+
+
+def test_checklist_disabled_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("AGENTTEAMS_KERNEL_TASKFORGE", raising=False)
+    from mcp.lifecycle.checklist import checklist
+
+    out = checklist({"action": "get", "taskId": "t1"})
+    assert out["ok"] is False
+    assert out["code"] == "kernel_adapter_disabled"
+    assert out["status"] == 503
+
+
+def test_checklist_bad_action(monkeypatch: pytest.MonkeyPatch) -> None:
+    from mcp.lifecycle.checklist import checklist
+
+    out = checklist({"action": "nope", "taskId": "t1"})
+    assert out["ok"] is False
+    assert out["code"] == "invalid_request"
+
+
+def test_checklist_requires_task_id(stub: Any) -> None:
+    out = kernel_adapter.checklist({"action": "write", "items": [{"text": "a", "done": True}]})
+    assert out["ok"] is False
+    assert "taskId" in out["error"]
+    assert out["code"] == "invalid_request"
+
+
+def test_checklist_write_sends_if_match(stub: Any) -> None:
+    stub.task_by_id["cl1"] = _task("in_progress")
+    out = kernel_adapter.checklist({
+        "action": "write", "taskId": "cl1",
+        "items": [{"text": " a ", "done": True}, {"text": "b", "done": False}],
+        "baseVersion": 3,
+    })
+    assert out["ok"] is True and out["remote"] is True
+    assert out["version"] == 2
+    assert out["checklist"]["done"] == 1 and out["checklist"]["total"] == 2
+    writes = [c for c in stub.calls if c["path"] == "/api/v1/tasks/cl1/checklist" and c["method"] == "POST"]
+    assert writes and writes[0]["headers"].get("If-Match") == "3"
+    body = json.loads(writes[0]["body"])
+    assert body["items"][0]["text"] == "a"  # trimmed on the way out
+
+
+def test_checklist_write_without_version_sends_no_if_match(stub: Any) -> None:
+    stub.task_by_id["cl2"] = _task("in_progress")
+    out = kernel_adapter.checklist({"action": "write", "taskId": "cl2", "items": []})
+    assert out["ok"] is True
+    assert out["checklist"]["total"] == 0  # [] clears
+    writes = [c for c in stub.calls if c["path"] == "/api/v1/tasks/cl2/checklist" and c["method"] == "POST"]
+    assert "If-Match" not in writes[0]["headers"]
+
+
+def test_checklist_get_reads_counters(stub: Any) -> None:
+    stub.task_by_id["cl3"] = _task("submitted")
+    out = kernel_adapter.checklist({"action": "get", "taskId": "cl3"})
+    assert out["ok"] is True and out["remote"] is True
+    assert out["checklist"]["total"] == 0
+    assert stub.calls[-1]["path"] == "/api/v1/tasks/cl3/checklist"
+
+
+def test_checklist_stale_version_maps_conflict(stub: Any) -> None:
+    stub.task_by_id["stale"] = _task("in_progress")
+    out = kernel_adapter.checklist({
+        "action": "write", "taskId": "stale",
+        "items": [{"text": "a", "done": True}],
+        "baseVersion": 7,
+    })
+    assert out["ok"] is False
+    assert out["code"] == "conflict_version"
+    assert out["status"] == 409

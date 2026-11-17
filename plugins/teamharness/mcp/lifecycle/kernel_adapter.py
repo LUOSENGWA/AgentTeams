@@ -29,6 +29,7 @@ from mcp.lifecycle.taskforge_client import (
     TaskForgeConflict,
     TaskForgeError,
     TaskForgeUnavailable,
+    task_sub,
 )
 
 _WORKER_ROLES = {"worker", "remote-member"}
@@ -454,6 +455,66 @@ def taskflow(arguments: dict[str, Any], action: str, payload: dict[str, Any], ro
     if handler is None:
         return _error("taskflow", action, f"action {action!r} is not supported by the kernel adapter yet", code="unsupported_remote_action")
     return _call("taskflow", action, handler)
+
+
+def _checklist_write(payload: dict[str, Any]) -> dict[str, Any]:
+    """checklist.write: replace the task checklist (CAS via baseVersion)."""
+    task_id = str(payload.get("taskId") or payload.get("task_id") or "").strip()
+    if not task_id:
+        return _error("checklist", "write", "taskId is required")
+    items = payload.get("items")
+    if not isinstance(items, list):
+        return _error("checklist", "write", "items must be a list of {text, done} objects")
+    normalized: list[dict[str, Any]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            return _error("checklist", "write", "each checklist item must be an object")
+        normalized.append({
+            "text": str(item.get("text") or "").strip(),
+            "done": bool(item.get("done")),
+        })
+    if_match = None
+    base_version = payload.get("baseVersion")
+    if base_version not in (None, ""):
+        if_match = str(int(base_version))
+    client = _client()
+    out = client.post(task_sub(task_id, "checklist"), {"items": normalized}, if_match=if_match)
+    # the write response is the task view; re-read the checklist for the
+    # fresh counters so the agent gets immediate done/total feedback
+    detail = client.get(task_sub(task_id, "checklist"))
+    return {
+        "ok": True, "tool": "checklist", "action": "write", "remote": True,
+        "task_id": task_id,
+        "status": out.get("status") or "",
+        "version": out.get("version"),
+        "checklist": detail,
+    }
+
+
+def _checklist_get(payload: dict[str, Any]) -> dict[str, Any]:
+    """checklist.get: read the task checklist with its counters."""
+    task_id = str(payload.get("taskId") or payload.get("task_id") or "").strip()
+    if not task_id:
+        return _error("checklist", "get", "taskId is required")
+    client = _client()
+    detail = client.get(task_sub(task_id, "checklist"))
+    return {
+        "ok": True, "tool": "checklist", "action": "get", "remote": True,
+        "task_id": task_id,
+        "checklist": detail,
+    }
+
+
+def checklist(arguments: dict[str, Any]) -> dict[str, Any] | None:
+    """Return a kernel-backed checklist result, or None when disabled."""
+    if not enabled():
+        return None
+    action = str(arguments.get("action") or "").strip()
+    if action == "write":
+        return _call("checklist", action, lambda: _checklist_write(arguments))
+    if action == "get":
+        return _call("checklist", action, lambda: _checklist_get(arguments))
+    return _error("checklist", action, f"action {action!r} is not supported by the kernel adapter", code="unsupported_remote_action")
 
 
 def _project_create(arguments: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any] | None:

@@ -105,6 +105,12 @@ func guardTaskTransitionTx(ctx context.Context, tx *sql.Tx, t *Task, action Acti
 		if total > 0 && unfinished > 0 {
 			return fmt.Errorf("%w: %s has %d unfinished subtask(s)", ErrUnfinishedSubtasks, t.ID, unfinished)
 		}
+		// Checklist service-policy gate (P2 checklist A+): an existing checklist
+		// with unfinished entries refuses accept; a task without a checklist is
+		// unaffected.
+		if t.ChecklistTotal > 0 && t.ChecklistDone < t.ChecklistTotal {
+			return fmt.Errorf("%w: %s checklist %d/%d done", ErrChecklistIncomplete, t.ID, t.ChecklistDone, t.ChecklistTotal)
+		}
 	}
 	return nil
 }
