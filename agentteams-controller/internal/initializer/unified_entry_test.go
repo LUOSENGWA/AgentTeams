@@ -72,22 +72,22 @@ func TestUnifiedEntryAPIPrefersService(t *testing.T) {
 		t.Fatalf("want 2 service sources (service, dashboard), got %v", g.sources)
 	}
 	api := g.sources[0]
-	if api.name != "agentteams-service" || !api.static || api.address != "127.0.0.1" || api.port != 8092 {
+	if api.name != "unified-entry-api" || !api.static || api.address != "127.0.0.1" || api.port != 8092 {
 		t.Fatalf("unexpected /api source: %+v", api)
 	}
 	dash := g.sources[1]
-	if dash.name != "dashboard" || !dash.static || dash.port != 3000 {
+	if dash.name != "unified-entry-dashboard" || !dash.static || dash.port != 3000 {
 		t.Fatalf("unexpected /dashboard source: %+v", dash)
 	}
 	if len(g.routes) != 2 {
 		t.Fatalf("want 2 routes, got %v", g.routes)
 	}
 	if g.routes[0].name != "unified-entry-api" || g.routes[0].path != "/api" ||
-		g.routes[0].service != "agentteams-service.static" || g.routes[0].port != 8092 {
+		g.routes[0].service != "unified-entry-api.static" || g.routes[0].port != 8092 {
 		t.Fatalf("unexpected /api route: %+v", g.routes[0])
 	}
 	if g.routes[1].name != "unified-entry-dashboard" || g.routes[1].path != "/dashboard" ||
-		g.routes[1].service != "dashboard.static" {
+		g.routes[1].service != "unified-entry-dashboard.static" {
 		t.Fatalf("unexpected /dashboard route: %+v", g.routes[1])
 	}
 }
@@ -97,10 +97,10 @@ func TestUnifiedEntryFallsBackToControllerWhenServiceDisabled(t *testing.T) {
 	if err := i.initUnifiedEntryRoutes(context.Background()); err != nil {
 		t.Fatalf("unified entry: %v", err)
 	}
-	if len(g.sources) != 1 || g.sources[0].name != "agentteams-controller" || g.sources[0].port != 8090 {
+	if len(g.sources) != 1 || g.sources[0].name != "unified-entry-api" || g.sources[0].port != 8090 {
 		t.Fatalf("want controller fallback source, got %v", g.sources)
 	}
-	if len(g.routes) != 1 || g.routes[0].service != "agentteams-controller.static" || g.routes[0].path != "/api" {
+	if len(g.routes) != 1 || g.routes[0].service != "unified-entry-api.static" || g.routes[0].path != "/api" {
 		t.Fatalf("want controller fallback /api route, got %v", g.routes)
 	}
 }
@@ -116,7 +116,7 @@ func TestUnifiedEntryInclusterUsesDNSSources(t *testing.T) {
 	if len(g.sources) != 1 || g.sources[0].static || g.sources[0].address != "agentteams-service.agentteams.svc" {
 		t.Fatalf("want DNS source for incluster service, got %v", g.sources)
 	}
-	if len(g.routes) != 1 || g.routes[0].service != "agentteams-service.dns" {
+	if len(g.routes) != 1 || g.routes[0].service != "unified-entry-api.dns" {
 		t.Fatalf("want DNS route suffix, got %v", g.routes)
 	}
 }
