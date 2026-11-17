@@ -433,9 +433,11 @@ var ErrRequestTooLarge = errors.New("task: request too large")
 
 type requestTooLargeError struct{ limit int64 }
 
-func (e *requestTooLargeError) Error() string { return fmt.Sprintf("task: request body exceeds the %d byte limit", e.limit) }
+func (e *requestTooLargeError) Error() string {
+	return fmt.Sprintf("task: request body exceeds the %d byte limit", e.limit)
+}
 func (e *requestTooLargeError) Unwrap() error { return ErrRequestTooLarge }
-func (e *requestTooLargeError) Limit() int64 { return e.limit }
+func (e *requestTooLargeError) Limit() int64  { return e.limit }
 
 func requestTooLarge(limit int64) error { return &requestTooLargeError{limit: limit} }
 

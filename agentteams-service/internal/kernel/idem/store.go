@@ -49,11 +49,11 @@ func scopedKey(principal, key string) string {
 // leaves the database).
 func (s *SQLStore) Get(ctx context.Context, principal, key string) (*resources.IdemRecord, error) {
 	var (
-		rec      resources.IdemRecord
-		body     []byte
-		replay   int
-		refHash  sql.NullString
-		hash     string
+		rec     resources.IdemRecord
+		body    []byte
+		replay  int
+		refHash sql.NullString
+		hash    string
 	)
 	err := s.DB.QueryRowContext(ctx, selectSQL(), scopedKey(principal, key), s.now()).
 		Scan(&rec.WorkerName, &rec.RequestHash, &rec.Status, &body, &replay, &refHash, &hash, &rec.CreatedAt, &rec.ExpiresAt)

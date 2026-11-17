@@ -39,10 +39,10 @@ func TestEventFeedUTCTimeWindow(t *testing.T) {
 
 	unix := func(tm time.Time) int64 { return tm.Unix() }
 	cases := []struct {
-		name    string
-		after   int64
-		before  int64
-		want    int
+		name   string
+		after  int64
+		before int64
+		want   int
 	}{
 		{"bounded window [04:00,05:00]", unix(at(4, 0, 0)), unix(at(5, 0, 0)), 4},
 		{"inner window [04:00,04:59:59]", unix(at(4, 0, 0)), unix(at(4, 59, 59)), 3},
