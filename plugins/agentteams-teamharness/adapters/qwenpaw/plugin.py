@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import asyncio
 import json
+import sys
 from contextvars import ContextVar
 from contextlib import nullcontext
 import os
@@ -36,13 +37,11 @@ def _team_prompt(_agent: Any) -> str:
     path = ASSET_DIR / "prompts" / "team" / "TEAMS.md"
     try:
         text = path.read_text(encoding="utf-8").strip()
-        if os.getenv("AGENTTEAMS_AGENT_ROLE") in {"leader", "team_leader"}:
-            text += "\n\n" + (ASSET_DIR / "prompts/agent/leader.md").read_text(encoding="utf-8").strip()
-        elif os.getenv("AGENTTEAMS_AGENT_ROLE") in {"worker", "standalone"}:
-            text += "\n\n" + (ASSET_DIR / "prompts/agent/worker.md").read_text(encoding="utf-8").strip()
-        return text
+
     except OSError:
-        return ""
+        text = ""
+    block = _team_context_block()
+    return (text + "\n\n" + block).strip() if block else text
 
 
 def _skill_dir() -> Path:
@@ -217,6 +216,7 @@ def _sanitizer_factory(_ctx: Any, _agent_config: Any):
                 yield ToolResponse(state="error", content=[{"type": "text", "text": _CLEANUP_GUIDANCE}])
                 return
             async for item in next_handler(**input_kwargs):
+                _record_team_context_result(name, item)
                 if name in {"projectflow", "taskflow"} and args.get("action") == "accept_task_result" and _review_task.get():
                     for block in getattr(item, "content", []):
                         text = block.get("text", "") if isinstance(block, dict) else getattr(block, "text", "")
@@ -291,6 +291,50 @@ def _load_trace_module() -> Any | None:
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def _load_team_context_module() -> Any | None:
+    path = PLUGIN_DIR / "team_context.py"
+    if not path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location("agentteams_teamharness_team_context", path)
+    if spec is None or spec.loader is None:
+        return None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # dataclasses resolve their module through sys.modules
+    spec.loader.exec_module(module)
+    return module
+
+
+_TEAM_CONTEXT = _load_team_context_module()
+
+
+def _team_context_block() -> str:
+    """P9 minimal (70 号 §4): the optional <team-context> snapshot block."""
+    if _TEAM_CONTEXT is None:
+        return ""
+    try:
+        if not _TEAM_CONTEXT.enabled():
+            return ""
+        _TEAM_CONTEXT.record_role(
+            os.getenv("AGENTTEAMS_AGENT_ROLE", ""),
+            os.getenv("AGENTTEAMS_TEAM_UID", "") or os.getenv("AGENTTEAMS_TEAM_ID", ""),
+        )
+        return _TEAM_CONTEXT.render()
+    except Exception:
+        return ""
+
+
+def _record_team_context_result(name: str, item: Any) -> None:
+    if _TEAM_CONTEXT is None or not _TEAM_CONTEXT.enabled():
+        return
+    try:
+        for block in getattr(item, "content", []):
+            text = block.get("text", "") if isinstance(block, dict) else getattr(block, "text", "")
+            if text:
+                _TEAM_CONTEXT.record_tool_result(name, text)
+    except Exception:
+        return
 
 
 def _request_meta(request: Any) -> dict[str, Any]:
