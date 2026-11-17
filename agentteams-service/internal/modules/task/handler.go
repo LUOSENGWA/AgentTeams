@@ -135,6 +135,11 @@ type taskView struct {
 	ProjectUID        string    `json:"project_uid"`
 	ParentTaskID      string    `json:"parent_task_id,omitempty"`
 	ExecutingTeamID   string    `json:"executing_team_id,omitempty"`
+	TaskKind          string    `json:"task_kind"`
+	TeamID            string    `json:"team_id,omitempty"`
+	MainTaskID        string    `json:"main_task_id,omitempty"`
+	ScopeType         string    `json:"scope_type"`
+	ScopeID           string    `json:"scope_id,omitempty"`
 	Title             string    `json:"title"`
 	Description       string    `json:"description,omitempty"`
 	Status            string    `json:"status"`
@@ -167,6 +172,7 @@ func toView(t *Task) taskView {
 		SubmissionID: t.SubmissionID, CancelReason: t.CancelReason, ReplacementTaskID: t.ReplacementTaskID, CancelledAt: t.CancelledAt, DecisionStatus: t.DecisionStatus, LeaseHolderType: t.LeaseHolderType,
 		LeaseHolderID: t.LeaseHolderID, Attempt: t.Attempt, Version: t.Version,
 		CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt,
+		TaskKind: t.TaskKind, TeamID: t.TeamID, MainTaskID: t.MainTaskID, ScopeType: t.ScopeType, ScopeID: t.ScopeID,
 	}
 	if !t.LeaseUntil.IsZero() {
 		v.LeaseUntil = t.LeaseUntil
@@ -178,8 +184,16 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	if h.ACL != nil {
 		projectUID := r.URL.Query().Get("project_uid")
+		teamID := r.URL.Query().Get("team_id")
 		if projectUID == "" {
-			if !CallerFromRequest(r).IsAdmin() {
+			// A1: a non-admin may list the scope tasks of its own team only;
+			// an unfiltered task listing stays admin-only.
+			c := CallerFromRequest(r)
+			if teamID == "" && !c.IsAdmin() {
+				writeTaskError(w, ErrForbidden)
+				return
+			}
+			if teamID != "" && !c.IsAdmin() && c.TeamUID != teamID {
 				writeTaskError(w, ErrForbidden)
 				return
 			}
@@ -197,6 +211,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 		Status:       State(r.URL.Query().Get("status")),
 		AssigneeID:   r.URL.Query().Get("assignee_id"),
 		ParentTaskID: r.URL.Query().Get("parent_task_id"),
+		TeamID:       r.URL.Query().Get("team_id"),
 		RootsOnly:    rootsOnly,
 		Limit:        limit,
 	})
