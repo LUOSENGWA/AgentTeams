@@ -848,6 +848,8 @@ class AgentTeamsMatrixChannel(BaseChannel):
     def get_debounce_key(self, payload: Any) -> str:
         if isinstance(payload, dict):
             meta = payload.get("meta") or {}
+            if meta.get("teamharness_matrix_coordination"):
+                return meta["teamharness_coordination_session"]
             if meta.get("message_execution"):
                 return meta["message_session_id"]
             if meta.get("task_execution"):
@@ -3721,11 +3723,48 @@ class AgentTeamsMatrixChannel(BaseChannel):
                 await self._task_execution.recover(canonical["meta"]["teamharness_coordination"]["task_id"], event, source_room=room.room_id, source_text=canonical["text"])
                 self._mark_event_callback_accepted()
                 return
+        # A coordination control packet is the only canonical input for this
+        # turn. The visible body is a caption; never start a turn from the
+        # caption alone, and never let a forged packet enter control context.
+        control = (getattr(event, "source", {}) or {}).get("content", {}).get("org.agentteams.coordination")
+        control_meta = control.get("channel_meta", {}) if isinstance(control, dict) else {}
+        coordination_text = None
+        if control is not None:
+            if not isinstance(control_meta, dict):
+                return
+            assignment = control_meta.get("teamharness_coordination", {})
+            if not isinstance(assignment, dict):
+                return
+            try:
+                coordination_text = control["input"][0]["content"][0]["text"]
+            except (KeyError, IndexError, TypeError):
+                return
+            if not isinstance(coordination_text, str):
+                return
+            expected_session = {
+                "handoff": "coordination-handoff:" + str(assignment.get("id", "")),
+                "task_assigned": "coordination-task:" + str(assignment.get("task_id", "")) + ":" + str(assignment.get("delivery_id", "")),
+                "task_submitted": "coordination-review:" + str(assignment.get("task_id", "")) + ":" + str(assignment.get("submission_id", "")),
+                "project_ready": "coordination-close:" + str(assignment.get("project_id", "")),
+                "main_task_ready": "coordination-close-task:" + str(assignment.get("main_task_id", "")),
+            }.get(assignment.get("kind"))
+            if expected_session and assignment.get("main_task_id") and assignment.get("id"):
+                expected_session += ":" + str(assignment["id"])
+            if (expected_session is None
+                    or control_meta.get("sender_id") != event.sender
+                    or control_meta.get("agent_matrix_user_id") != self._user_id
+                    or control_meta.get("room_id") != room.room_id
+                    or control.get("session_id") != expected_session):
+                return
         room_id = room.room_id
         sender_id = event.sender
         teamharness_self_trigger = None
         if sender_id == self._user_id:
             teamharness_self_trigger = self._teamharness_self_trigger(room_id, event)
+            if control is not None and assignment.get("kind") in {"project_ready", "main_task_ready"}:
+                # The runtime hook verifies this self-addressed closure against
+                # the Controller receipt and accepted leaf state before inference.
+                teamharness_self_trigger = {"type": "project_ready", "kind": "coordination"}
 
         # Skip own messages early
         if sender_id == self._user_id and teamharness_self_trigger is None:
@@ -3863,7 +3902,11 @@ class AgentTeamsMatrixChannel(BaseChannel):
             TextContent(type=ContentType.TEXT, text=command_text),
         ]
         is_slash_cmd = command_text.startswith("/")
-        if not is_dm and not is_slash_cmd:
+        if coordination_text is not None:
+            # Ordinary room history must not be prepended to a control request;
+            # the packet already carries the bounded spec and identity.
+            content_parts = [TextContent(type=ContentType.TEXT, text=coordination_text)]
+        elif not is_dm and not is_slash_cmd:
             # Prefix sender identity so the LLM can distinguish participants
             sender_name = self._get_display_name(room, sender_id)
             content_parts[0] = TextContent(
@@ -3906,6 +3949,12 @@ class AgentTeamsMatrixChannel(BaseChannel):
         if isinstance(workflow, dict) and workflow.get("type") in {"MAIN_TASK_COMPLETED", "PROJECT_COMPLETED"}:
             # Keep the completion's routing metadata separate from attachments.
             payload["meta"]["teamharness_completion_session"] = f"coordination-report:{room_id}:{event.event_id}"
+        if control is not None:
+            for key in ("task_id", "main_task_id", "project_id", "teamharness_coordination", "teamharness_requester_route", "teamharness_coordinator_route"):
+                if key in control_meta:
+                    payload["meta"][key] = control_meta[key]
+            payload["meta"]["teamharness_matrix_coordination"] = True
+            payload["meta"]["teamharness_coordination_session"] = control["session_id"]
         if teamharness_self_trigger is not None:
             payload["meta"].update(
                 {
@@ -3954,6 +4003,8 @@ class AgentTeamsMatrixChannel(BaseChannel):
     # pylint: disable=too-many-branches,too-many-statements
     async def _on_room_media_event(self, room: MatrixRoom, event: Any, *, prepare=None, input_key=None, turn=None):
         """Handle incoming media messages (image, file, audio, video)."""
+        if (getattr(event, "source", {}) or {}).get("content", {}).get("org.agentteams.progress_only") is True:
+            return
         if event.sender == self._user_id:
             return
 
@@ -4359,7 +4410,10 @@ class AgentTeamsMatrixChannel(BaseChannel):
             meta.setdefault("otel_delivery", {})
         sender_id = native_payload.get("sender_id", "")
         room_id = meta.get("room_id", sender_id)
-        session_id = meta.get("message_session_id") or meta.get("task_session_id") or meta.get("teamharness_completion_session") or f"matrix:{room_id}"
+        if meta.get("teamharness_matrix_coordination"):
+            session_id = meta.get("teamharness_coordination_session", f"matrix:{room_id}")
+        else:
+            session_id = meta.get("message_session_id") or meta.get("task_session_id") or meta.get("teamharness_completion_session") or f"matrix:{room_id}"
 
         # content_parts are already ContentType objects (from both
         # _on_room_event and _on_room_media_event); filter out None.
@@ -5051,6 +5105,9 @@ class AgentTeamsMatrixChannel(BaseChannel):
         self._apply_thread_relation(content, meta_dict)
         if isinstance(meta_dict.get("org.agentteams.approval"), dict):
             content["org.agentteams.approval"] = meta_dict["org.agentteams.approval"]
+        if meta_dict.get("teamharness_matrix_coordination"):
+            content["org.agentteams.progress_only"] = True
+            content["m.mentions"] = {"user_ids": []}
         return content
 
     def _write_long_message_file(self, text: str) -> Path:
@@ -5426,8 +5483,9 @@ class AgentTeamsMatrixChannel(BaseChannel):
                 return
             send_meta.pop(_MATRIX_PENDING_FINAL_MESSAGE_KEY, None)
             send_meta.pop(_MATRIX_STREAMING_FINAL_TEXT_KEY, None)
-        if self._is_reasoning_message(message_type) and not getattr(
-            self, "show_thinking", True
+        if self._is_reasoning_message(message_type) and (
+            not getattr(self, "show_thinking", True)
+            or send_meta.get("teamharness_matrix_coordination")
         ):
             # show_thinking disabled: reasoning is never rendered to the room.
             return
@@ -5530,7 +5588,7 @@ class AgentTeamsMatrixChannel(BaseChannel):
         del request
         text = (accumulated_text or "").strip()
         if stream_type == "reasoning":
-            if getattr(self, "show_thinking", True):
+            if getattr(self, "show_thinking", True) and not send_meta.get("teamharness_matrix_coordination"):
                 await self._ensure_thread_root(to_handle, send_meta)
                 if not text:
                     text = self._text_from_message_event(event)
