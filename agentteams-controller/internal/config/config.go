@@ -54,12 +54,25 @@ type Config struct {
 	AuthAudience               string // SA token audience for TokenReview
 	AuthTokenExpirationSeconds int64
 
-	// Internal API (R1-2e): shared bearer for service→controller calls.
+	// Internal API: shared bearer for service→controller calls.
 	// Empty disables the /internal/v1 surface entirely.
 	InternalToken string
 	// ServiceURL is the agentteams-service root used for observation
 	// writeback. Empty disables the status pusher.
 	ServiceURL string
+
+	// UnifiedEntryEnabled turns on the D41 single-entry front door: the
+	// controller registers /api (data+execution plane) and /dashboard on the
+	// Higress gateway so clients only need one AgentTeams address.
+	UnifiedEntryEnabled bool
+	// EntryInternalURL / EntryExternalURL are the single AgentTeams entry
+	// (Higress) addresses shown to operators. Informational only; the routes
+	// themselves are registered on the gateway.
+	EntryInternalURL string
+	EntryExternalURL string
+	// DashboardURL is the dashboard upstream served behind /dashboard when the
+	// unified entry is enabled. Empty skips the dashboard route.
+	DashboardURL string
 
 	// TaskForge gateway/tooling.
 	TaskForgeURL          string
@@ -164,15 +177,6 @@ type Config struct {
 	// one instance blocking the other. Sourced from AGENTTEAMS_CONTROLLER_NAME;
 	// if empty, leader election falls back to the legacy global lease name.
 	ControllerName string
-
-	// Unified entry: expose only the Higress gateway and register /api
-	// (+ optional /dashboard) on it, so clients need one AgentTeams address.
-	// The /api upstream is the controller in this change; moving it to
-	// agentteams-service later is a follow-up.
-	UnifiedEntryEnabled bool
-	EntryInternalURL    string
-	EntryExternalURL    string
-	DashboardURL        string
 
 	// Embedded-mode Manager Agent container mounts (host paths, read from env)
 	ManagerWorkspaceDir string // e.g. ~/agentteams-manager — mounted as /root/manager-workspace
@@ -333,7 +337,7 @@ func LoadConfig() *Config {
 	storageBucket := envOrDefault("AGENTTEAMS_FS_BUCKET", "agentteams-storage")
 	defaultStoragePrefix := "agentteams/" + storageBucket
 
-	taskForgeURL := strings.TrimSpace(os.Getenv("AGENTTEAMS_TASKFORGE_URL"))
+	taskForgeURL := strings.TrimRight(strings.TrimSpace(os.Getenv("AGENTTEAMS_TASKFORGE_URL")), "/")
 	taskForgeSecret := os.Getenv("AGENTTEAMS_TASKFORGE_CLAIMS_SECRET")
 	taskForgeAudience := "agentteams-service"
 	if v, ok := os.LookupEnv("AGENTTEAMS_TASKFORGE_CLAIMS_AUDIENCE"); ok {
@@ -345,8 +349,8 @@ func LoadConfig() *Config {
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			panic("AGENTTEAMS_TASKFORGE_URL must be an absolute http(s) URL")
 		}
-		if len(taskForgeSecret) < 16 {
-			panic("AGENTTEAMS_TASKFORGE_CLAIMS_SECRET must be at least 16 bytes when AGENTTEAMS_TASKFORGE_URL is set")
+		if taskForgeSecret != "" && len(taskForgeSecret) < 16 {
+			panic("AGENTTEAMS_TASKFORGE_CLAIMS_SECRET must be at least 16 bytes when set")
 		}
 		if raw := strings.TrimSpace(os.Getenv("AGENTTEAMS_TASKFORGE_TIMEOUT")); raw != "" {
 			d, err := time.ParseDuration(raw)
@@ -356,9 +360,6 @@ func LoadConfig() *Config {
 			taskForgeTimeout = d
 		}
 	}
-	// TaskForge proxy (P0): the trailing slash is trimmed so suffix
-	// concatenation stays clean.
-	taskForgeURL = strings.TrimRight(taskForgeURL, "/")
 
 	cfg := &Config{
 		KubeMode:        kubeMode,
@@ -383,6 +384,11 @@ func LoadConfig() *Config {
 
 		InternalToken: os.Getenv("AGENTTEAMS_INTERNAL_TOKEN"),
 		ServiceURL:    os.Getenv("AGENTTEAMS_SERVICE_URL"),
+
+		UnifiedEntryEnabled: envBool("AGENTTEAMS_UNIFIED_ENTRY_ENABLED"),
+		EntryInternalURL:    os.Getenv("AGENTTEAMS_ENTRY_INTERNAL_URL"),
+		EntryExternalURL:    os.Getenv("AGENTTEAMS_ENTRY_EXTERNAL_URL"),
+		DashboardURL:        os.Getenv("AGENTTEAMS_DASHBOARD_URL"),
 
 		TaskForgeURL:               taskForgeURL,
 		TaskForgeClaimsSecret:      taskForgeSecret,
@@ -457,11 +463,6 @@ func LoadConfig() *Config {
 
 		ControllerURL:  os.Getenv("AGENTTEAMS_CONTROLLER_URL"),
 		ControllerName: os.Getenv("AGENTTEAMS_CONTROLLER_NAME"),
-
-		UnifiedEntryEnabled: envBool("AGENTTEAMS_UNIFIED_ENTRY_ENABLED"),
-		EntryInternalURL:    os.Getenv("AGENTTEAMS_ENTRY_INTERNAL_URL"),
-		EntryExternalURL:    os.Getenv("AGENTTEAMS_ENTRY_EXTERNAL_URL"),
-		DashboardURL:        os.Getenv("AGENTTEAMS_DASHBOARD_URL"),
 
 		ManagerWorkspaceDir: os.Getenv("AGENTTEAMS_WORKSPACE_DIR"),
 		HostShareDir:        os.Getenv("AGENTTEAMS_HOST_SHARE_DIR"),
