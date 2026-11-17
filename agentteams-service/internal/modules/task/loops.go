@@ -28,15 +28,28 @@ type Loop struct {
 	Version          int64
 	CreatedAt        time.Time
 	UpdatedAt        time.Time
+	// A2 (13/30 section 4): independent-plan identity and dispatch target.
+	TaskID       string
+	OwnerType    string
+	OwnerID      string
+	TargetKind   string
+	TargetID     string
+	TargetRoomID string
+	SenderType   string
+	SenderID     string
+	Prompt       string
 }
 
 // ErrLoopNotFound marks a missing loop.
 var ErrLoopNotFound = errors.New("task: loop not found")
 
-const loopColumns = "id, team_uid, project_uid, name, goal, trigger_json, status, pause_sources_json, max_iterations, current_iteration, max_human_touch, human_touch_used, min_interval_seconds, max_interval_seconds, version, created_at, updated_at"
+const loopColumns = "id, COALESCE(team_uid,''), COALESCE(project_uid,''), name, goal, trigger_json, status, pause_sources_json, max_iterations, current_iteration, max_human_touch, human_touch_used, min_interval_seconds, max_interval_seconds, version, created_at, updated_at, COALESCE(task_id,''), COALESCE(owner_type,''), COALESCE(owner_id,''), COALESCE(target_kind,''), COALESCE(target_id,''), COALESCE(target_room_id,''), COALESCE(sender_type,''), COALESCE(sender_id,''), COALESCE(prompt,'')"
 
-// ListLoops lists loops by project/team/status.
-func (s *Store) ListLoops(ctx context.Context, projectUID, teamUID, status string, limit int) ([]*Loop, error) {
+// ListLoops lists loops by project/team/status. When callerTeam/callerID are
+// both non-empty the list is scoped A1-style (13/30 section 4.5): the caller
+// only sees loops of its own team or loops it personally owns (independent
+// plans, owner_id = principal). Admins pass empty values.
+func (s *Store) ListLoops(ctx context.Context, projectUID, teamUID, status, callerTeam, callerID string, limit int) ([]*Loop, error) {
 	q := "SELECT " + loopColumns + " FROM loops WHERE 1=1"
 	args := []any{}
 	if projectUID != "" {
@@ -46,6 +59,10 @@ func (s *Store) ListLoops(ctx context.Context, projectUID, teamUID, status strin
 	if teamUID != "" {
 		q += " AND team_uid = ?"
 		args = append(args, teamUID)
+	}
+	if callerTeam != "" || callerID != "" {
+		q += " AND (team_uid = ? OR owner_id = ?)"
+		args = append(args, callerTeam, callerID)
 	}
 	if status != "" {
 		q += " AND status = ?"
@@ -88,7 +105,7 @@ func scanLoop(r rowScanner) (*Loop, error) {
 	var goal sql.NullString
 	var trigger, pause []byte
 	var maxIter, maxHuman, minI, maxI sql.NullInt64
-	err := r.Scan(&l.ID, &l.TeamUID, &l.ProjectUID, &l.Name, &goal, &trigger, &l.Status, &pause, &maxIter, &l.CurrentIteration, &maxHuman, &l.HumanTouchUsed, &minI, &maxI, &l.Version, &l.CreatedAt, &l.UpdatedAt)
+	err := r.Scan(&l.ID, &l.TeamUID, &l.ProjectUID, &l.Name, &goal, &trigger, &l.Status, &pause, &maxIter, &l.CurrentIteration, &maxHuman, &l.HumanTouchUsed, &minI, &maxI, &l.Version, &l.CreatedAt, &l.UpdatedAt, &l.TaskID, &l.OwnerType, &l.OwnerID, &l.TargetKind, &l.TargetID, &l.TargetRoomID, &l.SenderType, &l.SenderID, &l.Prompt)
 	if err != nil {
 		return nil, err
 	}

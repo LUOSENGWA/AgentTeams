@@ -7,7 +7,7 @@ import (
 )
 
 func toLoopView(l *Loop) map[string]any {
-	return map[string]any{
+	v := map[string]any{
 		"id": l.ID, "team_uid": l.TeamUID, "project_uid": l.ProjectUID,
 		"name": l.Name, "goal": l.Goal, "trigger": l.Trigger, "status": l.Status,
 		"pause_sources": l.PauseSources, "max_iterations": l.MaxIterations,
@@ -16,6 +16,26 @@ func toLoopView(l *Loop) map[string]any {
 		"max_interval_seconds": l.MaxIntervalSec, "version": l.Version,
 		"created_at": l.CreatedAt, "updated_at": l.UpdatedAt,
 	}
+	if l.TaskID != "" {
+		v["task_id"] = l.TaskID
+	}
+	if l.OwnerType != "" {
+		v["owner_type"] = l.OwnerType
+		v["owner_id"] = l.OwnerID
+	}
+	if l.TargetKind != "" {
+		v["target_kind"] = l.TargetKind
+		v["target_id"] = l.TargetID
+		v["target_room_id"] = l.TargetRoomID
+	}
+	if l.SenderType != "" {
+		v["sender_type"] = l.SenderType
+		v["sender_id"] = l.SenderID
+	}
+	if l.Prompt != "" {
+		v["prompt"] = l.Prompt
+	}
+	return v
 }
 
 func toApprovalView(a *Approval) map[string]any {
@@ -55,7 +75,14 @@ func toApprovalView(a *Approval) map[string]any {
 // listLoops serves GET /loops.
 func (h *Handler) listLoops(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	list, err := h.Store.ListLoops(r.Context(), r.URL.Query().Get("project_uid"), r.URL.Query().Get("team_uid"), r.URL.Query().Get("status"), limit)
+	var callerTeam, callerID string
+	if h.ACL != nil {
+		c := CallerFromRequest(r)
+		if !c.IsAdmin() {
+			callerTeam, callerID = c.TeamUID, c.ActorID
+		}
+	}
+	list, err := h.Store.ListLoops(r.Context(), r.URL.Query().Get("project_uid"), r.URL.Query().Get("team_uid"), r.URL.Query().Get("status"), callerTeam, callerID, limit)
 	if err != nil {
 		writeTaskError(w, err)
 		return
@@ -73,6 +100,12 @@ func (h *Handler) getLoop(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeTaskError(w, err)
 		return
+	}
+	if h.ACL != nil {
+		if err := h.authorizeLoop(r.Context(), r, l, false); err != nil {
+			writeTaskError(w, err)
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, toLoopView(l))
 }

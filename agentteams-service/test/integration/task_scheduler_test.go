@@ -74,7 +74,9 @@ func TestSchedulerIntervalOccurrences(t *testing.T) {
 		t.Fatalf("second tick = %+v %v", stats, err)
 	}
 	occs, err := s.ListOccurrences(ctx, l.ID, "", 10)
-	if err != nil || len(occs) != 1 || occs[0].Status != "dispatching" {
+	// A3 (13/30 section 5): the outbox write success moves the occurrence to
+	// accepted (acceptance is never completion).
+	if err != nil || len(occs) != 1 || occs[0].Status != "accepted" {
 		t.Fatalf("occurrences = %+v %v", occs, err)
 	}
 	its, err := s.ListIterations(ctx, l.ID, 10)

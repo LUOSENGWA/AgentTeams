@@ -27,7 +27,7 @@ func TestValidationErrorsReturn400(t *testing.T) {
 	}{
 		{"template missing key", "/internal/v1/workflows/templates", "{\"name\":\"t\"}"},
 		{"template invalid json", "/internal/v1/workflows/templates", "{bad json"},
-		{"loop missing project and team", "/internal/v1/loops", "{\"name\":\"l\"}"},
+		{"loop project without team", "/internal/v1/loops", "{\"name\":\"l\",\"project_uid\":\"proj-x\"}"},
 		{"checkpoint invalid kind", "/internal/v1/tasks/task-1/checkpoints", "{\"kind\":\"bogus\"}"},
 
 		{"project invalid json", "/internal/v1/projects", "{bad json"},
