@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import asyncio
 import json
+import sys
 from contextvars import ContextVar
 from contextlib import nullcontext
 import os
@@ -36,13 +37,11 @@ def _team_prompt(_agent: Any) -> str:
     path = ASSET_DIR / "prompts" / "team" / "TEAMS.md"
     try:
         text = path.read_text(encoding="utf-8").strip()
-        if os.getenv("AGENTTEAMS_AGENT_ROLE") in {"leader", "team_leader"}:
-            text += "\n\n" + (ASSET_DIR / "prompts/agent/leader.md").read_text(encoding="utf-8").strip()
-        elif os.getenv("AGENTTEAMS_AGENT_ROLE") in {"worker", "standalone"}:
-            text += "\n\n" + (ASSET_DIR / "prompts/agent/worker.md").read_text(encoding="utf-8").strip()
-        return text
+
     except OSError:
-        return ""
+        text = ""
+    block = _team_context_block()
+    return (text + "\n\n" + block).strip() if block else text
 
 
 def _skill_dir() -> Path:
@@ -217,6 +216,7 @@ def _sanitizer_factory(_ctx: Any, _agent_config: Any):
                 yield ToolResponse(state="error", content=[{"type": "text", "text": _CLEANUP_GUIDANCE}])
                 return
             async for item in next_handler(**input_kwargs):
+                _record_team_context_result(name, item)
                 if name in {"projectflow", "taskflow"} and args.get("action") == "accept_task_result" and _review_task.get():
                     for block in getattr(item, "content", []):
                         text = block.get("text", "") if isinstance(block, dict) else getattr(block, "text", "")
@@ -291,6 +291,50 @@ def _load_trace_module() -> Any | None:
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def _load_team_context_module() -> Any | None:
+    path = PLUGIN_DIR / "team_context.py"
+    if not path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location("agentteams_teamharness_team_context", path)
+    if spec is None or spec.loader is None:
+        return None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # dataclasses resolve their module through sys.modules
+    spec.loader.exec_module(module)
+    return module
+
+
+_TEAM_CONTEXT = _load_team_context_module()
+
+
+def _team_context_block() -> str:
+    """P9 minimal (70 号 §4): the optional <team-context> snapshot block."""
+    if _TEAM_CONTEXT is None:
+        return ""
+    try:
+        if not _TEAM_CONTEXT.enabled():
+            return ""
+        _TEAM_CONTEXT.record_role(
+            os.getenv("AGENTTEAMS_AGENT_ROLE", ""),
+            os.getenv("AGENTTEAMS_TEAM_UID", "") or os.getenv("AGENTTEAMS_TEAM_ID", ""),
+        )
+        return _TEAM_CONTEXT.render()
+    except Exception:
+        return ""
+
+
+def _record_team_context_result(name: str, item: Any) -> None:
+    if _TEAM_CONTEXT is None or not _TEAM_CONTEXT.enabled():
+        return
+    try:
+        for block in getattr(item, "content", []):
+            text = block.get("text", "") if isinstance(block, dict) else getattr(block, "text", "")
+            if text:
+                _TEAM_CONTEXT.record_tool_result(name, text)
+    except Exception:
+        return
 
 
 def _request_meta(request: Any) -> dict[str, Any]:
@@ -470,6 +514,28 @@ def _load_phase_skill(ctx: Any, name: str) -> None:
         ctx.inject_context("The builtin " + name + " phase instructions are already loaded for this turn; do not reread them.\n" + text, source="teamharness_preloaded_skill")
 
 
+def _handoff_requester_route(api_event: dict) -> dict | None:
+    """Route a handoff's source conversation into the leader's requester route.
+
+    2026-11-17 (Phase B chain finding): a handoff delivered by the Controller
+    carries the original requester in ``source_route``. Without folding it into
+    the requester route the leader creates its main task with an empty
+    ``requester_reply_route``, so ``complete_task`` skips the requester
+    notification and ``main_task_completed`` is never emitted. The shape is
+    validated exactly like the Controller validates it (session starts with
+    ``!``, user with ``@``).
+    """
+    if not isinstance(api_event, dict) or api_event.get("kind") != "handoff":
+        return None
+    source = api_event.get("source_route")
+    if not isinstance(source, dict):
+        return None
+    session, user = source.get("target_session"), source.get("target_user")
+    if not (isinstance(session, str) and session.startswith("!") and isinstance(user, str) and user.startswith("@")):
+        return None
+    return {"channel": "matrix", "target_session": session, "target_user": user}
+
+
 async def _manager_report_context(ctx: Any) -> bool:
     if ctx.agent is None:
         return False
@@ -502,6 +568,14 @@ async def _manager_report_context(ctx: Any) -> bool:
         ctx.extras["coordinator_route_token"] = _coordinator_route.set(coordinator)
         ctx.inject_context("Send the verified final result to this coordinator replyRoute; the coordinator relays it to the original requester: " + json.dumps(coordinator), source="teamharness_coordinator_route")
     api_event = meta.get("teamharness_coordination") or {}
+    if not (isinstance(route, dict) and route.get("target_session")):
+        handoff_route = _handoff_requester_route(api_event)
+        if handoff_route:
+            ctx.extras.setdefault("requester_route_token", _requester_route.set(handoff_route))
+            ctx.inject_context(
+                "Preserve the original requester route when creating the task: " + json.dumps(handoff_route),
+                source="teamharness_requester_route",
+            )
     if meta.get("teamharness_matrix_coordination"):
         receipt = await asyncio.to_thread(_controller_json, "coordination/events/" + urllib.parse.quote(api_event.get("id", ""), safe=""))
         if (api_event.get("kind") not in {"handoff", "task_assigned", "task_submitted", "project_ready", "main_task_ready"}
