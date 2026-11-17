@@ -16,12 +16,12 @@ import (
 func TestGetProjectEnforcesReadACL(t *testing.T) {
 	const uid = "prj-t"
 	cases := []struct {
-		name    string
-		ctype   string
-		cid     string
-		team    string
-		role    string // member row role for cid; "" = no membership
-		want    int
+		name  string
+		ctype string
+		cid   string
+		team  string
+		role  string // member row role for cid; "" = no membership
+		want  int
 	}{
 		{name: "system actor reads", ctype: "system", cid: "svc-x", want: http.StatusOK},
 		{name: "member reads", ctype: "human", cid: "h-m", role: "member", want: http.StatusOK},
@@ -74,6 +74,47 @@ func TestGetProjectEnforcesReadACL(t *testing.T) {
 			mux.ServeHTTP(w, req)
 			if w.Code != tc.want {
 				t.Fatalf("want %d, got %d, body=%s", tc.want, w.Code, w.Body.String())
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatalf("unmet expectations: %v", err)
+			}
+		})
+	}
+}
+
+// TestGetProjectUnknownReturns404 pins the unknown-project semantics for the
+// ACL-gated metadata read: authorization stays closed, but the handler
+// surfaces 404 not_found (not 403) so API callers can distinguish "does not
+// exist" from "denied" - matching the pre-ACL gateway contract.
+func TestGetProjectUnknownReturns404(t *testing.T) {
+	cases := []struct {
+		name  string
+		ctype string
+		cid   string
+	}{
+		{name: "system actor", ctype: "system", cid: "svc-x"},
+		{name: "outsider", ctype: "human", cid: "h-o"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			h := &Handler{Store: NewStore(db), ACL: NewACLEvaluator(NewStore(db))}
+			mux := http.NewServeMux()
+			h.RegisterAt(mux, "/internal/v1")
+			mock.ExpectQuery(regexp.QuoteMeta("SELECT COALESCE(owner_type,''), COALESCE(owner_id,''), COALESCE(owner_team_id,'') FROM projects WHERE project_uid = ?")).
+				WithArgs("zz-miss").
+				WillReturnRows(sqlmock.NewRows([]string{"owner_type", "owner_id", "owner_team_id"}))
+			req := httptest.NewRequest(http.MethodGet, "/internal/v1/projects/zz-miss", nil)
+			req.Header.Set("X-Atf-Actor-Type", tc.ctype)
+			req.Header.Set("X-Atf-Actor", tc.cid)
+			w := httptest.NewRecorder()
+			mux.ServeHTTP(w, req)
+			if w.Code != http.StatusNotFound {
+				t.Fatalf("want 404, got %d, body=%s", w.Code, w.Body.String())
 			}
 			if err := mock.ExpectationsWereMet(); err != nil {
 				t.Fatalf("unmet expectations: %v", err)

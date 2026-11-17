@@ -4,8 +4,8 @@ import "testing"
 
 func TestParseAllowlist(t *testing.T) {
 	for _, tc := range []struct {
-		def  string
-		ok   bool
+		def string
+		ok  bool
 	}{
 		{`{"assignee_ids":["w1"]}`, true},
 		{`{"team_ids":["team-a"]}`, true},

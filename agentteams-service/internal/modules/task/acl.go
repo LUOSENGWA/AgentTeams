@@ -186,9 +186,10 @@ func (e *ACLEvaluator) Authorize(ctx context.Context, projectUID string, c Calle
 	}
 	acl, err := e.Store.LoadProjectACL(ctx, projectUID)
 	if errors.Is(err, ErrProjectNotFound) {
-		// Unknown project: the task handlers surface 404; authorization
-		// stays closed.
-		return ErrForbidden
+		// Unknown project: authorization stays closed, and the handlers
+		// surface 404 not_found (writeTaskError maps ErrProjectNotFound);
+		// a denied read of an existing project stays 403 forbidden.
+		return ErrProjectNotFound
 	}
 	if err != nil {
 		return err

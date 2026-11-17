@@ -61,14 +61,14 @@ const ReopenRequiredRole = "reviewer"
 // writes the outcome back onto the plan, so both modes compute ToStatus
 // through the same planner and can never disagree.
 type RestorePlan struct {
-	From             State        `json:"from_status"`
-	To               State        `json:"to_status"`
-	Kind             PlanKind     `json:"kind"`
+	From             State          `json:"from_status"`
+	To               State          `json:"to_status"`
+	Kind             PlanKind       `json:"kind"`
 	FieldChanges     map[string]any `json:"field_changes,omitempty"`
-	Allowed          bool         `json:"allowed"`
-	RequiredApproval bool         `json:"required_approval,omitempty"`
-	RequiredRole     string       `json:"required_role,omitempty"`
-	Blockers         []string     `json:"blockers,omitempty"`
+	Allowed          bool           `json:"allowed"`
+	RequiredApproval bool           `json:"required_approval,omitempty"`
+	RequiredRole     string         `json:"required_role,omitempty"`
+	Blockers         []string       `json:"blockers,omitempty"`
 }
 
 // grant records a satisfied approval gate on the plan.
