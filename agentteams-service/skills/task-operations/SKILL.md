@@ -68,6 +68,11 @@ Regenerate with: go run ./cmd/gen-operations -module task
 | `task.restore` | POST | `/api/v1/tasks/{id}/restore` | delete/task | yes | Restore a blocked task (approval required) |
 | `task.review.create` | POST | `/api/v1/tasks/{id}/reviews` | create/task | yes | Record a review verdict (submitted tasks; reviewer != submitter) |
 | `task.review.get` | GET | `/api/v1/tasks/{id}/reviews` | read/task | no | Read the review record |
+| `task.review_gate.configure` | PUT | `/api/v1/tasks/{id}/review-gate` | update/task | yes | Set the A5 review gate: reviewer list and round budget (1..10) |
+| `task.review_gate.decide` | POST | `/api/v1/tasks/{id}/review-gate/decide` | decide/task | yes | Admin decision on an escalated gate |
+| `task.review_gate.get` | GET | `/api/v1/tasks/{id}/review-gate` | read/task | no | Read the gate state (status, round, budget, reviewers, vote history) |
+| `task.review_gate.start` | POST | `/api/v1/tasks/{id}/review-gate/start` | write/task | yes | Open the next review round; escalates to admin when the budget is exhausted |
+| `task.review_gate.vote` | POST | `/api/v1/tasks/{id}/review-gate/votes` | write/task | yes | Cast a gate vote; the first cast of the round settles it (first-cast-decides) |
 | `task.start` | POST | `/api/v1/tasks/{id}/start` | update/task | yes | Move a task to in_progress |
 | `task.submit` | POST | `/api/v1/tasks/{id}/submit` | update/task | yes | Submit work with a submission id |
 | `task.timeline` | GET | `/api/v1/tasks/{id}/timeline` | get/task | no | Task event timeline |
@@ -279,6 +284,20 @@ Regenerate with: go run ./cmd/gen-operations -module task
 
 - `verdict` (body) (required) — pass|fail
 - `note` (body) — Review note
+
+### task.review_gate.configure
+
+- `reviewers` (body) (required) — Non-empty list of {type, id} reviewer targets
+- `max_review_rounds` (body) — Round budget, 1..10 (default 3)
+
+### task.review_gate.decide
+
+- `verdict` (body) (required) — approve|reject
+
+### task.review_gate.vote
+
+- `verdict` (body) (required) — approve|reject
+- `note` (body) — Vote note
 
 ### task.submit
 

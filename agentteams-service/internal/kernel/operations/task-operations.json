@@ -1141,6 +1141,94 @@
       "params": []
     },
     {
+      "name": "task.review_gate.configure",
+      "group": "tasks",
+      "method": "PUT",
+      "path": "/api/v1/tasks/{id}/review-gate",
+      "action": "update",
+      "kind": "task",
+      "audit": true,
+      "description": "Set the A5 review gate: reviewer list and round budget (1..10)",
+      "params": [
+        {
+          "name": "reviewers",
+          "in": "body",
+          "required": true,
+          "description": "Non-empty list of {type, id} reviewer targets"
+        },
+        {
+          "name": "max_review_rounds",
+          "in": "body",
+          "required": false,
+          "description": "Round budget, 1..10 (default 3)"
+        }
+      ]
+    },
+    {
+      "name": "task.review_gate.start",
+      "group": "tasks",
+      "method": "POST",
+      "path": "/api/v1/tasks/{id}/review-gate/start",
+      "action": "write",
+      "kind": "task",
+      "audit": true,
+      "description": "Open the next review round; escalates to admin when the budget is exhausted",
+      "params": []
+    },
+    {
+      "name": "task.review_gate.vote",
+      "group": "tasks",
+      "method": "POST",
+      "path": "/api/v1/tasks/{id}/review-gate/votes",
+      "action": "write",
+      "kind": "task",
+      "audit": true,
+      "description": "Cast a gate vote; the first cast of the round settles it (first-cast-decides)",
+      "params": [
+        {
+          "name": "verdict",
+          "in": "body",
+          "required": true,
+          "description": "approve|reject"
+        },
+        {
+          "name": "note",
+          "in": "body",
+          "required": false,
+          "description": "Vote note"
+        }
+      ]
+    },
+    {
+      "name": "task.review_gate.decide",
+      "group": "tasks",
+      "method": "POST",
+      "path": "/api/v1/tasks/{id}/review-gate/decide",
+      "action": "decide",
+      "kind": "task",
+      "audit": true,
+      "description": "Admin decision on an escalated gate",
+      "params": [
+        {
+          "name": "verdict",
+          "in": "body",
+          "required": true,
+          "description": "approve|reject"
+        }
+      ]
+    },
+    {
+      "name": "task.review_gate.get",
+      "group": "tasks",
+      "method": "GET",
+      "path": "/api/v1/tasks/{id}/review-gate",
+      "action": "read",
+      "kind": "task",
+      "audit": false,
+      "description": "Read the gate state (status, round, budget, reviewers, vote history)",
+      "params": []
+    },
+    {
       "name": "task.checkpoints.get",
       "group": "tasks",
       "method": "GET",

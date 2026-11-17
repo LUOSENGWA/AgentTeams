@@ -67,6 +67,11 @@ func (h *Handler) RegisterAt(m *http.ServeMux, prefix string) {
 	add("GET "+prefix+"/tasks/{id}/attention", h.listAttention)
 	add("POST "+prefix+"/tasks/{id}/reviews", h.reviewTask)
 	add("GET "+prefix+"/tasks/{id}/reviews", h.getReview)
+	add("PUT "+prefix+"/tasks/{id}/review-gate", h.setReviewGate)
+	add("POST "+prefix+"/tasks/{id}/review-gate/start", h.startReviewGate)
+	add("POST "+prefix+"/tasks/{id}/review-gate/votes", h.voteReviewGate)
+	add("POST "+prefix+"/tasks/{id}/review-gate/decide", h.decideReviewGate)
+	add("GET "+prefix+"/tasks/{id}/review-gate", h.getReviewGate)
 	add("GET "+prefix+"/projects/{uid}/acl", h.getProjectACL)
 	add("PUT "+prefix+"/projects/{uid}/acl", h.putProjectACL)
 	add("POST "+prefix+"/projects", h.createProject)
@@ -131,36 +136,40 @@ var actionRoutes = map[Action]bool{
 }
 
 type taskView struct {
-	ID                string    `json:"id"`
-	ProjectUID        string    `json:"project_uid"`
-	ParentTaskID      string    `json:"parent_task_id,omitempty"`
-	ExecutingTeamID   string    `json:"executing_team_id,omitempty"`
-	TaskKind          string    `json:"task_kind"`
-	TeamID            string    `json:"team_id,omitempty"`
-	MainTaskID        string    `json:"main_task_id,omitempty"`
-	ScopeType         string    `json:"scope_type"`
-	ScopeID           string    `json:"scope_id,omitempty"`
-	Title             string    `json:"title"`
-	Description       string    `json:"description,omitempty"`
-	Status            string    `json:"status"`
-	Priority          int       `json:"priority"`
-	AssigneeType      string    `json:"assignee_type,omitempty"`
-	AssigneeID        string    `json:"assignee_id,omitempty"`
-	CreatorType       string    `json:"creator_type,omitempty"`
-	CreatorID         string    `json:"creator_id,omitempty"`
-	BlockedReason     string    `json:"blocked_reason,omitempty"`
-	SubmissionID      string    `json:"submission_id,omitempty"`
-	CancelReason      string    `json:"cancel_reason,omitempty"`
-	ReplacementTaskID string    `json:"replacement_task_id,omitempty"`
-	CancelledAt       time.Time `json:"cancelled_at,omitempty"`
-	DecisionStatus    string    `json:"decision_status"`
-	LeaseHolderType   string    `json:"lease_holder_type,omitempty"`
-	LeaseHolderID     string    `json:"lease_holder_id,omitempty"`
-	LeaseUntil        time.Time `json:"lease_until,omitempty"`
-	Attempt           int64     `json:"attempt"`
-	Version           int64     `json:"version"`
-	CreatedAt         time.Time `json:"created_at"`
-	UpdatedAt         time.Time `json:"updated_at"`
+	ID                string          `json:"id"`
+	ProjectUID        string          `json:"project_uid"`
+	ParentTaskID      string          `json:"parent_task_id,omitempty"`
+	ExecutingTeamID   string          `json:"executing_team_id,omitempty"`
+	TaskKind          string          `json:"task_kind"`
+	TeamID            string          `json:"team_id,omitempty"`
+	MainTaskID        string          `json:"main_task_id,omitempty"`
+	ScopeType         string          `json:"scope_type"`
+	ScopeID           string          `json:"scope_id,omitempty"`
+	ReviewStatus      string          `json:"review_status"`
+	ReviewRound       int             `json:"review_round"`
+	MaxReviewRounds   int             `json:"max_review_rounds"`
+	Reviewers         json.RawMessage `json:"reviewers,omitempty"`
+	Title             string          `json:"title"`
+	Description       string          `json:"description,omitempty"`
+	Status            string          `json:"status"`
+	Priority          int             `json:"priority"`
+	AssigneeType      string          `json:"assignee_type,omitempty"`
+	AssigneeID        string          `json:"assignee_id,omitempty"`
+	CreatorType       string          `json:"creator_type,omitempty"`
+	CreatorID         string          `json:"creator_id,omitempty"`
+	BlockedReason     string          `json:"blocked_reason,omitempty"`
+	SubmissionID      string          `json:"submission_id,omitempty"`
+	CancelReason      string          `json:"cancel_reason,omitempty"`
+	ReplacementTaskID string          `json:"replacement_task_id,omitempty"`
+	CancelledAt       time.Time       `json:"cancelled_at,omitempty"`
+	DecisionStatus    string          `json:"decision_status"`
+	LeaseHolderType   string          `json:"lease_holder_type,omitempty"`
+	LeaseHolderID     string          `json:"lease_holder_id,omitempty"`
+	LeaseUntil        time.Time       `json:"lease_until,omitempty"`
+	Attempt           int64           `json:"attempt"`
+	Version           int64           `json:"version"`
+	CreatedAt         time.Time       `json:"created_at"`
+	UpdatedAt         time.Time       `json:"updated_at"`
 }
 
 func toView(t *Task) taskView {
@@ -173,6 +182,7 @@ func toView(t *Task) taskView {
 		LeaseHolderID: t.LeaseHolderID, Attempt: t.Attempt, Version: t.Version,
 		CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt,
 		TaskKind: t.TaskKind, TeamID: t.TeamID, MainTaskID: t.MainTaskID, ScopeType: t.ScopeType, ScopeID: t.ScopeID,
+		ReviewStatus: t.ReviewStatus, ReviewRound: t.ReviewRound, MaxReviewRounds: t.MaxReviewRounds, Reviewers: t.ReviewersJSON,
 	}
 	if !t.LeaseUntil.IsZero() {
 		v.LeaseUntil = t.LeaseUntil
@@ -509,6 +519,16 @@ func writeTaskError(w http.ResponseWriter, err error) {
 		status, code = http.StatusConflict, "review_missing"
 	case errors.Is(err, ErrReviewNotPassed):
 		status, code = http.StatusConflict, "review_not_passed"
+	case errors.Is(err, ErrReviewNotConfigured):
+		status, code = http.StatusConflict, "review_not_configured"
+	case errors.Is(err, ErrReviewSettled):
+		status, code = http.StatusConflict, "review_settled"
+	case errors.Is(err, ErrReviewDuplicate):
+		status, code = http.StatusConflict, "review_duplicate_vote"
+	case errors.Is(err, ErrReviewEscalated):
+		status, code = http.StatusConflict, "review_escalated"
+	case errors.Is(err, ErrReviewVoter):
+		status, code = http.StatusForbidden, "review_voter_required"
 	case errors.Is(err, ErrSubmissionIdentityRequired):
 		status, code = http.StatusConflict, "submission_identity_required"
 	case errors.Is(err, ErrSubmissionIdentityMismatch):
