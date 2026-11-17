@@ -2,6 +2,7 @@ package task
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -254,6 +255,22 @@ func (s *Scheduler) Tick(ctx context.Context) (SchedulerStats, error) {
 		} else if paused {
 			continue
 		}
+		// A4 (13/30 section 6): a task-bound loop never replays a wake once
+		// its task is terminal; end it instead of dispatching.
+		if l.TaskID != "" {
+			var taskStatus string
+			err := s.Store.DB.QueryRowContext(ctx, "SELECT status FROM tasks WHERE id = ?", l.TaskID).Scan(&taskStatus)
+			terminal := errors.Is(err, sql.ErrNoRows) || (err == nil && (taskStatus == string(StateCompleted) || taskStatus == string(StateCancelled)))
+			if terminal {
+				if err := s.Store.SetLoopEnded(ctx, l.ID, now); err != nil {
+					return stats, err
+				}
+				continue
+			}
+			if err != nil {
+				return stats, err
+			}
+		}
 		pending, err := s.Store.ListOccurrences(ctx, l.ID, "pending", 100)
 		if err != nil {
 			return stats, err
@@ -290,7 +307,21 @@ func (s *Scheduler) Tick(ctx context.Context) (SchedulerStats, error) {
 				}
 				return stats, err
 			}
-			if err := s.enqueueKick(ctx, l, occ, it, now); err != nil {
+			// A4 (13/30 section 6): a task-bound loop only ever wakes its own
+			// task; an independent plan creates one execution task per trigger
+			// and the occurrence back-references it.
+			execTaskID := l.TaskID
+			if execTaskID == "" {
+				execTask, err := s.Store.CreateExecutionTaskForLoop(ctx, l, occ, now)
+				if err != nil {
+					return stats, err
+				}
+				execTaskID = execTask.ID
+				if err := s.Store.BindOccurrenceTask(ctx, occ.ID, execTaskID, now); err != nil {
+					return stats, err
+				}
+			}
+			if err := s.enqueueKick(ctx, l, occ, it, execTaskID, now); err != nil {
 				return stats, err
 			}
 			stats.Dispatched++
@@ -330,7 +361,7 @@ func (s *Scheduler) runningOccurrences(ctx context.Context, projectUID string) (
 // triggerPayload builds the A3 two-segment (message + dispatch) loop.trigger
 // payload (13/30 section 4.3/5). Empty segments mark a legacy loop without
 // A2 target configuration; the controller/manager performs the actual send.
-func triggerPayload(l *Loop, occ *Occurrence, it *Iteration) map[string]any {
+func triggerPayload(l *Loop, occ *Occurrence, it *Iteration, execTaskID string) map[string]any {
 	return map[string]any{
 		"loop_id": l.ID, "occurrence_id": occ.ID, "iteration_id": it.ID,
 		"window_start": occ.WindowStart,
@@ -338,12 +369,12 @@ func triggerPayload(l *Loop, occ *Occurrence, it *Iteration) map[string]any {
 			"room_id": l.TargetRoomID, "sender_type": l.SenderType, "sender_id": l.SenderID, "prompt": l.Prompt,
 		},
 		"dispatch": map[string]any{
-			"target_kind": l.TargetKind, "target_id": l.TargetID, "task_id": l.TaskID, "dispatch_ref": it.DispatchRef,
+			"target_kind": l.TargetKind, "target_id": l.TargetID, "task_id": execTaskID, "dispatch_ref": it.DispatchRef,
 		},
 	}
 }
 
-func (s *Scheduler) enqueueKick(ctx context.Context, l *Loop, occ *Occurrence, it *Iteration, now time.Time) error {
+func (s *Scheduler) enqueueKick(ctx context.Context, l *Loop, occ *Occurrence, it *Iteration, execTaskID string, now time.Time) error {
 	payload, _ := json.Marshal(map[string]any{
 		"loop_id": l.ID, "occurrence_id": occ.ID, "iteration_id": it.ID,
 		"iteration_n": it.N, "dispatch_ref": it.DispatchRef, "window_start": occ.WindowStart,
@@ -352,13 +383,13 @@ func (s *Scheduler) enqueueKick(ctx context.Context, l *Loop, occ *Occurrence, i
 	// segments (message + dispatch). The controller/manager performs the
 	// actual send; the service only produces the event. Empty segments mean
 	// a legacy loop without A2 target configuration.
-	trigger, _ := json.Marshal(triggerPayload(l, occ, it))
-	if _, err := s.Store.DB.ExecContext(ctx, `INSERT INTO task_outbox (id, project_uid, task_id, event_kind, payload_json, status, attempts, available_at, created_at, updated_at) VALUES (?, ?, NULL, 'loop.kick', ?, 'pending', 0, ?, ?, ?)`,
-		NewID(), l.ProjectUID, string(payload), now, now, now); err != nil {
+	trigger, _ := json.Marshal(triggerPayload(l, occ, it, execTaskID))
+	if _, err := s.Store.DB.ExecContext(ctx, `INSERT INTO task_outbox (id, project_uid, task_id, event_kind, payload_json, status, attempts, available_at, created_at, updated_at) VALUES (?, ?, ?, 'loop.kick', ?, 'pending', 0, ?, ?, ?)`,
+		NewID(), l.ProjectUID, nullStr(execTaskID), string(payload), now, now, now); err != nil {
 		return fmt.Errorf("task: enqueue loop kick: %w", err)
 	}
-	if _, err := s.Store.DB.ExecContext(ctx, `INSERT INTO task_outbox (id, project_uid, task_id, event_kind, payload_json, status, attempts, available_at, created_at, updated_at) VALUES (?, ?, NULL, 'loop.trigger', ?, 'pending', 0, ?, ?, ?)`,
-		NewID(), l.ProjectUID, string(trigger), now, now, now); err != nil {
+	if _, err := s.Store.DB.ExecContext(ctx, `INSERT INTO task_outbox (id, project_uid, task_id, event_kind, payload_json, status, attempts, available_at, created_at, updated_at) VALUES (?, ?, ?, 'loop.trigger', ?, 'pending', 0, ?, ?, ?)`,
+		NewID(), l.ProjectUID, nullStr(execTaskID), string(trigger), now, now, now); err != nil {
 		return fmt.Errorf("task: enqueue loop trigger: %w", err)
 	}
 	// The outbox write success is the accepted transition (acceptance is

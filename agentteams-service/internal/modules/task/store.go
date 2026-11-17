@@ -492,6 +492,11 @@ func (s *Store) Transition(ctx context.Context, id string, action Action, a Acto
 		if err := insertTaskOutbox(ctx, tx, t, "task."+string(action), map[string]any{"action": string(action), "from": string(before)}, now); err != nil {
 			return err
 		}
+		// A4 (13/30 section 6): a terminal task ends its task-bound loops and
+		// answers the occurrences dispatched as this execution task.
+		if err := s.onTaskTerminal(ctx, tx, t, now); err != nil {
+			return err
+		}
 		if _, err := insertCheckpoint(ctx, tx, t, "auto", "", "", a, now); err != nil {
 			return err
 		}

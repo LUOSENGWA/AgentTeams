@@ -34,16 +34,16 @@ func TestTriggerPayloadSegments(t *testing.T) {
 	l := &Loop{ID: "loop-1", TargetKind: "worker", TargetID: "worker-9", TargetRoomID: "!room:mx", SenderType: "agent", SenderID: "agent-1", Prompt: "check the board", TaskID: "task-9"}
 	occ := &Occurrence{ID: "occ-1", WindowStart: plannerNow}
 	it := &Iteration{ID: "it-1", N: 2, DispatchRef: "ref-1"}
-	p := triggerPayload(l, occ, it)
+	p := triggerPayload(l, occ, it, "exec-task-9")
 	msg := p["message"].(map[string]any)
 	disp := p["dispatch"].(map[string]any)
 	if msg["room_id"] != "!room:mx" || msg["sender_type"] != "agent" || msg["sender_id"] != "agent-1" || msg["prompt"] != "check the board" {
 		t.Errorf("message segment = %v", msg)
 	}
-	if disp["target_kind"] != "worker" || disp["target_id"] != "worker-9" || disp["task_id"] != "task-9" || disp["dispatch_ref"] != "ref-1" {
+	if disp["target_kind"] != "worker" || disp["target_id"] != "worker-9" || disp["task_id"] != "exec-task-9" || disp["dispatch_ref"] != "ref-1" {
 		t.Errorf("dispatch segment = %v", disp)
 	}
-	legacy := triggerPayload(&Loop{ID: "loop-2"}, &Occurrence{ID: "occ-2"}, &Iteration{ID: "it-2"})
+	legacy := triggerPayload(&Loop{ID: "loop-2"}, &Occurrence{ID: "occ-2"}, &Iteration{ID: "it-2"}, "")
 	if legacy["message"] == nil || legacy["dispatch"] == nil {
 		t.Error("legacy loop must still carry both (empty) segments")
 	}

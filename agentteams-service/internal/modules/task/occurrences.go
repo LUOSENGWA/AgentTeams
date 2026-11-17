@@ -146,6 +146,18 @@ func (s *Store) ClaimOccurrence(ctx context.Context, id, holderType, holderID st
 	return n > 0, nil
 }
 
+// SetLoopEnded ends a loop and skips its still-pending windows (A4 lifecycle:
+// a task-bound loop ends with its terminal task, 13/30 section 6).
+func (s *Store) SetLoopEnded(ctx context.Context, loopID string, now time.Time) error {
+	if _, err := s.DB.ExecContext(ctx, "UPDATE loops SET status = 'ended', version = version + 1, updated_at = ? WHERE id = ? AND status <> 'ended'", now, loopID); err != nil {
+		return fmt.Errorf("task: set loop ended: %w", err)
+	}
+	if _, err := s.DB.ExecContext(ctx, "UPDATE loop_occurrences SET status = 'skipped', updated_at = ? WHERE loop_id = ? AND status = 'pending'", now, loopID); err != nil {
+		return fmt.Errorf("task: skip ended loop windows: %w", err)
+	}
+	return nil
+}
+
 // ErrOccurrenceTransition marks an occurrence state move the A3 machine
 // (accepted -> delivered -> answered) does not allow.
 var ErrOccurrenceTransition = errors.New("task: occurrence transition not allowed")

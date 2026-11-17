@@ -112,8 +112,11 @@ func TestLoopPlanA2A3(t *testing.T) {
 	}
 
 	// 4. target-configured plan + manual trigger + scheduler tick.
+	// A4 (13/30 section 6): an independent plan (no task_id) creates one
+	// execution task per trigger; a task-bound loop would only wake its own
+	// task and never create one.
 	code, body = do(http.MethodPost, "/api/v1/loops", jm(map[string]any{
-		"name": "plan-target", "team_uid": "teamA", "task_id": "main-task-1",
+		"name": "plan-target", "team_uid": "teamA",
 		"target_kind": "worker", "target_id": "worker-9", "target_room_id": "!room:mx",
 		"sender_type": "agent", "sender_id": "agent-1", "prompt": "check the board",
 	}), admin)
@@ -151,9 +154,10 @@ func TestLoopPlanA2A3(t *testing.T) {
 	if occ.Status != "accepted" {
 		t.Fatalf("occurrence status = %q, want accepted", occ.Status)
 	}
-	if occ.RoomID != "!room:mx" || occ.SenderID != "agent-1" || occ.OwnerType != "system" || occ.OwnerID != "svc-admin" || occ.TaskID != "main-task-1" {
+	if occ.RoomID != "!room:mx" || occ.SenderID != "agent-1" || occ.OwnerType != "system" || occ.OwnerID != "svc-admin" || occ.TaskID == "" {
 		t.Fatalf("occurrence identity = room %q sender %q owner %q/%q task %q", occ.RoomID, occ.SenderID, occ.OwnerType, occ.OwnerID, occ.TaskID)
 	}
+	execTaskID := occ.TaskID
 	// the loop.trigger outbox event carries both delivery segments.
 	var payload string
 	if err := s.DB.QueryRowContext(ctx, "SELECT payload_json FROM task_outbox WHERE event_kind = 'loop.trigger' AND payload_json LIKE ?", "%"+occID+"%").Scan(&payload); err != nil {
@@ -169,7 +173,7 @@ func TestLoopPlanA2A3(t *testing.T) {
 	if trigEvent.Message["room_id"] != "!room:mx" || trigEvent.Message["sender_id"] != "agent-1" || trigEvent.Message["prompt"] != "check the board" {
 		t.Fatalf("message segment = %v", trigEvent.Message)
 	}
-	if trigEvent.Dispatch["target_kind"] != "worker" || trigEvent.Dispatch["target_id"] != "worker-9" || trigEvent.Dispatch["task_id"] != "main-task-1" {
+	if trigEvent.Dispatch["target_kind"] != "worker" || trigEvent.Dispatch["target_id"] != "worker-9" || trigEvent.Dispatch["task_id"] != execTaskID {
 		t.Fatalf("dispatch segment = %v", trigEvent.Dispatch)
 	}
 
