@@ -32,12 +32,16 @@ func (i *Initializer) initUnifiedEntryRoutes(ctx context.Context) error {
 		return nil
 	}
 
-	apiURL, apiName := strings.TrimSpace(cfg.ServiceURL), "agentteams-service"
+	// The gateway resource name must not collide with an existing Kubernetes
+	// Service in the embedded stack, so the source is named after the entry
+	// stage and the backend is selected by URL.
+	const apiSource = "unified-entry-api"
+	apiURL, backend := strings.TrimSpace(cfg.ServiceURL), "service"
 	if apiURL == "" {
-		apiURL, apiName = strings.TrimSpace(cfg.ControllerURL), "agentteams-controller"
+		apiURL, backend = strings.TrimSpace(cfg.ControllerURL), "controller"
 	}
 	if apiURL == "" && cfg.IsEmbedded {
-		apiURL, apiName = unifiedEntryDefaultControllerURL, "agentteams-controller"
+		apiURL, backend = unifiedEntryDefaultControllerURL, "controller"
 	}
 	if apiURL == "" {
 		logger.Info("unified entry: no /api backend configured; skipping stage",
@@ -47,14 +51,14 @@ func (i *Initializer) initUnifiedEntryRoutes(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("/api backend %q: %w", apiURL, err)
 		}
-		if err := i.ensureCustomServiceSource(ctx, apiName, host, port, protocol); err != nil {
-			return fmt.Errorf("service source %s: %w", apiName, err)
+		if err := i.ensureCustomServiceSource(ctx, apiSource, host, port, protocol); err != nil {
+			return fmt.Errorf("service source %s: %w", apiSource, err)
 		}
-		if err := i.Gateway.EnsureRoute(ctx, "unified-entry-api", nil, apiName+"."+i.unifiedEntrySuffix(host), port, "/api"); err != nil {
+		if err := i.Gateway.EnsureRoute(ctx, "unified-entry-api", nil, apiSource+"."+i.unifiedEntrySuffix(host), port, "/api"); err != nil {
 			return fmt.Errorf("route unified-entry-api: %w", err)
 		}
 		logger.Info("unified entry /api route ready",
-			"backend", apiName, "internal", cfg.EntryInternalURL, "external", cfg.EntryExternalURL)
+			"backend", backend, "internal", cfg.EntryInternalURL, "external", cfg.EntryExternalURL)
 	}
 
 	if dashboardURL := strings.TrimSpace(cfg.DashboardURL); dashboardURL != "" {
@@ -62,10 +66,10 @@ func (i *Initializer) initUnifiedEntryRoutes(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("/dashboard backend %q: %w", dashboardURL, err)
 		}
-		if err := i.ensureCustomServiceSource(ctx, "dashboard", host, port, protocol); err != nil {
-			return fmt.Errorf("service source dashboard: %w", err)
+		if err := i.ensureCustomServiceSource(ctx, "unified-entry-dashboard", host, port, protocol); err != nil {
+			return fmt.Errorf("service source unified-entry-dashboard: %w", err)
 		}
-		if err := i.Gateway.EnsureRoute(ctx, "unified-entry-dashboard", nil, "dashboard."+i.unifiedEntrySuffix(host), port, "/dashboard"); err != nil {
+		if err := i.Gateway.EnsureRoute(ctx, "unified-entry-dashboard", nil, "unified-entry-dashboard."+i.unifiedEntrySuffix(host), port, "/dashboard"); err != nil {
 			return fmt.Errorf("route unified-entry-dashboard: %w", err)
 		}
 		logger.Info("unified entry /dashboard route ready", "url", dashboardURL)
