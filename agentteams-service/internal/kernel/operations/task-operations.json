@@ -757,7 +757,31 @@
           "name": "status",
           "in": "query",
           "required": false,
-          "description": "pending|skipped|wait_human"
+          "description": "pending|skipped|wait_human|accepted|delivered|answered"
+        }
+      ]
+    },
+    {
+      "name": "loop.occurrence_status",
+      "group": "loops",
+      "method": "POST",
+      "path": "/api/v1/loops/{id}/occurrences/{oid}/status",
+      "action": "update",
+      "kind": "loop",
+      "audit": true,
+      "description": "Report loop occurrence delivery state (accepted to delivered to answered); admin only (13/30 section 5)",
+      "params": [
+        {
+          "name": "status",
+          "in": "body",
+          "required": true,
+          "description": "delivered|answered"
+        },
+        {
+          "name": "task_id",
+          "in": "body",
+          "required": false,
+          "description": "Execution task id bound when answered"
         }
       ]
     },

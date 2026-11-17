@@ -1,12 +1,43 @@
 package task
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strconv"
 )
 
-// createLoop serves POST /loops.
+// authorizeLoop applies A1-style scope ACL to loops (13/30 section 4.5):
+// project loops keep the project ACL; team loops require the caller's own
+// team (admin bypasses); independent plans are owner-private (404 otherwise
+// so existence never leaks).
+func (h *Handler) authorizeLoop(ctx context.Context, r *http.Request, l *Loop, write bool) error {
+	c := CallerFromRequest(r)
+	if l.ProjectUID != "" {
+		return h.authorizeProject(ctx, r, l.ProjectUID, write)
+	}
+	if c.IsAdmin() {
+		return nil
+	}
+	if l.TeamUID != "" {
+		if c.TeamUID == l.TeamUID {
+			return nil
+		}
+		if write {
+			return ErrForbidden
+		}
+		return ErrLoopNotFound
+	}
+	if l.OwnerID != "" && (l.OwnerID == c.ActorID || l.OwnerID == c.OnBehalfOfID) {
+		return nil
+	}
+	if write {
+		return ErrForbidden
+	}
+	return ErrLoopNotFound
+}
+
+// createLoop serves POST /loops (A2: project/team optional, scope=principal).
 func (h *Handler) createLoop(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		TeamUID        string          `json:"team_uid"`
@@ -18,19 +49,42 @@ func (h *Handler) createLoop(w http.ResponseWriter, r *http.Request) {
 		MaxHumanTouch  int             `json:"max_human_touch"`
 		MinIntervalSec int             `json:"min_interval_seconds"`
 		MaxIntervalSec int             `json:"max_interval_seconds"`
+		TaskID         string          `json:"task_id"`
+		OwnerType      string          `json:"owner_type"`
+		OwnerID        string          `json:"owner_id"`
+		TargetKind     string          `json:"target_kind"`
+		TargetID       string          `json:"target_id"`
+		TargetRoomID   string          `json:"target_room_id"`
+		SenderType     string          `json:"sender_type"`
+		SenderID       string          `json:"sender_id"`
+		Prompt         string          `json:"prompt"`
 	}
 	if err := decodeBody(r, &body); err != nil {
 		writeTaskError(w, err)
 		return
 	}
-	if err := h.authorizeProject(r.Context(), r, body.ProjectUID, true); err != nil {
-		writeTaskError(w, err)
+	c := CallerFromRequest(r)
+	if body.ProjectUID != "" {
+		if err := h.authorizeProject(r.Context(), r, body.ProjectUID, true); err != nil {
+			writeTaskError(w, err)
+			return
+		}
+	} else if !c.IsAdmin() && body.TeamUID != "" && c.TeamUID != body.TeamUID {
+		// scoping a team plan to a foreign team is an explicit intent: 403.
+		writeTaskError(w, ErrForbidden)
+		return
+	}
+	if body.OwnerID != "" && !c.IsAdmin() && body.OwnerID != c.ActorID {
+		writeTaskError(w, ErrForbidden)
 		return
 	}
 	l, err := h.Store.CreateLoop(r.Context(), &Loop{
 		TeamUID: body.TeamUID, ProjectUID: body.ProjectUID, Name: body.Name, Goal: body.Goal,
 		Trigger: body.Trigger, MaxIterations: body.MaxIterations, MaxHumanTouch: body.MaxHumanTouch,
 		MinIntervalSec: body.MinIntervalSec, MaxIntervalSec: body.MaxIntervalSec,
+		TaskID: body.TaskID, OwnerType: body.OwnerType, OwnerID: body.OwnerID,
+		TargetKind: body.TargetKind, TargetID: body.TargetID, TargetRoomID: body.TargetRoomID,
+		SenderType: body.SenderType, SenderID: body.SenderID, Prompt: body.Prompt,
 	}, actorOf(r))
 	if err != nil {
 		writeTaskError(w, err)
@@ -56,7 +110,7 @@ func (h *Handler) loopAction(w http.ResponseWriter, r *http.Request, action stri
 			writeTaskError(w, err)
 			return
 		}
-		if err := h.authorizeProject(r.Context(), r, cur.ProjectUID, true); err != nil {
+		if err := h.authorizeLoop(r.Context(), r, cur, true); err != nil {
 			writeTaskError(w, err)
 			return
 		}
@@ -76,7 +130,7 @@ func (h *Handler) triggerLoop(w http.ResponseWriter, r *http.Request) {
 		writeTaskError(w, err)
 		return
 	}
-	if err := h.authorizeProject(r.Context(), r, l.ProjectUID, true); err != nil {
+	if err := h.authorizeLoop(r.Context(), r, l, true); err != nil {
 		writeTaskError(w, err)
 		return
 	}
@@ -92,7 +146,16 @@ func (h *Handler) triggerLoop(w http.ResponseWriter, r *http.Request) {
 // listLoopOccurrences serves GET /loops/{id}/occurrences.
 func (h *Handler) listLoopOccurrences(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	list, err := h.Store.ListOccurrences(r.Context(), r.PathValue("id"), r.URL.Query().Get("status"), limit)
+	l, err := h.Store.GetLoop(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	if err := h.authorizeLoop(r.Context(), r, l, false); err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	list, err := h.Store.ListOccurrences(r.Context(), l.ID, r.URL.Query().Get("status"), limit)
 	if err != nil {
 		writeTaskError(w, err)
 		return
@@ -134,9 +197,60 @@ func (h *Handler) getOccurrence(w http.ResponseWriter, r *http.Request) {
 }
 
 func toOccurrenceView(o *Occurrence) map[string]any {
-	return map[string]any{
+	v := map[string]any{
 		"id": o.ID, "loop_id": o.LoopID, "trigger_kind": o.TriggerKind,
 		"window_start": o.WindowStart, "window_end": o.WindowEnd, "status": o.Status,
 		"attempt": o.Attempt, "created_at": o.CreatedAt, "updated_at": o.UpdatedAt,
 	}
+	if o.TaskID != "" {
+		v["task_id"] = o.TaskID
+	}
+	if o.SenderType != "" {
+		v["sender_type"] = o.SenderType
+		v["sender_id"] = o.SenderID
+	}
+	if o.RoomID != "" {
+		v["room_id"] = o.RoomID
+	}
+	if o.OwnerType != "" {
+		v["owner_type"] = o.OwnerType
+		v["owner_id"] = o.OwnerID
+	}
+	if o.DeliveredAt != nil {
+		v["delivered_at"] = o.DeliveredAt
+	}
+	return v
+}
+
+// updateOccurrenceStatus serves POST /loops/{id}/occurrences/{oid}/status.
+// Delivery is a controller/manager-side action, so only the system admin
+// can report delivered/answered (13/30 section 5).
+func (h *Handler) updateOccurrenceStatus(w http.ResponseWriter, r *http.Request) {
+	if !CallerFromRequest(r).IsAdmin() {
+		writeTaskError(w, ErrForbidden)
+		return
+	}
+	var body struct {
+		Status string `json:"status"`
+		TaskID string `json:"task_id"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	l, err := h.Store.GetLoop(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	if err := h.authorizeLoop(r.Context(), r, l, true); err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	o, err := h.Store.UpdateOccurrenceStatus(r.Context(), r.PathValue("oid"), body.Status, body.TaskID, h.Store.now())
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toOccurrenceView(o))
 }

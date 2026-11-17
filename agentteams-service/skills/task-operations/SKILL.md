@@ -20,6 +20,7 @@ Regenerate with: go run ./cmd/gen-operations -module task
 | `loop.get` | GET | `/api/v1/loops/{name}` | get/loop | no | Get a loop by id or name |
 | `loop.iterations` | GET | `/api/v1/loops/{id}/iterations` | list/loop | no | List loop iterations |
 | `loop.list` | GET | `/api/v1/loops` | list/loop | no | List loops |
+| `loop.occurrence_status` | POST | `/api/v1/loops/{id}/occurrences/{oid}/status` | update/loop | yes | Report loop occurrence delivery state (accepted to delivered to answered); admin only (13/30 section 5) |
 | `loop.occurrences` | GET | `/api/v1/loops/{id}/occurrences` | list/loop | no | List loop occurrences |
 | `loop.pause` | POST | `/api/v1/loops/{id}/pause` | update/loop | yes | Pause a loop |
 | `loop.resume` | POST | `/api/v1/loops/{id}/resume` | update/loop | yes | Resume a loop |
@@ -134,9 +135,14 @@ Regenerate with: go run ./cmd/gen-operations -module task
 - `name` (body) (required) — Loop name
 - `trigger` (body) (required) — cron|interval|event|manual
 
+### loop.occurrence_status
+
+- `status` (body) (required) — delivered|answered
+- `task_id` (body) — Execution task id bound when answered
+
 ### loop.occurrences
 
-- `status` (query) — pending|skipped|wait_human
+- `status` (query) — pending|skipped|wait_human|accepted|delivered|answered
 
 ### loop.pause
 

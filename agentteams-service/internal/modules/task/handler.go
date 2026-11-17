@@ -92,6 +92,7 @@ func (h *Handler) RegisterAt(m *http.ServeMux, prefix string) {
 	add("POST "+prefix+"/loops/{id}/resume", func(w http.ResponseWriter, r *http.Request) { h.loopAction(w, r, "resume") })
 	add("POST "+prefix+"/loops/{id}/trigger", h.triggerLoop)
 	add("GET "+prefix+"/loops/{id}/occurrences", h.listLoopOccurrences)
+	add("POST "+prefix+"/loops/{id}/occurrences/{oid}/status", h.updateOccurrenceStatus)
 	add("GET "+prefix+"/loops/{id}/iterations", h.listLoopIterations)
 	add("GET "+prefix+"/occurrences/{id}", h.getOccurrence)
 	add("POST "+prefix+"/tasks/{id}/checkpoints", h.createTaskCheckpoint)
@@ -527,6 +528,10 @@ func writeTaskError(w http.ResponseWriter, err error) {
 		status, code = http.StatusConflict, "review_duplicate_vote"
 	case errors.Is(err, ErrReviewEscalated):
 		status, code = http.StatusConflict, "review_escalated"
+	case errors.Is(err, ErrOccurrenceTransition):
+		status, code = http.StatusConflict, "occurrence_transition"
+	case errors.Is(err, ErrOccurrenceAnswerOpen):
+		status, code = http.StatusConflict, "occurrence_task_open"
 	case errors.Is(err, ErrReviewVoter):
 		status, code = http.StatusForbidden, "review_voter_required"
 	case errors.Is(err, ErrSubmissionIdentityRequired):

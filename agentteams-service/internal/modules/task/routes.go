@@ -30,6 +30,7 @@ var Routes = []Route{
 	{Method: "POST", Pattern: "/internal/v1/loops/{id}/resume"},
 	{Method: "POST", Pattern: "/internal/v1/loops/{id}/trigger"},
 	{Method: "GET", Pattern: "/internal/v1/loops/{id}/occurrences"},
+	{Method: "POST", Pattern: "/internal/v1/loops/{id}/occurrences/{oid}/status"},
 	{Method: "GET", Pattern: "/internal/v1/loops/{id}/iterations"},
 	{Method: "GET", Pattern: "/internal/v1/occurrences/{id}"},
 	{Method: "GET", Pattern: "/internal/v1/projects"},

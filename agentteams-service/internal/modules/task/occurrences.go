@@ -21,6 +21,15 @@ type Occurrence struct {
 	LeaseUntil  time.Time
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
+	// A3 (13/30 section 5): dispatch identity (copied from the loop) and the
+	// accepted -> delivered -> answered state machine fields.
+	TaskID      string
+	SenderType  string
+	SenderID    string
+	RoomID      string
+	OwnerType   string
+	OwnerID     string
+	DeliveredAt *time.Time
 }
 
 // ErrOccurrenceNotFound marks a missing occurrence.
@@ -29,7 +38,7 @@ var ErrOccurrenceNotFound = errors.New("task: occurrence not found")
 // ErrIterationNotFound marks a missing iteration.
 var ErrIterationNotFound = errors.New("task: iteration not found")
 
-const occurrenceColumns = "id, loop_id, trigger_kind, window_start, window_end, status, attempt, lease_until, created_at, updated_at"
+const occurrenceColumns = "id, loop_id, trigger_kind, window_start, window_end, status, attempt, lease_until, created_at, updated_at, COALESCE(task_id,''), COALESCE(sender_type,''), COALESCE(sender_id,''), COALESCE(room_id,''), COALESCE(owner_type,''), COALESCE(owner_id,''), delivered_at"
 
 // CreateOccurrence inserts a window idempotently. created reports whether
 // this call inserted the row (the unique (loop, kind, window_start) wins).
@@ -41,8 +50,15 @@ func (s *Store) CreateOccurrence(ctx context.Context, loopID, kind string, windo
 		status = "pending"
 	}
 	id := NewID()
-	res, err := s.DB.ExecContext(ctx, `INSERT IGNORE INTO loop_occurrences (id, loop_id, trigger_kind, window_start, window_end, status, attempt, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`,
-		id, loopID, kind, windowStart.UTC(), nullTime(windowEnd), status, now, now)
+	var taskID, senderType, senderID, roomID, ownerType, ownerID string
+	if err := s.DB.QueryRowContext(ctx, `SELECT COALESCE(task_id,''), COALESCE(sender_type,''), COALESCE(sender_id,''), COALESCE(target_room_id,''), COALESCE(owner_type,''), COALESCE(owner_id,'') FROM loops WHERE id = ?`, loopID).Scan(&taskID, &senderType, &senderID, &roomID, &ownerType, &ownerID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, false, ErrLoopNotFound
+		}
+		return nil, false, fmt.Errorf("task: create occurrence: %w", err)
+	}
+	res, err := s.DB.ExecContext(ctx, `INSERT IGNORE INTO loop_occurrences (id, loop_id, trigger_kind, window_start, window_end, status, attempt, created_at, updated_at, task_id, sender_type, sender_id, room_id, owner_type, owner_id) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, loopID, kind, windowStart.UTC(), nullTime(windowEnd), status, now, now, nullStr(taskID), nullStr(senderType), nullStr(senderID), nullStr(roomID), nullStr(ownerType), nullStr(ownerID))
 	if err != nil {
 		return nil, false, fmt.Errorf("task: create occurrence: %w", err)
 	}
@@ -130,6 +146,75 @@ func (s *Store) ClaimOccurrence(ctx context.Context, id, holderType, holderID st
 	return n > 0, nil
 }
 
+// ErrOccurrenceTransition marks an occurrence state move the A3 machine
+// (accepted -> delivered -> answered) does not allow.
+var ErrOccurrenceTransition = errors.New("task: occurrence transition not allowed")
+
+// ErrOccurrenceAnswerOpen marks an answered report whose execution task is
+// still running: 13/30 section 5 requires answered to agree with the
+// execution task's terminal state.
+var ErrOccurrenceAnswerOpen = errors.New("task: occurrence answered while execution task is open")
+
+// UpdateOccurrenceStatus drives the A3 three-state machine (13/30 section 5):
+// accepted -> delivered -> answered. Acceptance is the outbox write success;
+// delivered is the controller/manager delivery confirmation (delivered_at is
+// backfilled); answered is the execution task reaching a terminal state.
+// Acceptance is never completion.
+func (s *Store) UpdateOccurrenceStatus(ctx context.Context, id, toStatus, taskID string, now time.Time) (*Occurrence, error) {
+	if toStatus != "delivered" && toStatus != "answered" {
+		return nil, invalidRequest("task: occurrence status: must be delivered or answered")
+	}
+	err := s.withTx(ctx, func(tx *sql.Tx) error {
+		var curStatus, curTask string
+		row := tx.QueryRowContext(ctx, "SELECT status, COALESCE(task_id,'') FROM loop_occurrences WHERE id = ? FOR UPDATE", id)
+		if err := row.Scan(&curStatus, &curTask); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrOccurrenceNotFound
+			}
+			return fmt.Errorf("task: occurrence status read: %w", err)
+		}
+		switch {
+		case toStatus == "delivered" && curStatus == "accepted":
+		case toStatus == "answered" && (curStatus == "accepted" || curStatus == "delivered"):
+		default:
+			return fmt.Errorf("%w: %s -> %s", ErrOccurrenceTransition, curStatus, toStatus)
+		}
+		if toStatus == "answered" && taskID != "" {
+			// 13/30 section 5 acceptance: answered must agree with the
+			// execution task's terminal state. A task that is not in the
+			// local store is a controller-side reference we cannot check.
+			var taskStatus string
+			err := tx.QueryRowContext(ctx, "SELECT status FROM tasks WHERE id = ?", taskID).Scan(&taskStatus)
+			if err == nil && taskStatus != "completed" && taskStatus != "cancelled" {
+				return fmt.Errorf("%w: task %s is %s", ErrOccurrenceAnswerOpen, taskID, taskStatus)
+			}
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("task: occurrence answer task lookup: %w", err)
+			}
+		}
+		set := "UPDATE loop_occurrences SET status = ?, updated_at = ?"
+		args := []any{toStatus, now}
+		if toStatus == "delivered" {
+			set += ", delivered_at = ?"
+			args = append(args, now)
+		}
+		if toStatus == "answered" && taskID != "" {
+			set += ", task_id = ?"
+			args = append(args, taskID)
+		}
+		set += " WHERE id = ?"
+		args = append(args, id)
+		if _, err := tx.ExecContext(ctx, set, args...); err != nil {
+			return fmt.Errorf("task: occurrence status update: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.GetOccurrence(ctx, id)
+}
+
 // SetOccurrenceStatus updates an occurrence status.
 func (s *Store) SetOccurrenceStatus(ctx context.Context, id, status string, now time.Time) error {
 	if _, err := s.DB.ExecContext(ctx, "UPDATE loop_occurrences SET status = ?, updated_at = ? WHERE id = ?", status, now, id); err != nil {
@@ -211,10 +296,44 @@ func (s *Store) ListIterations(ctx context.Context, loopID string, limit int) ([
 	return out, rows.Err()
 }
 
+// validLoopScope reports whether the team/project combination is allowed by
+// A2 (13/30 section 4.5): legacy (team+project), team-only, or independent
+// plan (neither). Project without a team stays rejected.
+func validLoopScope(l *Loop) bool {
+	if l.ProjectUID != "" && l.TeamUID == "" {
+		return false
+	}
+	return true
+}
+
 // CreateLoop inserts an active loop.
 func (s *Store) CreateLoop(ctx context.Context, l *Loop, a Actor) (*Loop, error) {
-	if l == nil || l.Name == "" || l.ProjectUID == "" || l.TeamUID == "" {
-		return nil, invalidRequest("task: loop create: name, project_uid and team_uid are required")
+	if l == nil || l.Name == "" {
+		return nil, invalidRequest("task: loop create: name is required")
+	}
+	if !validLoopScope(l) {
+		return nil, invalidRequest("task: loop create: project_uid requires team_uid")
+	}
+	if l.TargetKind != "" && l.TargetKind != "team" && l.TargetKind != "task" && l.TargetKind != "worker" {
+		return nil, invalidRequest("task: loop create: target_kind must be team, task or worker")
+	}
+	if l.OwnerType != "" && l.OwnerType != "user" && l.OwnerType != "team" && l.OwnerType != "system" {
+		return nil, invalidRequest("task: loop create: owner_type must be user, team or system")
+	}
+	if l.OwnerType == "" {
+		// 13/30 section 4.2: the plan owner is its creator (transferable).
+		// Humans own as user, the controller owns as system, and team
+		// agents own as their team unless the caller set an explicit owner.
+		switch {
+		case a.Type == "human":
+			l.OwnerType, l.OwnerID = "user", a.ID
+		case a.Type == "system":
+			l.OwnerType, l.OwnerID = "system", a.ID
+		case l.TeamUID != "":
+			l.OwnerType, l.OwnerID = "team", l.TeamUID
+		default:
+			l.OwnerType, l.OwnerID = "user", a.ID
+		}
 	}
 	if len(l.Trigger) == 0 {
 		l.Trigger = json.RawMessage(`{"kind":"manual"}`)
@@ -236,8 +355,8 @@ func (s *Store) CreateLoop(ctx context.Context, l *Loop, a Actor) (*Loop, error)
 	}
 	now := s.now()
 	l.Version, l.CreatedAt, l.UpdatedAt = 1, now, now
-	if _, err := s.DB.ExecContext(ctx, `INSERT INTO loops (id, team_uid, project_uid, name, goal, trigger_json, status, pause_sources_json, max_iterations, current_iteration, max_human_touch, human_touch_used, min_interval_seconds, max_interval_seconds, version, created_by_type, created_by_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, 0, ?, 0, ?, ?, 1, ?, ?, ?, ?)`,
-		l.ID, l.TeamUID, l.ProjectUID, l.Name, nullStr(l.Goal), string(l.Trigger), l.Status, l.MaxIterations, nullInt(l.MaxHumanTouch), l.MinIntervalSec, l.MaxIntervalSec, nullStr(a.Type), nullStr(a.ID), now, now); err != nil {
+	if _, err := s.DB.ExecContext(ctx, `INSERT INTO loops (id, team_uid, project_uid, name, goal, trigger_json, status, pause_sources_json, max_iterations, current_iteration, max_human_touch, human_touch_used, min_interval_seconds, max_interval_seconds, version, created_by_type, created_by_id, created_at, updated_at, task_id, owner_type, owner_id, target_kind, target_id, target_room_id, sender_type, sender_id, prompt) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, 0, ?, 0, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		l.ID, nullStr(l.TeamUID), nullStr(l.ProjectUID), l.Name, nullStr(l.Goal), string(l.Trigger), l.Status, l.MaxIterations, nullInt(l.MaxHumanTouch), l.MinIntervalSec, l.MaxIntervalSec, nullStr(a.Type), nullStr(a.ID), now, now, nullStr(l.TaskID), nullStr(l.OwnerType), nullStr(l.OwnerID), nullStr(l.TargetKind), nullStr(l.TargetID), nullStr(l.TargetRoomID), nullStr(l.SenderType), nullStr(l.SenderID), nullStr(l.Prompt)); err != nil {
 		return nil, fmt.Errorf("task: create loop: %w", err)
 	}
 	return l, nil
@@ -309,8 +428,8 @@ func (s *Store) LoopAction(ctx context.Context, loopID, action, source string) (
 
 func scanOccurrence(r rowScanner) (*Occurrence, error) {
 	var o Occurrence
-	var we, lu sql.NullTime
-	err := r.Scan(&o.ID, &o.LoopID, &o.TriggerKind, &o.WindowStart, &we, &o.Status, &o.Attempt, &lu, &o.CreatedAt, &o.UpdatedAt)
+	var we, lu, da sql.NullTime
+	err := r.Scan(&o.ID, &o.LoopID, &o.TriggerKind, &o.WindowStart, &we, &o.Status, &o.Attempt, &lu, &o.CreatedAt, &o.UpdatedAt, &o.TaskID, &o.SenderType, &o.SenderID, &o.RoomID, &o.OwnerType, &o.OwnerID, &da)
 	if err != nil {
 		return nil, err
 	}
@@ -319,6 +438,10 @@ func scanOccurrence(r rowScanner) (*Occurrence, error) {
 	}
 	if lu.Valid {
 		o.LeaseUntil = lu.Time
+	}
+	if da.Valid {
+		d := da.Time
+		o.DeliveredAt = &d
 	}
 	return &o, nil
 }

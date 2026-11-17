@@ -57,6 +57,7 @@ var eventKinds = map[string]Signal{
 	"project.replan":               {"SIG-DECISION", "project_replanned", "warn"},
 	"task.cancel":                  {"SIG-DECISION", "task_cancelled", "error"},
 	"loop.iteration_finished":      {"SIG-DECISION", "loop_iteration_finished", "info"},
+	"loop.trigger":                 {"SIG-ATTENTION", "attention_raised", "warn"},
 	"loop.review_verdict":          {"SIG-VERDICT", "loop_review_verdict", "warn"},
 	"task.block":                   {"SIG-ATTENTION", "attention_raised", "warn"},
 	"task.approval_requested":      {"SIG-ATTENTION", "attention_raised", "warn"},
