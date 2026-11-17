@@ -315,6 +315,17 @@ func run(args []string) int {
 	}
 
 	api := httpapi.New(lg.With("component", "http"))
+	// Module proxy limits are configured once (AGENTTEAMS_MODULE_PROXY_*) and
+	// shared by every mounted module proxy; moduleProxyMounts is appended to
+	// where the proxies are mounted below (still before ListenAndServe). A
+	// route that opted into an explicit body cap is handed to the proxy's own
+	// gate instead of the process-wide 1 MiB HTTP guard; routes without an
+	// override keep the unchanged default guard.
+	moduleLimits := moduleProxyLimits()
+	var moduleProxyMounts []string
+	api.SetBodyLimitExempt(func(r *http.Request) bool {
+		return moduleProxyBodyExempt(moduleLimits, moduleProxyMounts, r.URL.Path)
+	})
 	// Module-update freeze: module routes answer 503 while an activation runs.
 	writeGate := gate.New()
 	api.AddReadyCheck("db", func(ctx context.Context) module.Health {
@@ -458,7 +469,8 @@ func run(args []string) int {
 					task.InjectVerifiedHeaders(out)
 					out.Header.Set("X-Atf-Internal-Token", token)
 				}
-				internalMux.Handle("/internal/v1/", sup.ProxyWithLimits("taskforge", inject, moduleProxyLimits()))
+				moduleProxyMounts = append(moduleProxyMounts, "/internal/v1/")
+				internalMux.Handle("/internal/v1/", sup.ProxyWithLimits("taskforge", inject, moduleLimits))
 				lg.Info("taskforge supervised (UDS)", "socket", socket)
 			} else {
 				taskHandler := &task.Handler{Store: taskStore, Log: lg.With("component", "task"), ACL: task.NewACLEvaluator(taskStore), ProtocolEnforce: cfg.ProtocolEnforce}
@@ -529,7 +541,8 @@ func run(args []string) int {
 		// client-supplied identity/token headers before the inject hook adds
 		// the verified claims and the module internal token.
 		if mfgraphRuntime != nil {
-			mountMFGraphInternal(internalMux, mfgraphRuntime, moduleProxyLimits())
+			moduleProxyMounts = append(moduleProxyMounts, "/internal/v1/mfgraph/")
+			mountMFGraphInternal(internalMux, mfgraphRuntime, moduleLimits)
 			lg.Info("mfgraph module proxy mounted", "prefix", "/internal/v1/mfgraph/")
 		}
 		if modulesSup != nil && !modulesStatusMounted {
@@ -902,9 +915,16 @@ func effectiveMFGraphOpsDSN(cfg *config.Config) string {
 
 // moduleProxyLimits builds the kernel->module reverse-proxy limits from the
 // existing AGENTTEAMS_MODULE_PROXY_* variables (68 §6). Zero limits keep the
-// historical defaults: 8 MiB body, no explicit request timeout. MFGraph M1.0a
-// deliberately keeps the 8 MiB default for every route (the 1 GiB upload path
-// needs a server-timeout change and is a separate task).
+// historical defaults: 8 MiB body, the process-wide HTTP server timeouts, and
+// no process-wide body-cap exemption. Upload routes opt in explicitly:
+//
+//	AGENTTEAMS_MODULE_PROXY_MAX_BODY            module-wide body cap
+//	AGENTTEAMS_MODULE_PROXY_TIMEOUT             module-wide request timeout
+//	AGENTTEAMS_MODULE_PROXY_ROUTE_MAX_BODY      prefix=bytes,... route body caps
+//	AGENTTEAMS_MODULE_PROXY_ROUTE_TIMEOUT       prefix=duration,... route timeouts
+//
+// A route body cap also exempts exactly that route from the HTTP face's 1 MiB
+// process guard (the proxy's cap is the authority); nothing else changes.
 func moduleProxyLimits() supervisor.ProxyLimits {
 	limits := supervisor.ProxyLimits{}
 	if v := os.Getenv("AGENTTEAMS_MODULE_PROXY_MAX_BODY"); v != "" {
@@ -930,7 +950,37 @@ func moduleProxyLimits() supervisor.ProxyLimits {
 			}
 		}
 	}
+	if v := os.Getenv("AGENTTEAMS_MODULE_PROXY_ROUTE_TIMEOUT"); v != "" {
+		limits.RouteTimeout = map[string]time.Duration{}
+		for _, pair := range strings.Split(v, ",") {
+			kv := strings.SplitN(strings.TrimSpace(pair), "=", 2)
+			if len(kv) != 2 {
+				continue
+			}
+			d, err := time.ParseDuration(kv[1])
+			if err == nil && d > 0 && strings.HasPrefix(kv[0], "/") {
+				limits.RouteTimeout[kv[0]] = d
+			}
+		}
+	}
 	return limits
+}
+
+// moduleProxyBodyExempt reports whether path belongs to a mounted module proxy
+// and carries an operator-configured body cap, so the HTTP face must let the
+// proxy enforce that cap instead of pre-empting the request with the
+// process-wide 1 MiB guard. Every other path (and every module proxy route
+// without an explicit cap) keeps the default guard.
+func moduleProxyBodyExempt(limits supervisor.ProxyLimits, mounts []string, path string) bool {
+	if !limits.ExplicitBodyLimit(path) {
+		return false
+	}
+	for _, prefix := range mounts {
+		if strings.HasPrefix(path, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // mountMFGraphInternal mounts the supervised MFGraph proxy on the internal

@@ -164,8 +164,13 @@ func startFakeModule(t *testing.T) *mfgraph.Runtime {
 // the kernel internal mux.
 func proxyServer(t *testing.T, rt *mfgraph.Runtime) *httptest.Server {
 	t.Helper()
+	return proxyServerWithLimits(t, rt, supervisor.ProxyLimits{})
+}
+
+func proxyServerWithLimits(t *testing.T, rt *mfgraph.Runtime, limits supervisor.ProxyLimits) *httptest.Server {
+	t.Helper()
 	mux := http.NewServeMux()
-	mountMFGraphInternal(mux, rt, supervisor.ProxyLimits{})
+	mountMFGraphInternal(mux, rt, limits)
 	verifier := &task.ClaimsVerifier{Audience: "agentteams-service", Secret: proxyClaimsSecret}
 	handler := task.BearerGuard(proxyInternalToken, verifier.Middleware(mux))
 	srv := httptest.NewServer(handler)
@@ -331,5 +336,37 @@ func TestModulesStatusHandlerListsSupervisedMfgraph(t *testing.T) {
 	}
 	if len(body.Modules) != 1 || body.Modules[0].ID != mfgraph.ModuleID || body.Modules[0].State != supervisor.StateHealthy {
 		t.Fatalf("modules = %+v", body.Modules)
+	}
+}
+
+// TestMFGraphProxyRouteBodyCap covers the explicit upload-route body cap: the
+// historical 8 MiB default still refuses a larger body, while a configured
+// /objects/ route cap lets it through. This is the proxy half of the 1 GiB
+// upload path (the HTTP face exemption is tested in the httpapi package).
+func TestMFGraphProxyRouteBodyCap(t *testing.T) {
+	rt := startFakeModule(t)
+	payload := bytes.Repeat([]byte("x"), 9<<20)
+
+	plain := proxyServer(t, rt)
+	req := signedClaimsRequest(t, http.MethodPut, plain.URL+"/internal/v1/mfgraph/objects/ws1", bytes.NewReader(payload))
+	req.Header.Set("Content-Type", "application/octet-stream")
+	if code, _ := doRequest(t, req); code != http.StatusServiceUnavailable {
+		t.Fatalf("default 8 MiB cap: status = %d, want 503", code)
+	}
+
+	limited := proxyServerWithLimits(t, rt, supervisor.ProxyLimits{
+		RouteMaxBody: map[string]int64{"/internal/v1/mfgraph/objects/": 1 << 30},
+	})
+	req = signedClaimsRequest(t, http.MethodPut, limited.URL+"/internal/v1/mfgraph/objects/ws1", bytes.NewReader(payload))
+	req.Header.Set("Content-Type", "application/octet-stream")
+	code, body := doRequest(t, req)
+	if code != http.StatusCreated {
+		t.Fatalf("configured route cap: status = %d body=%s", code, body)
+	}
+	var out map[string]string
+	_ = json.Unmarshal(body, &out)
+	want := sha256.Sum256(payload)
+	if out["hash"] != "sha256:"+hex.EncodeToString(want[:]) {
+		t.Fatalf("upload hash = %q", out["hash"])
 	}
 }

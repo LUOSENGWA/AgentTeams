@@ -443,13 +443,19 @@ func (s *Supervisor) Healthy() bool {
 // identity headers are stripped; inject must set the verified claims headers
 // (and the kernel internal token). A non-healthy module returns 503.
 // ProxyLimits controls the kernel->module reverse proxy limits. Zero values
-// keep the historical defaults (8 MiB body, no explicit request timeout).
-// RouteMaxBody maps path prefixes to larger/smaller body caps (upload routes
-// can opt in explicitly; see 68 §6).
+// keep the historical defaults (8 MiB body, no explicit request timeout, the
+// process-wide http.Server timeouts). RouteMaxBody maps path prefixes to
+// larger/smaller body caps (upload routes can opt in explicitly; see 68 §6).
+// RouteTimeout maps path prefixes to a request timeout override. It is needed
+// by upload routes that legitimately run for minutes: the kernel HTTP server's
+// process-wide ReadTimeout/WriteTimeout stay metered for every ordinary route,
+// while a route with an explicit timeout widens the read/write deadlines of its
+// own connection for the duration of that bound.
 type ProxyLimits struct {
 	MaxBody      int64
 	RouteMaxBody map[string]int64
 	Timeout      time.Duration
+	RouteTimeout map[string]time.Duration
 }
 
 func (l ProxyLimits) bodyLimit(path string) int64 {
@@ -469,6 +475,62 @@ func (l ProxyLimits) bodyLimit(path string) int64 {
 	return 8 << 20
 }
 
+// timeoutFor returns the request timeout for path: the longest RouteTimeout
+// prefix match, else the module-wide Timeout, else 0 (the HTTP server keeps
+// its process-wide read/write timeouts).
+func (l ProxyLimits) timeoutFor(path string) time.Duration {
+	timeout := time.Duration(0)
+	longest := ""
+	for prefix, v := range l.RouteTimeout {
+		if v > 0 && strings.HasPrefix(path, prefix) && len(prefix) > len(longest) {
+			longest, timeout = prefix, v
+		}
+	}
+	if timeout > 0 {
+		return timeout
+	}
+	return l.Timeout
+}
+
+// ExplicitBodyLimit reports whether an operator-configured body cap applies to
+// path (the module-wide MaxBody or a RouteMaxBody prefix). The HTTP face uses
+// it to keep the process-wide default request cap from pre-empting a module
+// proxy route that opted into a larger body; the proxy itself still enforces
+// the configured cap (or the historical 8 MiB default).
+func (l ProxyLimits) ExplicitBodyLimit(path string) bool {
+	if l.MaxBody > 0 {
+		return true
+	}
+	for prefix, v := range l.RouteMaxBody {
+		if v > 0 && strings.HasPrefix(path, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// moduleProxyDeadlineGrace is added on top of a route timeout when widening the
+// connection deadlines. The request context is the hard bound; the grace only
+// lets the proxy write its timeout response (503) after the bound fires.
+const moduleProxyDeadlineGrace = 5 * time.Second
+
+// extendModuleProxyDeadlines widens the http.Server read/write deadlines for
+// this one request. It runs only for routes with an explicit proxy timeout, so
+// every other route keeps the process-wide server timeouts unchanged.
+// ResponseController unwraps middleware writers that implement Unwrap (the
+// httpapi access-log recorder does); a writer that hides the connection makes
+// this a no-op and the request stays bounded by the context deadline.
+func extendModuleProxyDeadlines(w http.ResponseWriter, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout + moduleProxyDeadlineGrace)
+	rc := http.NewResponseController(w)
+	readErr := rc.SetReadDeadline(deadline)
+	writeErr := rc.SetWriteDeadline(deadline)
+	if readErr != nil {
+		return readErr
+	}
+	return writeErr
+}
+
 // Proxy serves the historical module proxy (8 MiB body cap).
 func (s *Supervisor) Proxy(id string, inject func(*http.Request)) http.Handler {
 	return s.ProxyWithLimits(id, inject, ProxyLimits{})
@@ -477,10 +539,16 @@ func (s *Supervisor) Proxy(id string, inject func(*http.Request)) http.Handler {
 // ProxyWithLimits serves a module proxy with explicit limits.
 func (s *Supervisor) ProxyWithLimits(id string, inject func(*http.Request), limits ProxyLimits) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if limits.Timeout > 0 {
-			ctx, cancel := context.WithTimeout(r.Context(), limits.Timeout)
+		if timeout := limits.timeoutFor(r.URL.Path); timeout > 0 {
+			ctx, cancel := context.WithTimeout(r.Context(), timeout)
 			defer cancel()
 			r = r.WithContext(ctx)
+			// The process-wide server timeouts (30 s read / 60 s write) would
+			// otherwise abort a large module upload before the route's bound.
+			// Only explicitly configured routes reach this branch.
+			if err := extendModuleProxyDeadlines(w, timeout); err != nil {
+				s.log().Warn("module proxy deadline extension unsupported", "module", id, "err", err)
+			}
 		}
 		st, ok := s.Status(id)
 		if !ok || st.State != StateHealthy {
