@@ -24,7 +24,7 @@ func fixedStore(t *testing.T, db *sql.DB) *Store {
 	return s
 }
 
-// taskRow builds one row of the 33-column task SELECT. Nullable columns are
+// taskRow builds one row of the 36-column task SELECT. Nullable columns are
 // nil; the COALESCE'd columns must be empty strings, not nil (sqlmock does
 // not apply the SELECT expression).
 func taskRow(status string, version int64) *sqlmock.Rows {
@@ -34,11 +34,12 @@ func taskRow(status string, version int64) *sqlmock.Rows {
 		"decision_class", "submitted_by_type", "submitted_by_id", "submitted_at", "result_status", "result_json",
 		"result_digest", "cancel_reason", "replacement_task_id", "cancelled_at", "decision_status", "created_at",
 		"updated_at", "lease_id", "lease_holder_type", "lease_holder_id", "lease_until",
+		"checklist_json", "checklist_done", "checklist_total",
 	}).AddRow(
 		"task-1", "proj-1", nil, nil, "live title", "live desc", status, 2,
 		nil, nil, nil, nil, nil, nil, 1, version,
 		"", "", "", nil, "", []byte("null"), "", "dup", "task-2", plannerNow, "", plannerNow, plannerNow,
-		nil, nil, nil, nil,
+		nil, nil, nil, nil, nil, 0, 0,
 	)
 }
 

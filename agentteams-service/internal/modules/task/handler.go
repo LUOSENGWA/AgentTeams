@@ -59,6 +59,8 @@ func (h *Handler) RegisterAt(m *http.ServeMux, prefix string) {
 	add("POST "+prefix+"/approvals/{id}/decide", h.decideApprovalHTTP)
 	add("POST "+prefix+"/tasks", h.idempotent(h.createTask))
 	add("POST "+prefix+"/tasks/{id}/progress", h.progress)
+	add("POST "+prefix+"/tasks/{id}/checklist", h.putChecklist)
+	add("GET "+prefix+"/tasks/{id}/checklist", h.getChecklist)
 	add("POST "+prefix+"/tasks/{id}/reassign", h.idempotent(h.reassign))
 	add("POST "+prefix+"/tasks/{id}/renew", h.renewLease)
 	add("POST "+prefix+"/tasks/{id}/attention", h.requestAttention)
@@ -536,6 +538,14 @@ func writeTaskError(w http.ResponseWriter, err error) {
 		status, code = http.StatusConflict, "coordinating_parent_not_executable"
 	case errors.Is(err, ErrUnfinishedSubtasks):
 		status, code = http.StatusConflict, "unfinished_subtasks"
+	case errors.Is(err, ErrChecklistIncomplete):
+		status, code = http.StatusConflict, "checklist_incomplete"
+	case errors.Is(err, ErrChecklistTooManyItems):
+		status, code = http.StatusBadRequest, "checklist_too_many_items"
+	case errors.Is(err, ErrChecklistItemTooLong):
+		status, code = http.StatusBadRequest, "checklist_item_too_long"
+	case errors.Is(err, ErrChecklistItemEmpty):
+		status, code = http.StatusBadRequest, "checklist_item_empty"
 	case errors.Is(err, ErrParentTerminal):
 		status, code = http.StatusConflict, "parent_terminal"
 	case errors.Is(err, ErrRateLimited):

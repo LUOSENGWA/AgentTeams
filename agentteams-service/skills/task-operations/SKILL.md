@@ -49,6 +49,8 @@ Regenerate with: go run ./cmd/gen-operations -module task
 | `task.attention.request` | POST | `/api/v1/tasks/{id}/attention` | update/task | yes | Raise or resolve an attention loop (one open loop per kind) |
 | `task.block` | POST | `/api/v1/tasks/{id}/block` | update/task | yes | Block a task with an optional unblock condition |
 | `task.cancel` | POST | `/api/v1/tasks/{id}/cancel` | update/task | yes | Cancel a task |
+| `task.checklist.get` | GET | `/api/v1/tasks/{id}/checklist` | read/task | no | Read the task checklist entries with the denormalized done/total counters and the current task version (for the If-Match CAS gate on write) |
+| `task.checklist.write` | POST | `/api/v1/tasks/{id}/checklist` | update/task | yes | Replace the task checklist (max 50 items, item text max 500 chars); CAS gate via If-Match task version (mismatch -> 409 conflict_version). A non-empty checklist blocks accept until done == total (409 checklist_incomplete) |
 | `task.checkpoints.create` | POST | `/api/v1/tasks/{id}/checkpoints` | update/task | yes | Create a manual checkpoint |
 | `task.checkpoints.get` | GET | `/api/v1/tasks/{id}/checkpoints/{cid}` | get/checkpoint | no | Get one task checkpoint |
 | `task.checkpoints.list` | GET | `/api/v1/tasks/{id}/checkpoints` | get/checkpoint | no | List task checkpoints |
@@ -197,6 +199,15 @@ Regenerate with: go run ./cmd/gen-operations -module task
 - `reason` (body) (required) — Required durable cancellation reason
 - `replacement_task_id` (body) — Optional replacement task id
 - `submission_id` (body) — Submission fence for submitted tasks
+
+### task.checklist.get
+
+- `id` (path) (required) — Task id
+
+### task.checklist.write
+
+- `id` (path) (required) — Task id
+- `items` (body) (required) — Full replacement list of {text, done} entries; an empty list clears the checklist
 
 ### task.checkpoints.create
 

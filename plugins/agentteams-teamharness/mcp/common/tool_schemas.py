@@ -656,6 +656,56 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
             "additionalProperties": True,
         },
     },
+    "checklist": {
+        "description": (
+            "Task checklist — the service-policy gate. 'get' reads the "
+            "entries with the done/total counters and the current task "
+            "version; 'write' replaces the whole list (max 50 entries, "
+            "each text max 500 characters; an empty list clears the "
+            "checklist). A non-empty checklist blocks task.accept until "
+            "done == total (the accept fails with checklist_incomplete). "
+            "Pass baseVersion from a fresh 'get' for the CAS gate; a "
+            "stale baseVersion fails with conflict_version."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["write", "get"],
+                    "description": "write replaces the checklist; get reads it.",
+                },
+                "taskId": {
+                    "type": "string",
+                    "description": "Safe task id.",
+                },
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "text": {
+                                "type": "string",
+                                "description": "Entry text (max 500 characters).",
+                            },
+                            "done": {
+                                "type": "boolean",
+                                "description": "Whether the entry is finished.",
+                            },
+                        },
+                        "required": ["text"],
+                    },
+                    "description": "write only: full replacement list; [] clears the checklist.",
+                },
+                "baseVersion": {
+                    "type": "integer",
+                    "description": "write only: CAS gate (If-Match task version from a fresh get); omit to write unconditionally.",
+                },
+            },
+            "required": ["action", "taskId"],
+            "additionalProperties": True,
+        },
+    },
     "build_review_context": {
         "description": (
             "Assemble the review context for one task: exactly two ref "

@@ -205,6 +205,54 @@ related acceptance cases together. Once the required evidence is complete,
 submit it; do not add another test framework, verification matrix or cleanup
 phase unless the task or an actual failure requires it.
 
+## Checklist (service policy gate)
+
+For multi-step work, track your execution plan with the `checklist` tool.
+The checklist is a service-side policy gate: while a task carries a non-empty
+checklist, the Leader's acceptance is rejected with `checklist_incomplete`
+until every entry is marked done. It organizes your work; it does not replace
+progress reports or the final report.
+
+Create it once, right after you acknowledge a task with clear stages (one
+entry per acceptance criterion or major step; max 50 entries, each text
+<= 500 characters):
+
+```json
+{
+  "action": "write",
+  "taskId": "demo-project-001-01",
+  "items": [
+    {"text": "Implement the behavior", "done": false},
+    {"text": "Run the acceptance cases", "done": false}
+  ]
+}
+```
+
+`write` replaces the whole list, so always rebuild it from a fresh read:
+
+```json
+{
+  "action": "get",
+  "taskId": "demo-project-001-01"
+}
+```
+
+As you finish steps, rewrite the list with those entries marked
+`done: true`. Pass `baseVersion` from your last `get` (or from the version a
+write returned) so a concurrent edit fails loudly instead of overwriting:
+a stale `baseVersion` comes back as `conflict_version` — re-read, merge,
+and write again. Omit it only when no other writer is expected.
+
+Before you submit, make the gate pass: mark every entry `done: true`
+(preferred — the counters double as completion evidence), or clear the
+checklist with an empty list (`"items": []`) when it no longer describes the
+work. Submitting with unfinished entries leaves the task unacceptable until
+the entries are repaired.
+
+The tool needs the kernel TaskForge adapter (kernel mode). In local file
+mode it fails with `kernel_adapter_disabled` — then skip the checklist and
+track stages with `report_progress` instead.
+
 ## Coding CLI runs (when used)
 
 If this task is executed through a coding CLI (`run-coding-cli.sh` / Qwen

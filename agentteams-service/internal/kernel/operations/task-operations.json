@@ -1,5 +1,5 @@
 {
-  "version": "1.2.8",
+  "version": "1.2.9",
   "module": "task",
   "operations": [
     {
@@ -1209,6 +1209,48 @@
           "in": "body",
           "required": false,
           "description": "Progress notes (<= 4000 chars)"
+        }
+      ]
+    },
+    {
+      "name": "task.checklist.write",
+      "group": "tasks",
+      "method": "POST",
+      "path": "/api/v1/tasks/{id}/checklist",
+      "action": "update",
+      "kind": "task",
+      "audit": true,
+      "description": "Replace the task checklist (max 50 items, item text max 500 chars); CAS gate via If-Match task version (mismatch -> 409 conflict_version). A non-empty checklist blocks accept until done == total (409 checklist_incomplete)",
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "description": "Task id"
+        },
+        {
+          "name": "items",
+          "in": "body",
+          "required": true,
+          "description": "Full replacement list of {text, done} entries; an empty list clears the checklist"
+        }
+      ]
+    },
+    {
+      "name": "task.checklist.get",
+      "group": "tasks",
+      "method": "GET",
+      "path": "/api/v1/tasks/{id}/checklist",
+      "action": "read",
+      "kind": "task",
+      "audit": false,
+      "description": "Read the task checklist entries with the denormalized done/total counters and the current task version (for the If-Match CAS gate on write)",
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "description": "Task id"
         }
       ]
     },
