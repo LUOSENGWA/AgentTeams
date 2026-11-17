@@ -35,6 +35,9 @@ func TestTaskCreateIdempotency(t *testing.T) {
 	ctx := context.Background()
 	ts, s := newTaskHTTP(t)
 	const project = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+	if _, err := s.CreateProject(ctx, &task.Project{UID: project, Key: "idem", Name: "Idem", OwnerScope: "team", OwnerTeamID: "01ARZ3NDEKTSV4RRFFQ69G5FAA"}, task.Actor{Type: "system", ID: "admin"}); err != nil {
+		t.Fatalf("project: %v", err)
+	}
 	body := "{\"project_uid\":\"" + project + "\",\"title\":\"idem-create\"}"
 	hdr := map[string]string{"Idempotency-Key": "k-create-1", "Content-Type": "application/json"}
 	resp, first := doIdem(t, ts.URL+"/api/v1/tasks", body, hdr)

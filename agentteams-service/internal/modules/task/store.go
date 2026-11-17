@@ -36,10 +36,17 @@ var (
 
 // Task is the business row read and written by the store.
 type Task struct {
-	ID                string
-	ProjectUID        string
-	ParentTaskID      string
-	ExecutingTeamID   string
+	ID              string
+	ProjectUID      string
+	ParentTaskID    string
+	ExecutingTeamID string
+	// A1 (13/30 §3/§12.2, upstream #1646): dispatch team, main/execution kind,
+	// and the access scope for project-less tasks ('' project + scope fields).
+	TaskKind          string // main|execution (default main)
+	TeamID            string // dispatch team (backfilled from project owner team)
+	MainTaskID        string // main task for execution children
+	ScopeType         string // team|agent|principal (default team)
+	ScopeID           string // team uid / agent uid / principal uid
 	Title             string
 	Description       string
 	Status            State
@@ -95,8 +102,10 @@ type ListQuery struct {
 	// ParentTaskID filters the subtasks of one main task; RootsOnly keeps
 	// only tasks without a parent (the board's main-task view).
 	ParentTaskID string
-	RootsOnly    bool
-	Limit        int
+	// TeamID filters tasks by dispatch team (A1 scope tasks).
+	TeamID    string
+	RootsOnly bool
+	Limit     int
 }
 
 // TransitionOpts are the action-specific inputs of Transition.
@@ -152,12 +161,26 @@ func (s *Store) now() time.Time {
 	return time.Now().UTC()
 }
 
-const taskColumns = "id, project_uid, parent_task_id, executing_team_id, title, description, status, priority, assignee_type, assignee_id, creator_type, creator_id, blocked_reason, submission_id, attempt, version, COALESCE(decision_class,''), COALESCE(submitted_by_type,''), COALESCE(submitted_by_id,''), submitted_at, COALESCE(result_status,''), COALESCE(result_json,'null'), COALESCE(result_digest,''), COALESCE(cancel_reason,''), COALESCE(replacement_task_id,''), cancelled_at, COALESCE(decision_status,''), created_at, updated_at, lease_id, lease_holder_type, lease_holder_id, lease_until, checklist_json, checklist_done, checklist_total"
+const taskColumns = "id, project_uid, parent_task_id, executing_team_id, title, description, status, priority, assignee_type, assignee_id, creator_type, creator_id, blocked_reason, submission_id, attempt, version, COALESCE(decision_class,''), COALESCE(submitted_by_type,''), COALESCE(submitted_by_id,''), submitted_at, COALESCE(result_status,''), COALESCE(result_json,'null'), COALESCE(result_digest,''), COALESCE(cancel_reason,''), COALESCE(replacement_task_id,''), cancelled_at, COALESCE(decision_status,''), created_at, updated_at, lease_id, lease_holder_type, lease_holder_id, lease_until, checklist_json, checklist_done, checklist_total, COALESCE(task_kind,'main'), COALESCE(team_id,''), COALESCE(main_task_id,''), COALESCE(scope_type,'team'), COALESCE(scope_id,'')"
 
 // Create inserts a planned task and its first event in one transaction.
 func (s *Store) Create(ctx context.Context, t *Task, a Actor) (*Task, error) {
-	if t == nil || strings.TrimSpace(t.ID) == "" || strings.TrimSpace(t.ProjectUID) == "" || strings.TrimSpace(t.Title) == "" {
-		return nil, invalidRequest("task: create: id, project_uid and title are required")
+	if t == nil || strings.TrimSpace(t.ID) == "" || strings.TrimSpace(t.Title) == "" {
+		return nil, invalidRequest("task: create: id and title are required")
+	}
+	// A1: the project is optional; scope fields resolve access for
+	// project-less tasks (see scope.go).
+	if err := validateTaskKind(t.TaskKind); err != nil {
+		return nil, err
+	}
+	if t.TaskKind == "" {
+		t.TaskKind = TaskKindMain
+	}
+	if err := validateScopeType(t.ScopeType); err != nil {
+		return nil, err
+	}
+	if t.ScopeType == "" {
+		t.ScopeType = ScopeTeam
 	}
 	if err := validateDecisionClass(t.DecisionClass); err != nil {
 		return nil, err
@@ -173,14 +196,22 @@ func (s *Store) Create(ctx context.Context, t *Task, a Actor) (*Task, error) {
 		if err := validateParentTx(ctx, tx, t.ID, t.ProjectUID, t.ParentTaskID); err != nil {
 			return fmt.Errorf("task: create %q: %w", t.ID, err)
 		}
-		if err := s.checkQuotaTx(ctx, tx, t.ProjectUID); err != nil {
-			return err
+		if t.MainTaskID != "" {
+			if err := validateMainTaskTx(ctx, tx, t.ID, t.MainTaskID); err != nil {
+				return fmt.Errorf("task: create %q: %w", t.ID, err)
+			}
+		}
+		if t.ProjectUID != "" {
+			if err := s.checkQuotaTx(ctx, tx, t.ProjectUID); err != nil {
+				return err
+			}
 		}
 		if err := s.checkAllowlist(ctx, t.ProjectUID, t.ExecutingTeamID, t.AssigneeID); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO tasks (id, project_uid, parent_task_id, executing_team_id, title, description, status, priority, assignee_type, assignee_id, creator_type, creator_id, decision_class, version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
-			t.ID, t.ProjectUID, nullStr(t.ParentTaskID), nullStr(t.ExecutingTeamID), t.Title, nullStr(t.Description), string(t.Status), t.Priority,
+		_, err := tx.ExecContext(ctx, `INSERT INTO tasks (id, project_uid, parent_task_id, executing_team_id, task_kind, team_id, main_task_id, scope_type, scope_id, title, description, status, priority, assignee_type, assignee_id, creator_type, creator_id, decision_class, version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+			t.ID, nullStr(t.ProjectUID), nullStr(t.ParentTaskID), nullStr(t.ExecutingTeamID), t.TaskKind,
+			nullStr(t.TeamID), nullStr(t.MainTaskID), t.ScopeType, nullStr(t.ScopeID), t.Title, nullStr(t.Description), string(t.Status), t.Priority,
 			nullStr(t.AssigneeType), nullStr(t.AssigneeID), nullStr(t.CreatorType), nullStr(t.CreatorID), t.DecisionClass, now, now)
 		if err != nil {
 			return fmt.Errorf("task: create %q: %w", t.ID, err)
@@ -235,6 +266,10 @@ func (s *Store) List(ctx context.Context, q ListQuery) ([]*Task, error) {
 	if q.ParentTaskID != "" {
 		sqlStr += " AND parent_task_id = ?"
 		args = append(args, q.ParentTaskID)
+	}
+	if q.TeamID != "" {
+		sqlStr += " AND team_id = ?"
+		args = append(args, q.TeamID)
 	}
 	if q.RootsOnly {
 		sqlStr += " AND parent_task_id IS NULL"
@@ -570,6 +605,7 @@ type rowScanner interface{ Scan(dest ...any) error }
 
 func scanTask(r rowScanner) (*Task, error) {
 	var t Task
+	var projectUID sql.NullString // A1: project-less tasks
 	var parentID, execTeam, desc, at, aid, ct, cid, blocked, submission sql.NullString
 	var leaseID, leaseHT, leaseHI sql.NullString
 	var leaseUntil, submittedAt sql.NullTime
@@ -577,12 +613,14 @@ func scanTask(r rowScanner) (*Task, error) {
 	var resultJSON []byte
 	var cancelReason, replacementTaskID, decisionStatus sql.NullString
 	var cancelledAt sql.NullTime
+	var taskKind, teamID, mainTaskID, scopeType, scopeID sql.NullString
 	var checklistJSON []byte
 	var status string
-	err := r.Scan(&t.ID, &t.ProjectUID, &parentID, &execTeam, &t.Title, &desc, &status, &t.Priority, &at, &aid, &ct, &cid, &blocked, &submission, &t.Attempt, &t.Version, &decisionClass, &submittedByType, &submittedByID, &submittedAt, &resultStatus, &resultJSON, &resultDigest, &cancelReason, &replacementTaskID, &cancelledAt, &decisionStatus, &t.CreatedAt, &t.UpdatedAt, &leaseID, &leaseHT, &leaseHI, &leaseUntil, &checklistJSON, &t.ChecklistDone, &t.ChecklistTotal)
+	err := r.Scan(&t.ID, &projectUID, &parentID, &execTeam, &t.Title, &desc, &status, &t.Priority, &at, &aid, &ct, &cid, &blocked, &submission, &t.Attempt, &t.Version, &decisionClass, &submittedByType, &submittedByID, &submittedAt, &resultStatus, &resultJSON, &resultDigest, &cancelReason, &replacementTaskID, &cancelledAt, &decisionStatus, &t.CreatedAt, &t.UpdatedAt, &leaseID, &leaseHT, &leaseHI, &leaseUntil, &checklistJSON, &t.ChecklistDone, &t.ChecklistTotal, &taskKind, &teamID, &mainTaskID, &scopeType, &scopeID)
 	if err != nil {
 		return nil, err
 	}
+	t.ProjectUID = projectUID.String
 	t.ParentTaskID = parentID.String
 	t.ExecutingTeamID, t.Description = execTeam.String, desc.String
 	t.AssigneeType, t.AssigneeID = at.String, aid.String
@@ -606,6 +644,13 @@ func scanTask(r rowScanner) (*Task, error) {
 	}
 	if submittedAt.Valid {
 		t.SubmittedAt = submittedAt.Time
+	}
+	t.TaskKind, t.TeamID, t.MainTaskID, t.ScopeType, t.ScopeID = taskKind.String, teamID.String, mainTaskID.String, scopeType.String, scopeID.String
+	if t.TaskKind == "" {
+		t.TaskKind = "main"
+	}
+	if t.ScopeType == "" {
+		t.ScopeType = "team"
 	}
 	t.LeaseID, t.LeaseHolderType, t.LeaseHolderID = leaseID.String, leaseHT.String, leaseHI.String
 	if leaseUntil.Valid {

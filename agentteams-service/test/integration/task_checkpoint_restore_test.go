@@ -14,6 +14,9 @@ func TestTaskCheckpointOutboxAndRestore(t *testing.T) {
 	ts, s := newTaskHTTP(t)
 	ctx := context.Background()
 	const project = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+	if _, err := s.CreateProject(ctx, &task.Project{UID: project, Key: "ckpt", Name: "Ckpt", OwnerScope: "team", OwnerTeamID: "01ARZ3NDEKTSV4RRFFQ69G5FAA"}, task.Actor{Type: "system", ID: "admin"}); err != nil {
+		t.Fatalf("project: %v", err)
+	}
 	code, body := httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks", `{"project_uid":"`+project+`","title":"checkpoint task","priority":2}`, nil)
 	if code != http.StatusCreated {
 		t.Fatalf("create = %d %v", code, body)

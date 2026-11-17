@@ -179,6 +179,51 @@ func Evaluate(acl *ProjectACL, c Caller) Access {
 	return best
 }
 
+// AuthorizeTask resolves access to a task: project tasks go through the
+// project ACL; project-less (scope) tasks resolve on their own scope
+// (A1, 13/30 §3). A denied scope task is hidden (ErrNotFound → 404) so
+// existence is not leaked to strangers.
+func (e *ACLEvaluator) AuthorizeTask(ctx context.Context, t *Task, c Caller, write bool) error {
+	if t.ProjectUID != "" {
+		return e.Authorize(ctx, t.ProjectUID, c, write)
+	}
+	need := AccessRead
+	if write {
+		need = AccessWrite
+	}
+	if EvaluateScope(t, c) < need {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// EvaluateScope resolves the caller's access level on a project-less task.
+// The creator keeps full control; a team scope opens to the task's team;
+// an agent scope stays with the agent; a principal scope is creator-only.
+func EvaluateScope(t *Task, c Caller) Access {
+	if c.IsAdmin() {
+		return AccessAdmin
+	}
+	if t.CreatorID != "" && (t.CreatorID == c.ActorID || t.CreatorID == c.OnBehalfOfID) {
+		return AccessAdmin
+	}
+	switch t.ScopeType {
+	case ScopeAgent:
+		if t.ScopeID != "" && (t.ScopeID == c.ActorID || t.ScopeID == c.OnBehalfOfID) {
+			return AccessAdmin
+		}
+	case ScopeTeam:
+		teamID := t.TeamID
+		if teamID == "" {
+			teamID = t.ScopeID
+		}
+		if teamID != "" && c.TeamUID == teamID {
+			return AccessWrite
+		}
+	}
+	return AccessNone
+}
+
 // Authorize returns nil when the caller has at least the required access.
 func (e *ACLEvaluator) Authorize(ctx context.Context, projectUID string, c Caller, write bool) error {
 	if projectUID == "" {
@@ -226,7 +271,7 @@ func (h *Handler) authorizeTask(ctx context.Context, r *http.Request, taskID str
 	if err != nil {
 		return err
 	}
-	return h.ACL.Authorize(ctx, t.ProjectUID, CallerFromRequest(r), write)
+	return h.ACL.AuthorizeTask(ctx, t, CallerFromRequest(r), write)
 }
 
 // authorizeProject evaluates access to a project id from the path.

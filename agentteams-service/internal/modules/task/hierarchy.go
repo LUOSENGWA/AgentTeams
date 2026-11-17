@@ -52,7 +52,8 @@ func validateParentTx(ctx context.Context, tx *sql.Tx, taskID, projectUID, paren
 			return fmt.Errorf("%w: %s", ErrParentCycle, current)
 		}
 		visited[current] = true
-		var project, status string
+		var project sql.NullString // A1: project-less (scope) tasks compare as ""
+		var status string
 		var next sql.NullString
 		err := tx.QueryRowContext(ctx, "SELECT project_uid, status, parent_task_id FROM tasks WHERE id = ? FOR UPDATE", current).Scan(&project, &status, &next)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -61,8 +62,8 @@ func validateParentTx(ctx context.Context, tx *sql.Tx, taskID, projectUID, paren
 		if err != nil {
 			return err
 		}
-		if project != projectUID {
-			return fmt.Errorf("%w: %s is in another project", ErrParentNotFound, current)
+		if project.String != projectUID {
+			return fmt.Errorf("%w: %s is in another project or scope", ErrParentNotFound, current)
 		}
 		if status == string(StateCompleted) || status == string(StateCancelled) {
 			return fmt.Errorf("%w: %s is %s", ErrParentTerminal, current, status)

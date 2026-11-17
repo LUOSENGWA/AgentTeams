@@ -16,6 +16,9 @@ func TestTaskFeedLoopsEventsApprovals(t *testing.T) {
 	ctx := context.Background()
 	const project = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
 	const team = "01ARZ3NDEKTSV4RRFFQ69G5FAA"
+	if _, err := s.CreateProject(ctx, &task.Project{UID: project, Key: "feed", Name: "Feed", OwnerScope: "team", OwnerTeamID: team}, task.Actor{Type: "system", ID: "admin"}); err != nil {
+		t.Fatalf("project: %v", err)
+	}
 	code, body := httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks", `{"project_uid":"`+project+`","title":"feed task"}`, nil)
 	if code != http.StatusCreated {
 		t.Fatalf("create task = %d %v", code, body)

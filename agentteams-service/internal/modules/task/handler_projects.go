@@ -36,6 +36,9 @@ func (h *Handler) createTask(w http.ResponseWriter, r *http.Request) {
 		ProjectUID      string `json:"project_uid"`
 		ParentTaskID    string `json:"parent_task_id"`
 		ExecutingTeamID string `json:"executing_team_id"`
+		TaskKind        string `json:"task_kind"`
+		TeamID          string `json:"team_id"`
+		MainTaskID      string `json:"main_task_id"`
 		Title           string `json:"title"`
 		Description     string `json:"description"`
 		Priority        int    `json:"priority"`
@@ -50,22 +53,44 @@ func (h *Handler) createTask(w http.ResponseWriter, r *http.Request) {
 	if body.ID == "" {
 		body.ID = NewID()
 	}
-	if err := h.authorizeProject(r.Context(), r, body.ProjectUID, true); err != nil {
-		writeTaskError(w, err)
+	// A1: the project is optional. Project tasks stay under the project ACL;
+	// project-less tasks scope to the caller's own team (or agent/principal
+	// when the caller has no team).
+	c := CallerFromRequest(r)
+	var ownerTeam string
+	if body.ProjectUID != "" {
+		if err := h.authorizeProject(r.Context(), r, body.ProjectUID, true); err != nil {
+			writeTaskError(w, err)
+			return
+		}
+		p, err := h.Store.GetProject(r.Context(), body.ProjectUID)
+		if err != nil {
+			writeTaskError(w, err)
+			return
+		}
+		ownerTeam = p.OwnerTeamID
+	} else if body.TeamID != "" && !c.IsAdmin() && body.TeamID != c.TeamUID {
+		writeTaskError(w, ErrForbidden)
 		return
 	}
 	a := actorOf(r)
-	t, err := h.Store.Create(r.Context(), &Task{
+	t := &Task{
 		ID: body.ID, ProjectUID: body.ProjectUID, ParentTaskID: body.ParentTaskID, ExecutingTeamID: body.ExecutingTeamID,
+		TaskKind: body.TaskKind, TeamID: body.TeamID, MainTaskID: body.MainTaskID,
 		Title: body.Title, Description: body.Description, Priority: body.Priority,
 		AssigneeType: body.AssigneeType, AssigneeID: body.AssigneeID, DecisionClass: body.DecisionClass,
 		CreatorType: a.Type, CreatorID: a.ID,
-	}, a)
+	}
+	if t.TeamID == "" {
+		t.TeamID = ownerTeam
+	}
+	resolveScope(t, c)
+	created, err := h.Store.Create(r.Context(), t, a)
 	if err != nil {
 		writeTaskError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, toView(t))
+	writeJSON(w, http.StatusCreated, toView(created))
 }
 
 // reassign serves POST /tasks/{id}/reassign.
