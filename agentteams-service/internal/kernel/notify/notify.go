@@ -67,6 +67,7 @@ var eventKinds = map[string]Signal{
 	"task.approval_decided":        {"SIG-ATTENTION", "attention_resolved", "info"},
 	"task.approval_expired":        {"SIG-ATTENTION", "attention_overdue", "error"},
 	"task.lease_expired":           {"SIG-ATTENTION", "attention_overdue", "error"},
+	"team.idle_stalled":            {"SIG-ATTENTION", "attention_overdue", "error"},
 	"suspected_loop_fragmentation": {"SIG-ATTENTION", "attention_overdue", "error"},
 	"task.artifact_registered":     {"SIG-ARTIFACT", "artifact_delivered", "info"},
 }

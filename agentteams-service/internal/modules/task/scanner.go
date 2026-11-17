@@ -22,6 +22,9 @@ type ScanStats struct {
 	CheckpointsPruned int `json:"checkpoints_pruned"`
 	// ApprovalsExpired counts pending approvals rejected by timeout.
 	ApprovalsExpired int `json:"approvals_expired"`
+	// IdleTeams / IdleEscalations count the A4 idle judgement (13/30 §6).
+	IdleTeams       int `json:"idle_teams"`
+	IdleEscalations int `json:"idle_escalations"`
 }
 
 // Scanner is the T6 recovery scanner: it periodically looks for stuck
@@ -43,11 +46,17 @@ type Scanner struct {
 	SubmittedTimeout       time.Duration
 	OccurrenceGrace        time.Duration
 	IterationTimeout       time.Duration
+	// Idle judgement (A4, 13/30 section 6): a team whose board has no
+	// non-terminal task and that saw no progress for IdleQuiet is idle; the
+	// stalled watchdog escalates every IdleEscalateAfter IdleWindow spans.
+	IdleQuiet         time.Duration
+	IdleWindow        time.Duration
+	IdleEscalateAfter int
 }
 
 // NewScanner returns a scanner with the 23 §6 defaults.
 func NewScanner(store *Store, leases *lease.Store) *Scanner {
-	return &Scanner{Store: store, Leases: leases, Holder: "task-scanner", Interval: 30 * time.Second, LeaseTTL: 30 * time.Second, SubmittedTimeout: 24 * time.Hour, OccurrenceGrace: 10 * time.Minute, IterationTimeout: 30 * time.Minute}
+	return &Scanner{Store: store, Leases: leases, Holder: "task-scanner", Interval: 30 * time.Second, LeaseTTL: 30 * time.Second, SubmittedTimeout: 24 * time.Hour, OccurrenceGrace: 10 * time.Minute, IterationTimeout: 30 * time.Minute, IdleQuiet: 2 * time.Second, IdleWindow: 600 * time.Second, IdleEscalateAfter: 3}
 }
 
 func (s *Scanner) now() time.Time {
@@ -99,6 +108,9 @@ func (s *Scanner) ScanOnce(ctx context.Context) (ScanStats, error) {
 		return stats, err
 	}
 	if err := s.scanCheckpoints(ctx, now, &stats); err != nil {
+		return stats, err
+	}
+	if err := s.scanIdle(ctx, now, &stats); err != nil {
 		return stats, err
 	}
 	expired, err := s.Store.ExpireApprovals(ctx, now)
@@ -187,7 +199,7 @@ func (s *Scanner) wake(ctx context.Context, key, projectUID, taskID, kind string
 }
 
 func (s *Scanner) scanExpiredLeases(ctx context.Context, now time.Time, stats *ScanStats) error {
-	rows, err := s.Store.DB.QueryContext(ctx, `SELECT id, project_uid FROM tasks WHERE lease_until IS NOT NULL AND lease_until < ? AND status NOT IN ('completed','cancelled','revision','blocked') LIMIT 200`, now)
+	rows, err := s.Store.DB.QueryContext(ctx, `SELECT id, COALESCE(project_uid,'') FROM tasks WHERE lease_until IS NOT NULL AND lease_until < ? AND status NOT IN ('completed','cancelled','revision','blocked') LIMIT 200`, now)
 	if err != nil {
 		return fmt.Errorf("task: scan leases: %w", err)
 	}
@@ -232,7 +244,7 @@ func (s *Scanner) scanReady(ctx context.Context, now time.Time, stats *ScanStats
 
 func (s *Scanner) scanSubmitted(ctx context.Context, now time.Time, stats *ScanStats) error {
 	cutoff := now.Add(-s.SubmittedTimeout)
-	rows, err := s.Store.DB.QueryContext(ctx, `SELECT id, project_uid FROM tasks WHERE status = 'submitted' AND updated_at < ? LIMIT 200`, cutoff)
+	rows, err := s.Store.DB.QueryContext(ctx, `SELECT id, COALESCE(project_uid,'') FROM tasks WHERE status = 'submitted' AND updated_at < ? LIMIT 200`, cutoff)
 	if err != nil {
 		return fmt.Errorf("task: scan submitted: %w", err)
 	}
@@ -254,7 +266,7 @@ func (s *Scanner) scanSubmitted(ctx context.Context, now time.Time, stats *ScanS
 }
 
 func (s *Scanner) scanDivergence(ctx context.Context, now time.Time, stats *ScanStats) error {
-	rows, err := s.Store.DB.QueryContext(ctx, `SELECT id, project_uid FROM tasks WHERE needs_reconcile = 1 LIMIT 200`)
+	rows, err := s.Store.DB.QueryContext(ctx, `SELECT id, COALESCE(project_uid,'') FROM tasks WHERE needs_reconcile = 1 LIMIT 200`)
 	if err != nil {
 		return fmt.Errorf("task: scan divergence: %w", err)
 	}
@@ -277,7 +289,7 @@ func (s *Scanner) scanDivergence(ctx context.Context, now time.Time, stats *Scan
 
 func (s *Scanner) scanOccurrences(ctx context.Context, now time.Time, stats *ScanStats) error {
 	cutoff := now.Add(-s.OccurrenceGrace)
-	rows, err := s.Store.DB.QueryContext(ctx, `SELECT o.id, l.project_uid FROM loop_occurrences o JOIN loops l ON l.id = o.loop_id WHERE o.status IN ('pending','dispatching') AND o.updated_at < ? LIMIT 200`, cutoff)
+	rows, err := s.Store.DB.QueryContext(ctx, `SELECT o.id, COALESCE(l.project_uid,'') FROM loop_occurrences o JOIN loops l ON l.id = o.loop_id WHERE o.status IN ('pending','dispatching') AND o.updated_at < ? LIMIT 200`, cutoff)
 	if err != nil {
 		return fmt.Errorf("task: scan occurrences: %w", err)
 	}
@@ -313,7 +325,7 @@ func (s *Scanner) scanOccurrences(ctx context.Context, now time.Time, stats *Sca
 
 func (s *Scanner) scanIterations(ctx context.Context, now time.Time, stats *ScanStats) error {
 	cutoff := now.Add(-s.IterationTimeout)
-	rows, err := s.Store.DB.QueryContext(ctx, `SELECT i.id, l.project_uid FROM loop_iterations i JOIN loops l ON l.id = i.loop_id WHERE i.status IN ('dispatching','executing','verifying') AND i.updated_at < ? LIMIT 200`, cutoff)
+	rows, err := s.Store.DB.QueryContext(ctx, `SELECT i.id, COALESCE(l.project_uid,'') FROM loop_iterations i JOIN loops l ON l.id = i.loop_id WHERE i.status IN ('dispatching','executing','verifying') AND i.updated_at < ? LIMIT 200`, cutoff)
 	if err != nil {
 		return fmt.Errorf("task: scan iterations: %w", err)
 	}
@@ -343,7 +355,7 @@ func (s *Scanner) scanFragmentation(ctx context.Context, now time.Time, stats *S
 	if threshold <= 0 {
 		threshold = 3
 	}
-	rows, err := s.Store.DB.QueryContext(ctx, `SELECT project_uid, COALESCE(metadata_json, '{}') FROM tasks WHERE status NOT IN ('completed','cancelled','revision','blocked') LIMIT 2000`)
+	rows, err := s.Store.DB.QueryContext(ctx, `SELECT COALESCE(project_uid,''), COALESCE(metadata_json, '{}') FROM tasks WHERE status NOT IN ('completed','cancelled','revision','blocked') LIMIT 2000`)
 	if err != nil {
 		return fmt.Errorf("task: fragmentation scan: %w", err)
 	}
