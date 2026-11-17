@@ -177,6 +177,33 @@ func (s *Supervisor) Restart(ctx context.Context, id string) error {
 	return nil
 }
 
+// RestartWithSpec replaces the stored spec (for example the directory of a
+// freshly activated module version) and restarts the process on it, starting
+// the module when it is not managed yet. Used by the kernel health-to-process
+// gate after an activation.
+func (s *Supervisor) RestartWithSpec(ctx context.Context, spec Spec) error {
+	if spec.ID == "" || spec.SocketPath == "" || len(spec.Command) == 0 {
+		return errors.New("supervisor: id, socket and command are required")
+	}
+	withDefaults(&spec)
+	s.mu.Lock()
+	if _, ok := s.mods[spec.ID]; !ok {
+		s.mu.Unlock()
+		return s.Start(ctx, spec)
+	}
+	s.mods[spec.ID].spec = spec
+	s.mu.Unlock()
+	return s.Restart(ctx, spec.ID)
+}
+
+// Has reports whether a module id is managed by this supervisor.
+func (s *Supervisor) Has(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.mods[id]
+	return ok
+}
+
 func (s *Supervisor) setFailed(m *managed, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -3,6 +3,7 @@ package module
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -61,7 +62,13 @@ func (m *BundleManifest) CheckChannel(allowed []string) error {
 
 // RunMigrations executes the manifest migration command inside dir. It runs
 // once per installed version; the caller holds the manager lock.
-func (m *BundleManifest) RunMigrations(ctx context.Context, dir string) error {
+//
+// env carries the deployment values the module's migrate subcommand needs
+// (for mfgraph: MFGRAPH_DSN plus MODULE_ID); it is appended to the inherited
+// process environment so PATH/HOME keep working. The values may contain DSNs
+// or tokens and are never logged; only the command output is echoed on
+// failure (an absent variable is reported by name by the module itself).
+func (m *BundleManifest) RunMigrations(ctx context.Context, dir string, env []string) error {
 	if m.Migrations == nil || len(m.Migrations.Command) == 0 {
 		return nil
 	}
@@ -69,6 +76,9 @@ func (m *BundleManifest) RunMigrations(ctx context.Context, dir string) error {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, m.Migrations.Command[0], m.Migrations.Command[1:]...)
 	cmd.Dir = dir
+	if len(env) > 0 {
+		cmd.Env = append(os.Environ(), env...)
+	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("module: migrations for %s %s: %w: %s", m.Module, m.Version, err, strings.TrimSpace(string(out)))

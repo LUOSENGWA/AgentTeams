@@ -56,6 +56,12 @@ type Manager struct {
 	// AllowedChannels enforces the alpha/beta/stable allowlist (empty =
 	// all channels allowed).
 	AllowedChannels []string
+	// Env, when set, returns the per-deployment environment of a module
+	// (DSN, module id, tenant, ...). It is appended to the migration command
+	// environment in MigrateVersion and is the same value the process spec
+	// builder uses, so migration and serve see one configuration. It may
+	// contain secrets and must never be logged.
+	Env func(module string) []string
 }
 
 func (m *Manager) now() time.Time {
@@ -173,6 +179,13 @@ func (m *Manager) Install(ctx context.Context, bundleDir, manifestPath string) (
 				return fmt.Errorf("module: copy %q: %w", f.Name, err)
 			}
 		}
+		// The bundle format has no per-file mode: the manifest-declared
+		// executables (runtime entrypoint, migration command) are made
+		// executable here, everything else stays 0644.
+		if err := man.ApplyExecutableModes(tmp); err != nil {
+			_ = os.RemoveAll(tmp)
+			return err
+		}
 		if err := man.Verify(tmp); err != nil {
 			_ = os.RemoveAll(tmp)
 			return err
@@ -208,6 +221,43 @@ func (m *Manager) Install(ctx context.Context, bundleDir, manifestPath string) (
 	return out, nil
 }
 
+// moduleEnv returns the deployment env for a module; nil is empty.
+func (m *Manager) moduleEnv(module string) []string {
+	if m == nil || m.Env == nil {
+		return nil
+	}
+	return m.Env(module)
+}
+
+// InstalledManifest returns the manifest recorded for one installed version
+// directory (the install record written by Install). It does not change the
+// active version.
+func InstalledManifest(dir string) (*BundleManifest, error) {
+	rec, err := readInstallRecord(dir)
+	if err != nil {
+		return nil, fmt.Errorf("module: read install record %s: %w", dir, err)
+	}
+	return &rec.Manifest, nil
+}
+
+// CurrentManifest returns the manifest and version directory of the active
+// version (the <module>/current symlink target), or ErrNotInstalled.
+func (m *Manager) CurrentManifest(module string) (*BundleManifest, string, error) {
+	cur, err := m.currentVersion(module)
+	if err != nil {
+		return nil, "", err
+	}
+	if cur == "" {
+		return nil, "", fmt.Errorf("%w: %s has no current version", ErrNotInstalled, module)
+	}
+	dir := m.versionDir(module, cur)
+	man, err := InstalledManifest(dir)
+	if err != nil {
+		return nil, "", err
+	}
+	return man, dir, nil
+}
+
 // Activate points <module>/current at version. If health is non-nil it runs
 // after the switch; a health failure restores the previous link and is
 // returned. The switch is atomic (symlink + rename).
@@ -226,7 +276,7 @@ func (m *Manager) MigrateVersion(ctx context.Context, module, version string) er
 		if raw, err := os.ReadFile(markerPath); err == nil && strings.TrimSpace(string(raw)) == rec.Manifest.Digest() {
 			return nil
 		}
-		if err := rec.Manifest.RunMigrations(ctx, dir); err != nil {
+		if err := rec.Manifest.RunMigrations(ctx, dir, m.moduleEnv(module)); err != nil {
 			return err
 		}
 		if err := os.WriteFile(markerPath, []byte(rec.Manifest.Digest()), 0o644); err != nil {

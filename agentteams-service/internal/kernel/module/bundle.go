@@ -34,6 +34,13 @@ type BundleManifest struct {
 	Health       *ModuleHealth     `json:"health,omitempty"`
 	Capabilities []string          `json:"capabilities,omitempty"`
 	Routes       []string          `json:"routes,omitempty"`
+
+	// Informational fields carried over from the module's own manifest by the
+	// host release pipeline (see hostmanifest.go). The kernel authenticates
+	// bundles with bundle.sig over the whole manifest; these two are recorded
+	// only so the installed manifest keeps the source's provenance values.
+	SHA256    string `json:"sha256,omitempty"`
+	Signature string `json:"signature,omitempty"`
 }
 
 // ModuleRuntime is the v2 runtime declaration.
@@ -174,6 +181,48 @@ func (m *BundleManifest) Verify(dir string) error {
 		}
 		if !strings.EqualFold(got, f.SHA256) {
 			return fmt.Errorf("%w: %q sha256 %s, want %s", ErrInvalidBundle, f.Name, got, f.SHA256)
+		}
+	}
+	return nil
+}
+
+// DeclaredExecutables returns the bundle files that must be executable after
+// installation: runtime.entrypoint[0] and migrations.command[0]. The bundle
+// format carries no per-file mode bit, so a module declares its executables
+// through the runtime/migrations commands; other files stay 0644.
+func (m *BundleManifest) DeclaredExecutables() []string {
+	var out []string
+	if m.Runtime != nil && len(m.Runtime.Entrypoint) > 0 {
+		out = append(out, m.Runtime.Entrypoint[0])
+	}
+	if m.Migrations != nil && len(m.Migrations.Command) > 0 {
+		out = append(out, m.Migrations.Command[0])
+	}
+	return out
+}
+
+// ApplyExecutableModes chmods the manifest-declared executables inside the
+// installed version directory. Names that resolve outside dir or that do not
+// exist on disk (a PATH-resolved command) are ignored; a chmod failure on an
+// existing declared file is an error.
+func (m *BundleManifest) ApplyExecutableModes(dir string) error {
+	seen := map[string]bool{}
+	for _, name := range m.DeclaredExecutables() {
+		clean := filepath.Clean(strings.TrimSpace(name))
+		if clean == "." || clean == ".." || filepath.IsAbs(clean) || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+			continue
+		}
+		if seen[clean] {
+			continue
+		}
+		seen[clean] = true
+		full := filepath.Join(dir, clean)
+		info, err := os.Stat(full)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		if err := os.Chmod(full, 0o755); err != nil {
+			return fmt.Errorf("module: make %q executable: %w", clean, err)
 		}
 	}
 	return nil

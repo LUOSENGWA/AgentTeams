@@ -11,9 +11,12 @@ import (
 func clearServiceEnv(t *testing.T) {
 	t.Helper()
 	for _, k := range []string{
-		EnvListenAddr, EnvUDS, EnvEnabled, EnvServiceID, EnvResDSN, EnvOpsDSN,
+		EnvListenAddr, EnvUDS, EnvEnabled, EnvServiceID, EnvResDSN, EnvOpsDSN, EnvMemDSN,
 		EnvControllerURL, EnvInternalToken, EnvDefaultWorkerRuntime, EnvDefaultModel,
 		EnvOutboxInterval, EnvLogLevel, EnvShutdownTimeout,
+		EnvPowerContextEnabled, EnvPowerContextProxy, EnvPowerContextActor, EnvPowerContextDir, EnvPowerContextPython, EnvPowerContextSocket,
+		EnvMFGraphEnabled, EnvMFGraphPublisherEnabled, EnvMFGraphDSN, EnvMFGraphOpsDSN, EnvMFGraphDataDir,
+		EnvMFGraphTenantID, EnvMFGraphSocket, EnvMFGraphInternalToken, EnvMFGraphPublishInterval, EnvMFGraphReadyInterval,
 	} {
 		t.Setenv(k, "")
 	}
@@ -43,6 +46,55 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if cfg.ResDSN != "" || cfg.OpsDSN != "" {
 		t.Errorf("DSNs must have no default, got res=%q ops=%q", cfg.ResDSN, cfg.OpsDSN)
+	}
+}
+
+func TestLoadPowerContextConfig(t *testing.T) {
+	clearServiceEnv(t)
+	t.Setenv(EnvPowerContextEnabled, "true")
+	t.Setenv(EnvPowerContextDir, "/opt/agentteams/powercontext")
+	t.Setenv(EnvPowerContextPython, "/opt/agentteams/powercontext/venv/bin/python")
+	t.Setenv(EnvPowerContextSocket, "/run/agentteams/modules/powercontext/powercontext.sock")
+	cfg, err := Load(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.PowerContextEnabled || cfg.PowerContextDir != "/opt/agentteams/powercontext" {
+		t.Fatalf("powercontext config = %+v", cfg)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("validate: %v", err)
+	}
+	t.Setenv(EnvPowerContextEnabled, "true")
+	t.Setenv(EnvPowerContextProxy, "false")
+	t.Setenv(EnvPowerContextActor, "true")
+	cfg, err = Load(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("require-actor without proxy accepted")
+	}
+	t.Setenv(EnvPowerContextEnabled, "false")
+	t.Setenv(EnvPowerContextProxy, "true")
+	t.Setenv(EnvPowerContextActor, "false")
+	cfg, err = Load(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("PowerContext proxy without module accepted")
+	}
+	t.Setenv(EnvPowerContextActor, "")
+	t.Setenv(EnvPowerContextProxy, "")
+	t.Setenv(EnvPowerContextEnabled, "true")
+	t.Setenv(EnvPowerContextPython, "")
+	cfg, err = Load(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("PowerContext without python accepted")
 	}
 }
 
