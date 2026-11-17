@@ -514,6 +514,28 @@ def _load_phase_skill(ctx: Any, name: str) -> None:
         ctx.inject_context("The builtin " + name + " phase instructions are already loaded for this turn; do not reread them.\n" + text, source="teamharness_preloaded_skill")
 
 
+def _handoff_requester_route(api_event: dict) -> dict | None:
+    """Route a handoff's source conversation into the leader's requester route.
+
+    2026-11-17 (Phase B chain finding): a handoff delivered by the Controller
+    carries the original requester in ``source_route``. Without folding it into
+    the requester route the leader creates its main task with an empty
+    ``requester_reply_route``, so ``complete_task`` skips the requester
+    notification and ``main_task_completed`` is never emitted. The shape is
+    validated exactly like the Controller validates it (session starts with
+    ``!``, user with ``@``).
+    """
+    if not isinstance(api_event, dict) or api_event.get("kind") != "handoff":
+        return None
+    source = api_event.get("source_route")
+    if not isinstance(source, dict):
+        return None
+    session, user = source.get("target_session"), source.get("target_user")
+    if not (isinstance(session, str) and session.startswith("!") and isinstance(user, str) and user.startswith("@")):
+        return None
+    return {"channel": "matrix", "target_session": session, "target_user": user}
+
+
 async def _manager_report_context(ctx: Any) -> bool:
     if ctx.agent is None:
         return False
@@ -546,6 +568,14 @@ async def _manager_report_context(ctx: Any) -> bool:
         ctx.extras["coordinator_route_token"] = _coordinator_route.set(coordinator)
         ctx.inject_context("Send the verified final result to this coordinator replyRoute; the coordinator relays it to the original requester: " + json.dumps(coordinator), source="teamharness_coordinator_route")
     api_event = meta.get("teamharness_coordination") or {}
+    if not (isinstance(route, dict) and route.get("target_session")):
+        handoff_route = _handoff_requester_route(api_event)
+        if handoff_route:
+            ctx.extras.setdefault("requester_route_token", _requester_route.set(handoff_route))
+            ctx.inject_context(
+                "Preserve the original requester route when creating the task: " + json.dumps(handoff_route),
+                source="teamharness_requester_route",
+            )
     if meta.get("teamharness_matrix_coordination"):
         receipt = await asyncio.to_thread(_controller_json, "coordination/events/" + urllib.parse.quote(api_event.get("id", ""), safe=""))
         if (api_event.get("kind") not in {"handoff", "task_assigned", "task_submitted", "project_ready", "main_task_ready"}
