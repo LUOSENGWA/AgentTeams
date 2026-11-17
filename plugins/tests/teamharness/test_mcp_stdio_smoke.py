@@ -40,7 +40,7 @@ def test_mcp_stdio_initialize_and_tools_list() -> None:
     assert init["result"]["serverInfo"]["version"] == _manifest_version()
     assert init["result"]["capabilities"]["tools"] == {}
     names = {tool["name"] for tool in tools["result"]["tools"]}
-    assert names == {"health", "message", "roomflow", "filesync", "artifact", "projectflow", "taskflow", "build_review_context"}
+    assert names == {"health", "message", "roomflow", "filesync", "artifact", "projectflow", "taskflow", "build_review_context", "checklist"}
 
 
 def test_mcp_version_from_qwenpaw_installed_layout(tmp_path: Path) -> None:
