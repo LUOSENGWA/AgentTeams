@@ -121,6 +121,26 @@ func TestUnifiedEntryInclusterUsesDNSSources(t *testing.T) {
 	}
 }
 
+func TestUnifiedEntryResolvesSingleLabelHost(t *testing.T) {
+	old := entryLookupHost
+	entryLookupHost = func(string) ([]string, error) { return []string{"127.0.0.1"}, nil }
+	defer func() { entryLookupHost = old }()
+
+	i, g := newUnifiedEntryInitializer(Config{
+		UnifiedEntryEnabled: true,
+		ControllerURL:       "http://d41-e2e-controller:8090",
+	})
+	if err := i.initUnifiedEntryRoutes(context.Background()); err != nil {
+		t.Fatalf("unified entry: %v", err)
+	}
+	if len(g.sources) != 1 || !g.sources[0].static || g.sources[0].address != "127.0.0.1" || g.sources[0].port != 8090 {
+		t.Fatalf("want resolved static source, got %v", g.sources)
+	}
+	if len(g.routes) != 1 || g.routes[0].service != "unified-entry-api.static" {
+		t.Fatalf("want static route for resolved host, got %v", g.routes)
+	}
+}
+
 func TestParseEntryURLRejectsUnsupportedScheme(t *testing.T) {
 	if _, _, _, err := parseEntryURL("ftp://127.0.0.1:21"); err == nil {
 		t.Fatal("expected non-http(s) scheme to be rejected")
