@@ -42,11 +42,17 @@ type Task struct {
 	ExecutingTeamID string
 	// A1 (13/30 §3/§12.2, upstream #1646): dispatch team, main/execution kind,
 	// and the access scope for project-less tasks ('' project + scope fields).
-	TaskKind          string // main|execution (default main)
-	TeamID            string // dispatch team (backfilled from project owner team)
-	MainTaskID        string // main task for execution children
-	ScopeType         string // team|agent|principal (default team)
-	ScopeID           string // team uid / agent uid / principal uid
+	TaskKind   string // main|execution (default main)
+	TeamID     string // dispatch team (backfilled from project owner team)
+	MainTaskID string // main task for execution children
+	ScopeType  string // team|agent|principal (default team)
+	ScopeID    string // team uid / agent uid / principal uid
+	// A5 (13/30 §7): review gate — reviewer list, round budget, gate status
+	// (none|in_review|approved|rejected|escalated) and current round.
+	ReviewersJSON     json.RawMessage
+	MaxReviewRounds   int
+	ReviewStatus      string
+	ReviewRound       int
 	Title             string
 	Description       string
 	Status            State
@@ -161,7 +167,7 @@ func (s *Store) now() time.Time {
 	return time.Now().UTC()
 }
 
-const taskColumns = "id, project_uid, parent_task_id, executing_team_id, title, description, status, priority, assignee_type, assignee_id, creator_type, creator_id, blocked_reason, submission_id, attempt, version, COALESCE(decision_class,''), COALESCE(submitted_by_type,''), COALESCE(submitted_by_id,''), submitted_at, COALESCE(result_status,''), COALESCE(result_json,'null'), COALESCE(result_digest,''), COALESCE(cancel_reason,''), COALESCE(replacement_task_id,''), cancelled_at, COALESCE(decision_status,''), created_at, updated_at, lease_id, lease_holder_type, lease_holder_id, lease_until, checklist_json, checklist_done, checklist_total, COALESCE(task_kind,'main'), COALESCE(team_id,''), COALESCE(main_task_id,''), COALESCE(scope_type,'team'), COALESCE(scope_id,'')"
+const taskColumns = "id, project_uid, parent_task_id, executing_team_id, title, description, status, priority, assignee_type, assignee_id, creator_type, creator_id, blocked_reason, submission_id, attempt, version, COALESCE(decision_class,''), COALESCE(submitted_by_type,''), COALESCE(submitted_by_id,''), submitted_at, COALESCE(result_status,''), COALESCE(result_json,'null'), COALESCE(result_digest,''), COALESCE(cancel_reason,''), COALESCE(replacement_task_id,''), cancelled_at, COALESCE(decision_status,''), created_at, updated_at, lease_id, lease_holder_type, lease_holder_id, lease_until, checklist_json, checklist_done, checklist_total, COALESCE(task_kind,'main'), COALESCE(team_id,''), COALESCE(main_task_id,''), COALESCE(scope_type,'team'), COALESCE(scope_id,''), COALESCE(reviewers_json,'[]'), max_review_rounds, COALESCE(review_status,'none'), review_round"
 
 // Create inserts a planned task and its first event in one transaction.
 func (s *Store) Create(ctx context.Context, t *Task, a Actor) (*Task, error) {
@@ -224,6 +230,12 @@ func (s *Store) Create(ctx context.Context, t *Task, a Actor) (*Task, error) {
 	if err != nil {
 		return nil, err
 	}
+	// A5: the DB defaults for the review gate (applied on insert) — mirror
+	// them on the returned in-memory row so the create view is accurate.
+	t.ReviewersJSON = json.RawMessage("[]")
+	t.MaxReviewRounds = 3
+	t.ReviewStatus = ReviewNone
+	t.ReviewRound = 0
 	return t, nil
 }
 
@@ -615,8 +627,11 @@ func scanTask(r rowScanner) (*Task, error) {
 	var cancelledAt sql.NullTime
 	var taskKind, teamID, mainTaskID, scopeType, scopeID sql.NullString
 	var checklistJSON []byte
+	var reviewersJSON []byte
+	var maxRounds, reviewRound int
+	var reviewStatus string
 	var status string
-	err := r.Scan(&t.ID, &projectUID, &parentID, &execTeam, &t.Title, &desc, &status, &t.Priority, &at, &aid, &ct, &cid, &blocked, &submission, &t.Attempt, &t.Version, &decisionClass, &submittedByType, &submittedByID, &submittedAt, &resultStatus, &resultJSON, &resultDigest, &cancelReason, &replacementTaskID, &cancelledAt, &decisionStatus, &t.CreatedAt, &t.UpdatedAt, &leaseID, &leaseHT, &leaseHI, &leaseUntil, &checklistJSON, &t.ChecklistDone, &t.ChecklistTotal, &taskKind, &teamID, &mainTaskID, &scopeType, &scopeID)
+	err := r.Scan(&t.ID, &projectUID, &parentID, &execTeam, &t.Title, &desc, &status, &t.Priority, &at, &aid, &ct, &cid, &blocked, &submission, &t.Attempt, &t.Version, &decisionClass, &submittedByType, &submittedByID, &submittedAt, &resultStatus, &resultJSON, &resultDigest, &cancelReason, &replacementTaskID, &cancelledAt, &decisionStatus, &t.CreatedAt, &t.UpdatedAt, &leaseID, &leaseHT, &leaseHI, &leaseUntil, &checklistJSON, &t.ChecklistDone, &t.ChecklistTotal, &taskKind, &teamID, &mainTaskID, &scopeType, &scopeID, &reviewersJSON, &maxRounds, &reviewStatus, &reviewRound)
 	if err != nil {
 		return nil, err
 	}
@@ -651,6 +666,14 @@ func scanTask(r rowScanner) (*Task, error) {
 	}
 	if t.ScopeType == "" {
 		t.ScopeType = "team"
+	}
+	t.ReviewersJSON = reviewersJSON
+	if len(t.ReviewersJSON) == 0 {
+		t.ReviewersJSON = json.RawMessage("[]")
+	}
+	t.MaxReviewRounds, t.ReviewStatus, t.ReviewRound = maxRounds, reviewStatus, reviewRound
+	if t.ReviewStatus == "" {
+		t.ReviewStatus = "none"
 	}
 	t.LeaseID, t.LeaseHolderType, t.LeaseHolderID = leaseID.String, leaseHT.String, leaseHI.String
 	if leaseUntil.Valid {

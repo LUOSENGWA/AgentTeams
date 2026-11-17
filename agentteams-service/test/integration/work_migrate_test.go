@@ -81,8 +81,8 @@ func TestMigrateWorkSchema(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatalf("iterate tables: %v", err)
 	}
-	if len(tables) != 32 {
-		t.Fatalf("work tables = %d, want 32: %v", len(tables), tables)
+	if len(tables) != 33 {
+		t.Fatalf("work tables = %d, want 33: %v", len(tables), tables)
 	}
 
 	var generated int
