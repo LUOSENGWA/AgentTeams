@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	gomysql "github.com/go-sql-driver/mysql"
 )
 
 // ValidationError is one legacy-import rule violation (13/28 §9).
@@ -287,10 +289,6 @@ func (s *Store) ImportLegacyProject(ctx context.Context, req LegacyImportRequest
 		return nil, fmt.Errorf("task: import legacy lookup: %w", err)
 	}
 	now := s.now()
-	var beforeTasks int
-	if err := s.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM tasks WHERE project_uid = ?", req.ProjectUID).Scan(&beforeTasks); err != nil {
-		return nil, fmt.Errorf("task: import legacy pre-count: %w", err)
-	}
 	batchID := NewID()
 	errJSON, _ := json.Marshal(val.Errors)
 	if _, err := s.DB.ExecContext(ctx, "INSERT INTO import_batches (id, source, scope, path, content_sha256, status, stats_json, errors_json, started_at) VALUES (?, ?, ?, ?, ?, 'running', NULL, ?, ?)",
@@ -302,19 +300,25 @@ func (s *Store) ImportLegacyProject(ctx context.Context, req LegacyImportRequest
 		_, err := s.DB.ExecContext(ctx, "UPDATE import_batches SET status = ?, stats_json = ?, finished_at = ? WHERE id = ?", status, string(raw), s.now(), batchID)
 		return err
 	}
-	projKey := metaString(req.Meta, "project_id")
-	if projKey != "" {
-		if _, err := s.DB.ExecContext(ctx, "INSERT INTO project_aliases (alias_key, project_uid, source, created_at) VALUES (?, ?, 'legacy', ?) ON DUPLICATE KEY UPDATE project_uid = VALUES(project_uid)", projKey, req.ProjectUID, now); err != nil {
-			_ = finish("failed", map[string]any{"error": "project alias"})
-			return nil, fmt.Errorf("task: import legacy alias: %w", err)
-		}
-	}
-	wf, err := s.ImportProjectWorkflow(ctx, req.ProjectUID, req.Meta, a)
+	// The workflow phase owns the projects row (F-A single source): it
+	// converges on the one (owner_scope, owner_team_key, project_key) row,
+	// logs a V10 dual-write conflict with kept_live semantics when a
+	// different import identity already owns the key (F-B, design 28 §V10:
+	// write conflict log, do not block), and writes the key->uid alias. The
+	// tasks phase no longer upserts the projects row at all in this flow.
+	wf, err := s.importProjectWorkflow(ctx, req.ProjectUID, req.Meta, a, batchID)
 	if err != nil {
 		_ = finish("failed", map[string]any{"error": err.Error()})
 		return nil, err
 	}
-	tk, err := s.importProjectTasks(ctx, req.ProjectUID, req.Meta, a, batchID)
+	// Every later statement — task count, task insert, legacy_sources,
+	// import_rows, reconciliation — runs under the converged uid (F-D).
+	converged := wf.ProjectUID
+	var beforeTasks int
+	if err := s.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM tasks WHERE project_uid = ?", converged).Scan(&beforeTasks); err != nil {
+		return nil, fmt.Errorf("task: import legacy pre-count: %w", err)
+	}
+	tk, err := s.importProjectTasks(ctx, converged, req.Meta, a, batchID, false)
 	if err != nil {
 		_ = finish("failed", map[string]any{"error": err.Error()})
 		return nil, err
@@ -323,7 +327,7 @@ func (s *Store) ImportLegacyProject(ctx context.Context, req LegacyImportRequest
 	if err := s.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM import_conflicts WHERE batch_id = ?", batchID).Scan(&conflicts); err != nil {
 		return nil, fmt.Errorf("task: import legacy conflicts: %w", err)
 	}
-	rec, err := s.reconcileImport(ctx, req.ProjectUID, wf, beforeTasks, tk)
+	rec, err := s.reconcileImport(ctx, converged, wf, beforeTasks, tk)
 	if err != nil {
 		_ = finish("failed", map[string]any{"error": err.Error()})
 		return nil, err
@@ -457,6 +461,16 @@ func (s *Store) RollbackImportBatch(ctx context.Context, batchID string, a Actor
 					}
 				}
 			case "workflow_instance":
+				// Dual-write pairs converge on one shared instance (F-D): if
+				// another non-rolled-back batch also records this instance,
+				// deleting it would destroy that batch's workflow, so keep it.
+				var shared int
+				if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM import_rows r JOIN import_batches b ON b.id = r.batch_id WHERE r.entity_type = 'workflow_instance' AND r.entity_id = ? AND b.id != ? AND b.status <> 'rolled_back'", r.id, batchID).Scan(&shared); err != nil {
+					return fmt.Errorf("task: rollback instance check %s: %w", r.id, err)
+				}
+				if shared > 0 {
+					continue
+				}
 				for _, q := range []string{
 					"DELETE FROM workflow_events WHERE instance_id = ?",
 					"DELETE FROM workflow_edges WHERE instance_id = ?",
@@ -479,4 +493,98 @@ func (s *Store) RollbackImportBatch(ctx context.Context, batchID string, a Actor
 		}
 		return recordProjectAudit(ctx, tx, batchID, a, "import.rollback", now)
 	})
+}
+
+// isDuplicateKey reports whether err is a MySQL/OceanBase duplicate-entry
+// error (1062), the same detection pattern used by anchors and resources.
+func isDuplicateKey(err error) bool {
+	var mysqlErr *gomysql.MySQLError
+	return errors.As(err, &mysqlErr) && mysqlErr.Number == 1062
+}
+
+// lookupProjectRow reads the projects row that owns one
+// (owner_scope, owner_team_key, project_key) tuple.
+func (s *Store) lookupProjectRow(ctx context.Context, tx *sql.Tx, ownerScope, ownerTeamID, projectKey string) (projectUID, scopeVal, teamVal string, found bool, err error) {
+	err = tx.QueryRowContext(ctx,
+		"SELECT project_uid, owner_scope, COALESCE(owner_team_id, '') FROM projects WHERE owner_scope = ? AND IFNULL(owner_team_id, '') = ? AND project_key = ?",
+		ownerScope, ownerTeamID, projectKey).Scan(&projectUID, &scopeVal, &teamVal)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", "", false, nil
+	}
+	if err != nil {
+		return "", "", "", false, err
+	}
+	return projectUID, scopeVal, teamVal, true, nil
+}
+
+// ensureProjectRow converges the projects row of one legacy image (F-A/F-B/F-D).
+//
+// It resolves the unique (owner_scope, owner_team_key, project_key) row:
+//   - absent: create it under projectUID (the caller's import identity);
+//   - present under projectUID: the same import identity is re-running —
+//     refresh name/updated_at silently, no conflict;
+//   - present under a different projectUID: a second legacy source claims
+//     the same key — a V10 dual-write conflict. Record kept_live in
+//     import_conflicts (only when batchID is set) and converge on the
+//     existing row's uid; the import proceeds (design 28 §V10: write the
+//     conflict log, do not block; F-B replaces the hard 1062 error).
+//
+// The returned uid is the one aliases, workflow instances, and tasks must
+// reference (F-D). The helper never rewrites owner_scope/owner_team_id on
+// an existing row, so the generated owner_team_key column and the unique
+// key are never touched by an upsert — the two-phase ON-DUP-UPDATE path
+// that made SeekDB return 1062 for corpus dual-write pairs is gone. A
+// plain INSERT is used when the row is absent; a concurrent 1062 race is
+// re-read and treated as the existing-row case.
+func (s *Store) ensureProjectRow(ctx context.Context, tx *sql.Tx, projectUID, projectKey, title, ownerScope, ownerTeamID, batchID string, now time.Time) (string, error) {
+	uid, _, _, found, err := s.lookupProjectRow(ctx, tx, ownerScope, ownerTeamID, projectKey)
+	if err != nil {
+		return "", fmt.Errorf("task: ensure project %q lookup: %w", projectKey, err)
+	}
+	if !found {
+		_, err := tx.ExecContext(ctx,
+			"INSERT INTO projects (project_uid, project_key, owner_scope, owner_team_id, name, status, version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'active', 1, ?, ?)",
+			projectUID, projectKey, ownerScope, nullStr(ownerTeamID), title, now, now)
+		if err == nil {
+			uid = projectUID
+		} else if !isDuplicateKey(err) {
+			return "", fmt.Errorf("task: ensure project %q insert: %w", projectKey, err)
+		} else {
+			// A concurrent writer created the row between SELECT and INSERT.
+			uid, _, _, found, err = s.lookupProjectRow(ctx, tx, ownerScope, ownerTeamID, projectKey)
+			if err != nil {
+				return "", fmt.Errorf("task: ensure project %q race lookup: %w", projectKey, err)
+			}
+			if !found {
+				return "", fmt.Errorf("task: ensure project %q: duplicate key but row not found", projectKey)
+			}
+		}
+	}
+	if uid != projectUID {
+		// V10 dual-write conflict: kept_live — the live row's uid wins.
+		// field='project_uid' because the conflicting attribute is the row's
+		// identity: legacy_value is the caller's fresh uid, live_value the
+		// uid kept in projects. One row per key (uk dedup); the latest
+		// second writer's batch_id wins.
+		if batchID != "" {
+			if _, err := tx.ExecContext(ctx,
+				"INSERT INTO import_conflicts (id, batch_id, entity_type, entity_id, field, legacy_value, live_value, resolution, created_at) VALUES (?, ?, 'project', ?, 'project_uid', ?, ?, 'kept_live', ?) ON DUPLICATE KEY UPDATE batch_id = VALUES(batch_id), legacy_value = VALUES(legacy_value), live_value = VALUES(live_value)",
+				NewID(), batchID, projectKey, projectUID, uid, now); err != nil {
+				return "", fmt.Errorf("task: ensure project conflict %q: %w", projectKey, err)
+			}
+		}
+		// kept_live: never rewrite owner_scope/owner_team_id on the live row.
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE projects SET name = ?, updated_at = ? WHERE project_uid = ?", title, now, uid); err != nil {
+		return "", fmt.Errorf("task: ensure project %q refresh: %w", projectKey, err)
+	}
+	// The alias always points at the converged (live) uid — a second writer
+	// never redirects the key to its own fresh uid (the dangling-alias bug
+	// behind F-D).
+	if _, err := tx.ExecContext(ctx,
+		"INSERT INTO project_aliases (alias_key, project_uid, source, created_at) VALUES (?, ?, 'legacy', ?) ON DUPLICATE KEY UPDATE project_uid = VALUES(project_uid), created_at = VALUES(created_at)",
+		projectKey, uid, now); err != nil {
+		return "", fmt.Errorf("task: ensure project alias %q: %w", projectKey, err)
+	}
+	return uid, nil
 }

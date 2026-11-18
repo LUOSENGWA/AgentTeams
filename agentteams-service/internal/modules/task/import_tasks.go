@@ -27,14 +27,20 @@ type TaskImportReport struct {
 // work.task_dependencies and task_events (source=imported). It is
 // insert-only: an existing task keeps its live state, and a status that no
 // longer matches the legacy value is reported as a mismatch instead of being
-// overwritten.
+// overwritten. The projects row is ensured under the caller's identity and
+// the returned tasks reference the converged uid (F-A/F-D): the ownership
+// tuple comes from legacyOwnerScope, the same single source as the workflow
+// phase.
 func (s *Store) ImportProjectTasks(ctx context.Context, projectUID string, legacy map[string]any, a Actor) (*TaskImportReport, error) {
-	return s.importProjectTasks(ctx, projectUID, legacy, a, "")
+	return s.importProjectTasks(ctx, projectUID, legacy, a, "", true)
 }
 
-// importProjectTasks is the internal form; batchID non-empty enables the V10
-// conflict log (kept-live resolution, deduped by entity+field).
-func (s *Store) importProjectTasks(ctx context.Context, projectUID string, legacy map[string]any, a Actor, batchID string) (*TaskImportReport, error) {
+// importProjectTasks is the internal form. batchID non-empty enables the V10
+// conflict log (kept-live resolution, deduped by entity+field). ensure
+// non-empty means this call owns the projects row (standalone entry points);
+// the legacy batch flow passes false because the workflow phase already
+// ensured and converged the row for the whole import.
+func (s *Store) importProjectTasks(ctx context.Context, projectUID string, legacy map[string]any, a Actor, batchID string, ensure bool) (*TaskImportReport, error) {
 	if strings.TrimSpace(projectUID) == "" {
 		return nil, invalidRequest("task: import tasks: project_uid is required")
 	}
@@ -46,20 +52,17 @@ func (s *Store) importProjectTasks(ctx context.Context, projectUID string, legac
 		if projectKey == "" {
 			return invalidRequest("task: import tasks: project_id or title is required")
 		}
-		// A legacy image usually carries its team id; keep the project row
-		// readable by the project API (owner_team_id is NULL for global
-		// images, hence the COALESCE in projectColumns).
-		legacyTeam := metaString(legacy, "team_id")
-		if legacyTeam == "" {
-			legacyTeam = metaString(legacy, "team")
-		}
-		ownerScope := "team"
-		if legacyTeam == "" {
-			ownerScope = "global"
-		}
-		if _, err := tx.ExecContext(ctx, "INSERT INTO projects (project_uid, project_key, owner_scope, owner_team_id, name, status, version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'active', 1, ?, ?) ON DUPLICATE KEY UPDATE owner_scope = VALUES(owner_scope), owner_team_id = VALUES(owner_team_id), name = VALUES(name), updated_at = VALUES(updated_at)",
-			projectUID, projectKey, ownerScope, nullStr(legacyTeam), fallback(metaString(legacy, "title"), projectKey), now, now); err != nil {
-			return fmt.Errorf("task: import tasks project: %w", err)
+		uid := projectUID
+		if ensure {
+			// A legacy image usually carries its team id; keep the project
+			// row readable by the project API (owner_team_id is NULL for
+			// global images, hence the COALESCE in projectColumns).
+			ownerScope, ownerTeamID := legacyOwnerScope(legacy)
+			var err error
+			uid, err = s.ensureProjectRow(ctx, tx, projectUID, projectKey, fallback(metaString(legacy, "title"), projectKey), ownerScope, ownerTeamID, batchID, now)
+			if err != nil {
+				return err
+			}
 		}
 
 		seen := map[string]bool{}
@@ -84,7 +87,7 @@ func (s *Store) importProjectTasks(ctx context.Context, projectUID string, legac
 				parentTaskID = metaString(lt, "parentTaskId")
 			}
 			res, err := tx.ExecContext(ctx, "INSERT IGNORE INTO tasks (id, project_uid, parent_task_id, title, status, priority, assignee_type, assignee_id, creator_type, version, metadata_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 3, 'worker', ?, 'imported', 1, ?, ?, ?)",
-				id, projectUID, nullStr(parentTaskID), fallback(metaString(lt, "title"), id), string(status), nullStr(metaString(lt, "assigned_to")), meta, now, now)
+				id, uid, nullStr(parentTaskID), fallback(metaString(lt, "title"), id), string(status), nullStr(metaString(lt, "assigned_to")), meta, now, now)
 			if err != nil {
 				return fmt.Errorf("task: import task %q: %w", id, err)
 			}
@@ -96,7 +99,7 @@ func (s *Store) importProjectTasks(ctx context.Context, projectUID string, legac
 				rep.Inserted++
 				rep.InsertedIDs = append(rep.InsertedIDs, id)
 				if _, err := tx.ExecContext(ctx, "INSERT INTO task_events (event_id, seq, task_id, project_uid, kind, from_status, to_status, actor_type, actor_id, action, payload_json, source, created_at) VALUES (?, 1, ?, ?, 'task.created', NULL, ?, 'system', ?, 'import', ?, 'imported', ?)",
-					NewID(), id, projectUID, string(status), fallback(a.ID, "importer"), meta, now); err != nil {
+					NewID(), id, uid, string(status), fallback(a.ID, "importer"), meta, now); err != nil {
 					return fmt.Errorf("task: import event %q: %w", id, err)
 				}
 			} else {
@@ -121,7 +124,7 @@ func (s *Store) importProjectTasks(ctx context.Context, projectUID string, legac
 		// Parent references are validated after the rows land so an import
 		// batch cannot leave an unknown parent or a cycle behind (the whole
 		// transaction rolls back on error).
-		if err := validateImportedParents(ctx, tx, projectUID); err != nil {
+		if err := validateImportedParents(ctx, tx, uid); err != nil {
 			return err
 		}
 
