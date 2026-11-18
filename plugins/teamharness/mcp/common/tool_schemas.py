@@ -584,7 +584,19 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 },
                 "payload": {
                     "type": "object",
-                    "description": "Task payload; flat arguments are also accepted. advance_task requires mainTaskId. accept_task_result requires mainTaskId (the coordinating main), taskId (the execution subtask), submissionId, resultStatus and accepted.",
+                    "description": (
+                        "Task payload; flat arguments are also accepted. "
+                        "advance_task requires mainTaskId. accept_task_result "
+                        "requires mainTaskId (the coordinating main), taskId "
+                        "(the execution subtask), submissionId, resultStatus "
+                        "and accepted. request_attention additionally accepts "
+                        "nmh {kind:'nmh_question', node, index, total, phase, "
+                        "options?, suggested?, expires_at?, options_echo?} — the "
+                        "optional NMH structured envelope that lands on the "
+                        "record; and, on the terminal answer (nmh.phase='lock' "
+                        "or nmh.index==nmh.total), nmhLock {nodes:[{id,status,"
+                        "answer}], spec_ref?} to persist task.nmhLock."
+                    ),
                     "additionalProperties": True,
                 },
                 "mainTaskId": {
