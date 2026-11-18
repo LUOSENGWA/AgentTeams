@@ -67,6 +67,11 @@ func (g *Gateway) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/tasks/{id}/renew", g.forward("POST", "/internal/v1/tasks/%s/renew"))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/attention", g.forward("POST", "/internal/v1/tasks/%s/attention"))
 	mux.HandleFunc("GET /api/v1/tasks/{id}/attention", g.forward("GET", "/internal/v1/tasks/%s/attention"))
+	// TH-4 resolve, task-scoped face: the TaskForge task module owns the
+	// work.attention_records row when the controller routes tasks through
+	// the service (the project-scoped dashboard route above writes the
+	// TeamHarness task meta instead).
+	mux.HandleFunc("POST /api/v1/tasks/{id}/attention/resolve", g.forward("POST", "/internal/v1/tasks/%s/attention/resolve"))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/reviews", g.forward("POST", "/internal/v1/tasks/%s/reviews"))
 	mux.HandleFunc("GET /api/v1/tasks/{id}/reviews", g.forward("GET", "/internal/v1/tasks/%s/reviews"))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/restore", g.forward("POST", "/internal/v1/tasks/%s/restore"))

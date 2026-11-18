@@ -65,6 +65,7 @@ func (h *Handler) RegisterAt(m *http.ServeMux, prefix string) {
 	add("POST "+prefix+"/tasks/{id}/renew", h.renewLease)
 	add("POST "+prefix+"/tasks/{id}/attention", h.requestAttention)
 	add("GET "+prefix+"/tasks/{id}/attention", h.listAttention)
+	add("POST "+prefix+"/tasks/{id}/attention/resolve", h.resolveAttention)
 	add("POST "+prefix+"/tasks/{id}/reviews", h.reviewTask)
 	add("GET "+prefix+"/tasks/{id}/reviews", h.getReview)
 	add("PUT "+prefix+"/tasks/{id}/review-gate", h.setReviewGate)
@@ -558,6 +559,14 @@ func writeTaskError(w http.ResponseWriter, err error) {
 		status, code = http.StatusBadRequest, "invalid_request"
 	case errors.Is(err, ErrAttentionNotFound):
 		status, code = http.StatusNotFound, "attention_not_found"
+	case errors.Is(err, ErrAttentionResolveRequiresHuman):
+		status, code = http.StatusForbidden, "not_a_human_member"
+	case errors.Is(err, ErrAttentionNotPending):
+		status, code = http.StatusConflict, "attention_not_pending"
+	case errors.Is(err, ErrAttentionAlreadyResolved):
+		status, code = http.StatusConflict, "attention_already_resolved"
+	case errors.Is(err, ErrResolutionNotAnOption):
+		status, code = http.StatusBadRequest, "resolution_not_an_option"
 	case errors.Is(err, ErrFrozenUnfreezeRequiresApproval), errors.Is(err, ErrTaskFrozen):
 		status, code = http.StatusConflict, "frozen_unfreeze_requires_approval"
 	case errors.Is(err, ErrApprovalRequiresHuman):
@@ -1042,6 +1051,38 @@ func (h *Handler) listAttention(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"attention": out})
 }
 
+// resolveAttention serves POST /tasks/{id}/attention/resolve: the structured
+// human answer that closes the task's latest pending attention record (the
+// service half of the dashboard resolve; the controller's project-scoped
+// endpoint writes the TeamHarness task meta instead). Body: {resolution,
+// comment?, evidence?, kind?, resolved_via?}.
+func (h *Handler) resolveAttention(w http.ResponseWriter, r *http.Request) {
+	taskID := r.PathValue("id")
+	if err := h.authorizeTask(r.Context(), r, taskID, true); err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	var req ResolveAttentionRequest
+	if err := decodeBody(r, &req); err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	res, err := h.Store.ResolveAttention(r.Context(), taskID, req, actorOf(r))
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"task_id":      taskID,
+		"resolved":     true,
+		"idempotent":   res.Reused,
+		"resolved_via": res.Record.ResolvedVia,
+		"resolved_by":  res.Record.ResolvedBy,
+		"resolved_at":  res.Record.ResolvedAt,
+		"attention":    attentionView(res.Record),
+		"task":         toView(res.Task),
+	})
+}
 func attentionView(a *AttentionRecord) map[string]any {
 	if a == nil {
 		return nil
@@ -1062,6 +1103,15 @@ func attentionView(a *AttentionRecord) map[string]any {
 	}
 	if a.Resolved {
 		v["resolved_via"], v["resolved_by"], v["resolved_actor"], v["resolved_role"], v["resolved_at"] = a.ResolvedVia, a.ResolvedBy, a.ResolvedActor, a.ResolvedRole, a.ResolvedAt
+		if a.Resolution != "" {
+			v["resolution"] = a.Resolution
+		}
+		if a.Comment != "" {
+			v["comment"] = a.Comment
+		}
+		if len(a.EvidenceJSON) > 0 {
+			v["evidence"] = json.RawMessage(a.EvidenceJSON)
+		}
 	}
 	return v
 }
