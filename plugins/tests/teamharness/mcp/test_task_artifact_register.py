@@ -26,6 +26,7 @@ if str(MCP_DIR) not in sys.path:
     sys.path.insert(0, str(MCP_DIR))
 
 import server  # noqa: E402
+from artifact import publish as publish_mod  # noqa: E402
 
 ROOM = "!task:example.test"
 TASK_ID = "t4a-task-01"
@@ -193,6 +194,29 @@ def _submit_task_artifacts(tmp_path: Path) -> tuple[list[dict[str, Any]], dict[s
         "",
     )
     return results, files
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("notes.md", "text/markdown"),
+        ("plan.txt", "text/plain"),
+        ("data.json", "application/json"),
+        ("config.yaml", "application/yaml"),
+        ("archive.unknownext", "application/octet-stream"),
+    ],
+)
+def test_artifact_mimetype_survives_hosts_without_mime_db(
+    monkeypatch: pytest.MonkeyPatch, name: str, expected: str
+) -> None:
+    """Slim container images ship without /etc/mime.types, so
+    mimetypes.guess_type returns None for .md and friends; the suffix
+    fallback must still classify the common text/structured types (and
+    only those) correctly."""
+    import mimetypes
+
+    monkeypatch.setattr(mimetypes, "guess_type", lambda _p: (None, None))
+    assert publish_mod._artifact_mimetype(Path(name)) == expected
 
 
 def test_publish_success_registers_storage_ref(
