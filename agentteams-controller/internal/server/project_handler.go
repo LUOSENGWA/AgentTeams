@@ -463,6 +463,14 @@ type workflowResponse struct {
 	RequesterReport map[string]any      `json:"requester_report,omitempty"`
 	ReplyRoute      map[string]any      `json:"reply_route,omitempty"`
 	SourceRoomID    string              `json:"source_room_id,omitempty"`
+	// ProjectRoomID is the project's collaboration room (meta.json room_id,
+	// written by TeamHarness start_project). It is the authoritative
+	// project↔room key for UI navigation (workbench project→rooms rail);
+	// SourceRoomID is the intake/DM room where the task was submitted and
+	// the two are distinct rooms. omitempty: projects created before the
+	// TeamHarness write the field have no room yet, and consumers must treat
+	// absence as "no authoritative room" (honest fallback), not an error.
+	ProjectRoomID string              `json:"project_room_id,omitempty"`
 	// TasksDetail is populated only when ?includeTasks=true; otherwise it is
 	// omitted so the default workflow response stays lightweight.
 	TasksDetail []taskDetail `json:"tasks_detail,omitempty"`
@@ -1462,6 +1470,7 @@ func (h *ProjectHandler) buildWorkflow(meta *projectMeta, team string, includeTa
 		RequesterReport: meta.RequesterReport,
 		ReplyRoute:      meta.ReplyRoute,
 		SourceRoomID:    meta.SourceRoomID,
+		ProjectRoomID:   meta.RoomID,
 		TasksDetail:     tasksDetail,
 		UpdatedBy:       meta.UpdatedBy,
 		UpdatedAt:       meta.UpdatedAt,
@@ -2285,6 +2294,138 @@ func (h *ProjectHandler) collectProjectRooms(ctx context.Context, meta *projectM
 		}
 	}
 	return rooms, nil
+}
+
+// projectRoomInfo is one authoritative room associated with a project.
+//
+// Kind is the source of the association:
+//
+//	"project" — meta.json room_id (the project's collaboration room, written
+//	by TeamHarness start_project); the room the UI project rail leads with.
+//	"source"  — meta.json source_room_id (intake/DM room the task was
+//	submitted in).
+//	"task"    — per-task TaskMeta room_id (shared/tasks/{id}/meta.json,
+//	the task assignment room).
+//
+// RoomID is the raw Matrix room id exactly as the writer persisted it
+// (no normalization — the UI needs it verbatim for Matrix addressing;
+// collectProjectRooms' matrix: normalization is spawn-association-only).
+type projectRoomInfo struct {
+	RoomID string `json:"room_id"`
+	Kind   string `json:"kind"`
+	TaskID string `json:"task_id,omitempty"`
+	Title  string `json:"title,omitempty"`
+}
+
+type projectRoomsResponse struct {
+	ProjectID string            `json:"project_id"`
+	TeamID    string            `json:"team_id,omitempty"`
+	Rooms     []projectRoomInfo `json:"rooms"`
+}
+
+// GetProjectRooms returns the project's authoritative room association list
+// (read-only; the workbench project→rooms navigation rail, stage 1).
+//
+// Data sources are all authoritative writer-side fields — no naming-
+// convention guessing (the frontend previously had to infer rooms from
+// "TASK:<id>" prefixes and "Project: <title>" room names, which broke on
+// renamed rooms and non-standard titles):
+//
+//  1. meta.json room_id           → kind "project"
+//  2. meta.json source_room_id    → kind "source"
+//  3. shared/tasks/{id}/meta.json room_id → kind "task" (same read +
+//     task/project id validation as collectProjectRooms; unreadable TaskMeta
+//     contributes nothing, never a 500)
+//
+// ACL mirrors the other project GET endpoints (RequireAuthz ActionGet +
+// checkProjectAccess; W4: scoped callers hitting a project they do not own
+// get 404, never 403, so project ids cannot be enumerated). Duplicate room
+// ids collapse in priority order project > source > task (first wins).
+func (h *ProjectHandler) GetProjectRooms(w http.ResponseWriter, r *http.Request) {
+	projectID := r.PathValue("id")
+	if projectID == "" {
+		httputil.WriteError(w, http.StatusBadRequest, "project id is required")
+		return
+	}
+	caller := authpkg.CallerFromContext(r.Context())
+	teamFilter := r.URL.Query().Get("team")
+
+	prefixes, crToEffective, err := h.teamProjectPrefixes(r.Context())
+	if err != nil {
+		writeK8sError(w, "get project rooms: resolve prefixes", err)
+		return
+	}
+	matches, err := h.resolveProjectMeta(r.Context(), projectID, prefixes, teamFilter, caller, crToEffective)
+	if err != nil {
+		writeK8sError(w, "get project rooms", err)
+		return
+	}
+	match, ok := h.resolveSingleProjectMatch(w, matches)
+	if !ok {
+		return
+	}
+	meta, team := match.meta, match.team
+	if err := h.checkProjectAccess(caller, team, crToEffective); err != nil {
+		if _, ok := err.(*accessDeniedError); ok {
+			httputil.WriteError(w, http.StatusNotFound, "project not found")
+			return
+		}
+		httputil.WriteError(w, http.StatusForbidden, err.Error())
+		return
+	}
+
+	rooms := make([]projectRoomInfo, 0, 4)
+	seen := make(map[string]bool)
+	addRoom := func(roomID, kind, taskID, title string) {
+		roomID = strings.TrimSpace(roomID)
+		if roomID == "" || seen[roomID] {
+			return
+		}
+		seen[roomID] = true
+		rooms = append(rooms, projectRoomInfo{RoomID: roomID, Kind: kind, TaskID: taskID, Title: title})
+	}
+	addRoom(meta.RoomID, "project", "", meta.Title)
+	addRoom(meta.SourceRoomID, "source", "", meta.Title)
+
+	// Task rooms: same graph selection as collectProjectRooms (loop plans
+	// read Loop.Tasks), keeping each task's id + title for the UI labels.
+	graphTasks := meta.Tasks
+	if meta.PlanType == "loop" && meta.Loop != nil {
+		graphTasks = meta.Loop.Tasks
+	}
+	seenTask := make(map[string]bool)
+	for _, task := range graphTasks {
+		taskID := strings.TrimSpace(task.TaskID)
+		if taskID == "" || seenTask[taskID] {
+			continue
+		}
+		seenTask[taskID] = true
+		title := strings.TrimSpace(task.Title)
+		if title == "" {
+			title = taskID
+		}
+		for _, key := range taskMetaKeys(taskID, team) {
+			data, gerr := h.oss.GetObject(r.Context(), key)
+			if gerr != nil {
+				continue
+			}
+			var raw map[string]any
+			if json.Unmarshal(data, &raw) != nil {
+				continue
+			}
+			if str(raw["task_id"]) != taskID || str(raw["project_id"]) != meta.ProjectID {
+				continue // another task/project sharing this id
+			}
+			addRoom(str(raw["room_id"]), "task", taskID, title)
+			break
+		}
+	}
+
+	httputil.WriteJSON(w, http.StatusOK, projectRoomsResponse{
+		ProjectID: meta.ProjectID,
+		TeamID:    meta.TeamID,
+		Rooms:     rooms,
+	})
 }
 
 // spawnBelongsToProject reports whether a spawn chat belongs to the project's
