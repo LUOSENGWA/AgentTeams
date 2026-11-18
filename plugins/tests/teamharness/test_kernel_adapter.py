@@ -763,3 +763,32 @@ def test_checklist_stale_version_maps_conflict(stub: Any) -> None:
     assert out["ok"] is False
     assert out["code"] == "conflict_version"
     assert out["status"] == 409
+
+def test_taskflow_accept_maps_to_service(stub: Any) -> None:
+    out = _taskflow("accept_task_result", {"taskId": "t1", "resultStatus": "SUCCESS"}, role="leader")
+    assert out is not None and out["ok"] is True
+    assert out["tool"] == "taskflow" and out["action"] == "accept_task_result"
+    assert out["task"]["status"] == "completed" and out["accepted"] is True
+    assert stub.calls[-1]["method"] == "POST" and stub.calls[-1]["path"] == "/api/v1/tasks/t1/accept"
+    assert json.loads(stub.calls[-1]["body"])["result_status"] == "SUCCESS"
+
+
+def test_taskflow_accept_reject_path(stub: Any) -> None:
+    out = _taskflow("accept_task_result", {"taskId": "t1", "accepted": False, "reason": "weak evidence"}, role="leader")
+    assert out is not None and out["ok"] is True and out["accepted"] is False
+    assert stub.calls[-1]["path"] == "/api/v1/tasks/t1/reject"
+
+
+def test_taskflow_accept_requires_leader(stub: Any) -> None:
+    out = _taskflow("accept_task_result", {"taskId": "t1"}, role="worker")
+    assert out is not None and out["ok"] is False
+    assert out["code"] == "invalid_role" and out["status"] == 403
+    assert not [c for c in stub.calls if c["path"].endswith("/accept") or c["path"].endswith("/reject")]
+
+
+def test_taskflow_checkpoint_passes_through_in_kernel_mode(stub: Any) -> None:
+    # checkpoint_task targets the controller-plane recovery API, not the
+    # service task module: the kernel adapter must let it fall through to
+    # the file-backed path instead of failing with unsupported_remote_action.
+    assert _taskflow("checkpoint_task", {"taskId": "t1", "team": "w1"}, role="worker") is None
+
