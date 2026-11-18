@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import asyncio
+import copy
 import json
 import sys
 from contextvars import ContextVar
@@ -91,6 +92,21 @@ def _sanitize(value: Any) -> None:
                 setattr(value, attr, item)
             else:
                 _sanitize(item)
+
+
+def _tool_call_with_input(call: Any, input_value: Any) -> Any:
+    """Return a copy of *call* carrying *input_value* for one invocation.
+
+    Runtime-owned route/event metadata must never be written back into the
+    tool-call block itself: that block is persisted in the agent context and
+    the model imitates its arguments on later turns, where the strict
+    role-specific input schema rejects the internal fields (2026-11-17 chain
+    regression: "Additional properties are not allowed ('originEventId',
+    'requesterReplyRoute' were unexpected)").
+    """
+    execution_call = copy.copy(call)
+    execution_call.input = input_value
+    return execution_call
 
 
 def _sanitizer_factory(_ctx: Any, _agent_config: Any):
@@ -190,22 +206,39 @@ def _sanitizer_factory(_ctx: Any, _agent_config: Any):
             route = _requester_route.get()
             coordinator = _coordinator_route.get()
             name = str(getattr(call, "name", "")).split("__")[-1]
+            execution_call = call
             if (route or coordinator) and isinstance(args, dict):
+                # Runtime-owned route/event metadata is injected for this
+                # invocation only. It is written to a copy of the call, never
+                # back to the tool-call block: that block is persisted in the
+                # agent context, re-read by the model on later turns and
+                # imitated, while the strict role-specific input schema
+                # rejects the internal fields (2026-11-17 chain regression).
+                routed_args = copy.deepcopy(args)
+                injected = False
                 if name == "message":
                     if _source_event.get():
-                        args["originEventId"] = _source_event.get()
+                        routed_args["originEventId"] = _source_event.get()
+                        injected = True
                     if route:
-                        args["requesterReplyRoute"] = route
+                        routed_args["requesterReplyRoute"] = route
+                        injected = True
                     if coordinator:
-                        args["coordinatorReplyRoute"] = coordinator
-                elif (name == "projectflow" and args.get("action") in {"start_project", "create_project", "create_quick_project"}) or (name == "taskflow" and args.get("action") == "start_task"):
-                    if isinstance(args.get("payload"), dict):
+                        routed_args["coordinatorReplyRoute"] = coordinator
+                        injected = True
+                elif (name == "projectflow" and routed_args.get("action") in {"start_project", "create_project", "create_quick_project"}) or (name == "taskflow" and routed_args.get("action") == "start_task"):
+                    if isinstance(routed_args.get("payload"), dict):
                         if route:
-                            args["payload"]["requesterReplyRoute"] = route
+                            routed_args["payload"]["requesterReplyRoute"] = route
+                            injected = True
                         if coordinator:
-                            args["payload"]["replyRoute"] = coordinator
-                if json_input:
-                    call.input = json.dumps(args, ensure_ascii=False)
+                            routed_args["payload"]["replyRoute"] = coordinator
+                            injected = True
+                if injected:
+                    execution_call = _tool_call_with_input(
+                        call,
+                        json.dumps(routed_args, ensure_ascii=False) if json_input else routed_args,
+                    )
             command = str(args.get("command") or "") if isinstance(args, dict) else ""
             if (
                 getattr(call, "name", "") == "execute_shell_command"
@@ -215,7 +248,7 @@ def _sanitizer_factory(_ctx: Any, _agent_config: Any):
 
                 yield ToolResponse(state="error", content=[{"type": "text", "text": _CLEANUP_GUIDANCE}])
                 return
-            async for item in next_handler(**input_kwargs):
+            async for item in next_handler(**{**input_kwargs, "tool_call": execution_call}):
                 _record_team_context_result(name, item)
                 if name in {"projectflow", "taskflow"} and args.get("action") == "accept_task_result" and _review_task.get():
                     for block in getattr(item, "content", []):
