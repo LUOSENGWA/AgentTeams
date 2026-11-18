@@ -436,8 +436,17 @@ def _taskflow_review(payload: dict[str, Any], room: str) -> dict[str, Any] | Non
 
 
 def taskflow(arguments: dict[str, Any], action: str, payload: dict[str, Any], role: str) -> dict[str, Any] | None:
-    """Return a kernel-backed result, or None when the adapter is disabled."""
+    """Return a kernel-backed result, or None to use the file-backed path.
+
+    None means "adapter off" (dispatch never runs) or an explicit
+    pass-through: ``checkpoint_task`` targets the controller-plane task
+    recovery API (shared/lib/task_recovery.py, etag CAS against the
+    controller), not the service task module, so it keeps working in
+    kernel mode without touching service routes or local meta state.
+    """
     if not enabled():
+        return None
+    if action == "checkpoint_task":
         return None
     room = _room(arguments, payload)
     handlers = {
@@ -448,6 +457,7 @@ def taskflow(arguments: dict[str, Any], action: str, payload: dict[str, Any], ro
         "cancel_task": lambda: _taskflow_cancel(payload, room, role),
         "request_attention": lambda: _taskflow_attention(payload, room),
         "review_task": lambda: _taskflow_review(payload, room),
+        "accept_task_result": lambda: _taskflow_accept(payload, role, room),
     }
     if action == "report_progress":
         return _call("taskflow", action, lambda: _taskflow_progress(payload, room, role))
@@ -533,10 +543,16 @@ def _project_create(arguments: dict[str, Any], payload: dict[str, Any]) -> dict[
     return {"ok": True, "tool": "projectflow", "action": "create_project", "project": project, "synced": True, "remote": True}
 
 
-def _project_accept(payload: dict[str, Any]) -> dict[str, Any] | None:
+def _accept_via_service(tool: str, payload: dict[str, Any]) -> dict[str, Any] | None:
+    """Shared accept/reject against the kernel task API.
+
+    The service is the authority for acceptance gates (hierarchy guard,
+    checklist gate, protocol enforce) — the file-mode local gates in
+    project/flow.py are intentionally NOT re-implemented here.
+    """
     task_id = str(payload.get("taskId") or payload.get("task_id") or "").strip()
     if not task_id:
-        return _error("projectflow", "accept_task_result", "taskId is required")
+        return _error(tool, "accept_task_result", "taskId is required")
     accepted = payload.get("accepted", True)
     accepted = True if accepted is None else bool(accepted)
     client = _client()
@@ -547,7 +563,17 @@ def _project_accept(payload: dict[str, Any]) -> dict[str, Any] | None:
         })
     else:
         task = client.post(f"/api/v1/tasks/{task_id}/reject", {"reason": str(payload.get("reason") or "revision requested")})
-    return {"ok": True, "tool": "projectflow", "action": "accept_task_result", "task": _task_view(task), "accepted": accepted, "remote": True}
+    return {"ok": True, "tool": tool, "action": "accept_task_result", "task": _task_view(task), "accepted": accepted, "remote": True}
+
+
+def _project_accept(payload: dict[str, Any]) -> dict[str, Any] | None:
+    return _accept_via_service("projectflow", payload)
+
+
+def _taskflow_accept(payload: dict[str, Any], role: str, room: str) -> dict[str, Any] | None:
+    if role != "leader":
+        return _error("taskflow", "accept_task_result", "accept_task_result requires leader role", code="invalid_role", status=403)
+    return _accept_via_service("taskflow", payload)
 
 
 def _project_action(action: str, payload: dict[str, Any]) -> dict[str, Any] | None:
