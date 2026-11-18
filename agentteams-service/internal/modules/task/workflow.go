@@ -12,6 +12,11 @@ import (
 
 // WorkflowImportReport is the reconciliation result of one import.
 type WorkflowImportReport struct {
+	// ProjectUID is the converged uid of the projects row this import
+	// landed on (F-D): when a dual-write pair converges on a row owned by
+	// an earlier import identity, this is that earlier uid, not the caller
+	// uid. Instances, nodes, and events below reference it.
+	ProjectUID      string
 	InstanceID      string
 	InstanceCreated bool
 	Tasks           int
@@ -45,7 +50,18 @@ func MapLegacyStatus(s string) State {
 // (the T4b dual-write primitive). It is idempotent: the instance is created
 // once, nodes/edges are upserted, and stale dependency edges are removed.
 // The input is the decoded project meta JSON.
+//
+// It is the single owner of the projects row for legacy imports (F-A): the
+// ownership tuple comes from legacyOwnerScope (meta team field), shared with
+// the tasks phase, so one import never writes two rows with contradictory
+// scopes for the same key. A dual-write pair converges on the existing row
+// and logs a kept_live conflict instead of hard-failing (F-B, design 28
+// §V10), and the report carries the converged uid (F-D).
 func (s *Store) ImportProjectWorkflow(ctx context.Context, projectUID string, legacy map[string]any, a Actor) (*WorkflowImportReport, error) {
+	return s.importProjectWorkflow(ctx, projectUID, legacy, a, "")
+}
+
+func (s *Store) importProjectWorkflow(ctx context.Context, projectUID string, legacy map[string]any, a Actor, batchID string) (*WorkflowImportReport, error) {
 	if strings.TrimSpace(projectUID) == "" {
 		return nil, invalidRequest("task: import workflow: project_uid is required")
 	}
@@ -58,17 +74,15 @@ func (s *Store) ImportProjectWorkflow(ctx context.Context, projectUID string, le
 			return invalidRequest("task: import workflow: project_id or title is required")
 		}
 		title := fallback(metaString(legacy, "title"), projectKey)
-		if _, err := tx.ExecContext(ctx, "INSERT INTO projects (project_uid, project_key, owner_scope, name, status, version, created_at, updated_at) VALUES (?, ?, 'team', ?, 'active', 1, ?, ?) ON DUPLICATE KEY UPDATE name = VALUES(name), updated_at = VALUES(updated_at)",
-			projectUID, projectKey, title, now, now); err != nil {
-			return fmt.Errorf("task: import workflow project: %w", err)
+		ownerScope, ownerTeamID := legacyOwnerScope(legacy)
+		uid, err := s.ensureProjectRow(ctx, tx, projectUID, projectKey, title, ownerScope, ownerTeamID, batchID, now)
+		if err != nil {
+			return err
 		}
-		if _, err := tx.ExecContext(ctx, "INSERT INTO project_aliases (alias_key, project_uid, source, created_at) VALUES (?, ?, 'legacy', ?) ON DUPLICATE KEY UPDATE project_uid = VALUES(project_uid)",
-			projectKey, projectUID, now); err != nil {
-			return fmt.Errorf("task: import workflow alias: %w", err)
-		}
+		rep.ProjectUID = uid
 
 		instanceID := ""
-		err := tx.QueryRowContext(ctx, "SELECT instance_id FROM workflow_instances WHERE project_uid = ? AND scope = 'project' AND instance_key = 'default'", projectUID).Scan(&instanceID)
+		err = tx.QueryRowContext(ctx, "SELECT instance_id FROM workflow_instances WHERE project_uid = ? AND scope = 'project' AND instance_key = 'default'", uid).Scan(&instanceID)
 		if errors.Is(err, sql.ErrNoRows) {
 			instanceID = NewID()
 			principal := a.ID
@@ -76,7 +90,7 @@ func (s *Store) ImportProjectWorkflow(ctx context.Context, projectUID string, le
 				principal = NewID()
 			}
 			if _, err := tx.ExecContext(ctx, "INSERT INTO workflow_instances (instance_id, project_uid, scope, instance_key, status, version, created_by_type, created_by_principal_uid, created_at, updated_at) VALUES (?, ?, 'project', 'default', 'active', 1, 'system', ?, ?, ?)",
-				instanceID, projectUID, principal, now, now); err != nil {
+				instanceID, uid, principal, now, now); err != nil {
 				return fmt.Errorf("task: import workflow instance: %w", err)
 			}
 			rep.InstanceCreated = true
@@ -127,7 +141,7 @@ func (s *Store) ImportProjectWorkflow(ctx context.Context, projectUID string, le
 		if rep.InstanceCreated {
 			payload, _ := json.Marshal(rep)
 			if _, err := tx.ExecContext(ctx, "INSERT INTO workflow_events (event_id, project_uid, instance_id, seq, event_type, payload_json, source, created_at) VALUES (?, ?, ?, 1, 'imported', ?, 'imported', ?)",
-				NewID(), projectUID, instanceID, payload, now); err != nil {
+				NewID(), uid, instanceID, payload, now); err != nil {
 				return fmt.Errorf("task: import workflow event: %w", err)
 			}
 		}
