@@ -371,6 +371,19 @@ func (h *ProjectHandler) PutTaskMeta(w http.ResponseWriter, r *http.Request) {
 			`If-None-Match must be the literal "*" (create-if-absent); a specific ETag is not supported`)
 		return
 	}
+	// W5 stop window (U4-1): once the meta write cutover is on, the task's
+	// meta.json is no longer the write authority — the task module owns task
+	// state. Refuse every commit — create-if-absent and If-Match update
+	// alike — with the same 409/meta_writes_stopped body the project meta
+	// commit returns (PutProjectMeta), before the body is read, so nothing
+	// below can change the answer while the window is open.
+	if h.stopMetaWrites {
+		httputil.WriteJSON(w, http.StatusConflict, struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		}{Code: "meta_writes_stopped", Message: "task meta is read-only after the W5 write cutover; the task module is the write authority"})
+		return
+	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, taskMetaCommitMaxBytes))
 	if err != nil {
 		var tooLarge *http.MaxBytesError
