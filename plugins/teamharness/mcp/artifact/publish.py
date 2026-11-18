@@ -293,8 +293,34 @@ def _resolve_workspace_artifact_path(arguments: dict[str, Any], source_path: str
     return normalized, local_path
 
 
+# Suffix fallback for hosts without a system mime database: slim
+# container images (and the QwenPaw harness image) ship without
+# /etc/mime.types, so mimetypes.guess_type alone would classify .md and
+# friends as application/octet-stream, which also changes the Matrix
+# upload Content-Type. Keep this list aligned with _artifact_is_text.
+_MIME_FALLBACK_BY_SUFFIX = {
+    ".md": "text/markdown",
+    ".markdown": "text/markdown",
+    ".rst": "text/x-rst",
+    ".txt": "text/plain",
+    ".text": "text/plain",
+    ".csv": "text/csv",
+    ".html": "text/html",
+    ".htm": "text/html",
+    ".json": "application/json",
+    ".yaml": "application/yaml",
+    ".yml": "application/yaml",
+    ".xml": "application/xml",
+    ".toml": "application/toml",
+    ".js": "application/javascript",
+}
+
+
 def _artifact_mimetype(path: Path) -> str:
-    return mimetypes.guess_type(str(path))[0] or "application/octet-stream"
+    guessed = mimetypes.guess_type(str(path))[0]
+    if guessed:
+        return guessed
+    return _MIME_FALLBACK_BY_SUFFIX.get(path.suffix.lower()) or "application/octet-stream"
 
 
 def _artifact_is_text(path: Path, mimetype: str) -> bool:
