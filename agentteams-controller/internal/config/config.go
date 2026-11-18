@@ -105,6 +105,11 @@ type Config struct {
 	// object fallback on 404/unavailable; X-Workflow-Source reports the
 	// source. Off by default.
 	TaskForgeMetaCutover bool
+	// TaskForgeDualWriteRequired makes the W2 mirror a precondition of a
+	// project meta write (W4 write cutover).
+	TaskForgeDualWriteRequired bool
+	// TaskForgeStopMetaWrites freezes project and task meta writes (W5 stop window).
+	TaskForgeStopMetaWrites bool
 
 	// Provider selection (driven by Helm values)
 	GatewayProvider string // "higress"     | "ai-gateway"
