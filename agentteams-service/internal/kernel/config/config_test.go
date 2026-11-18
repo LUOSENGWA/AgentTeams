@@ -17,6 +17,7 @@ func clearServiceEnv(t *testing.T) {
 		EnvPowerContextEnabled, EnvPowerContextProxy, EnvPowerContextActor, EnvPowerContextDir, EnvPowerContextPython, EnvPowerContextSocket,
 		EnvMFGraphEnabled, EnvMFGraphPublisherEnabled, EnvMFGraphDSN, EnvMFGraphOpsDSN, EnvMFGraphDataDir,
 		EnvMFGraphTenantID, EnvMFGraphSocket, EnvMFGraphInternalToken, EnvMFGraphPublishInterval, EnvMFGraphReadyInterval,
+		EnvTaskForgeSupervised, EnvTaskForgeBin, EnvModuleSocketDir,
 	} {
 		t.Setenv(k, "")
 	}
@@ -304,5 +305,53 @@ func TestValidateNonPositiveTimeout(t *testing.T) {
 	}
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("Validate with zero ShutdownTimeout: want error, got nil")
+	}
+}
+
+// U5-2: the supervised task module knobs parse from env; supervised stays
+// off by default so production behavior is unchanged.
+func TestLoadTaskForgeEnv(t *testing.T) {
+	clearServiceEnv(t)
+
+	cfg, err := Load(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.TaskForgeSupervised {
+		t.Error("TaskForgeSupervised must default to false")
+	}
+	if cfg.TaskForgeBin != "taskforge" {
+		t.Errorf("TaskForgeBin = %q, want taskforge (PATH lookup)", cfg.TaskForgeBin)
+	}
+	if cfg.ModuleSocketDir != "/run/agentteams/modules" {
+		t.Errorf("ModuleSocketDir = %q, want /run/agentteams/modules", cfg.ModuleSocketDir)
+	}
+
+	t.Setenv(EnvTaskForgeSupervised, "1")
+	t.Setenv(EnvTaskForgeBin, "/usr/local/bin/taskforge")
+	t.Setenv(EnvModuleSocketDir, "/sock")
+	cfg, err = Load(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.TaskForgeSupervised {
+		t.Error("TaskForgeSupervised = false, want true from env")
+	}
+	if cfg.TaskForgeBin != "/usr/local/bin/taskforge" || cfg.ModuleSocketDir != "/sock" {
+		t.Errorf("taskforge env override = %q/%q", cfg.TaskForgeBin, cfg.ModuleSocketDir)
+	}
+
+	t.Setenv(EnvTaskForgeSupervised, "0")
+	cfg, err = Load(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.TaskForgeSupervised {
+		t.Error("TaskForgeSupervised = true after env 0")
+	}
+
+	t.Setenv(EnvTaskForgeSupervised, "not-a-bool")
+	if _, err := Load(nil); err == nil {
+		t.Fatal("Load with invalid " + EnvTaskForgeSupervised + ": want error, got nil")
 	}
 }

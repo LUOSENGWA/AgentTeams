@@ -13,7 +13,7 @@ index e3a9b5d2e..59f22ab23 100755
              if ${DOCKER_CMD} ps -a --format '{{.Names}}' | grep -q "^agentteams-controller$"; then
                  log "$(msg install.reinstall.removing_proxy)"
                  ${DOCKER_CMD} stop agentteams-controller 2>/dev/null || true
-@@ -3958,6 +3962,110 @@ _start_dashboard() {
+@@ -3958,6 +3962,113 @@ _start_dashboard() {
  # Manager Installation (Interactive)
  # ============================================================
  
@@ -104,6 +104,9 @@ index e3a9b5d2e..59f22ab23 100755
 +            -e "AGENTTEAMS_SERVICE_CONTROLLER_URL=http://agentteams-controller:8090" \
 +            -e "AGENTTEAMS_SERVICE_INTERNAL_TOKEN=${AGENTTEAMS_INTERNAL_TOKEN}" \
 +            -e "AGENTTEAMS_SERVICE_LISTEN_ADDR=:8080" \
++            -e "AGENTTEAMS_SERVICE_TASKFORGE_SUPERVISED=${AGENTTEAMS_SERVICE_TASKFORGE_SUPERVISED:-0}" \
++            -e "AGENTTEAMS_SERVICE_TASKFORGE_BIN=${AGENTTEAMS_SERVICE_TASKFORGE_BIN:-/usr/local/bin/taskforge}" \
++            -e "AGENTTEAMS_SERVICE_MODULE_SOCKET_DIR=${AGENTTEAMS_SERVICE_MODULE_SOCKET_DIR:-/tmp/agentteams-modules}" \
 +            --restart unless-stopped \
 +            "$image" >/dev/null || return 1
 +    fi
@@ -124,7 +127,7 @@ index e3a9b5d2e..59f22ab23 100755
  install_manager() {
      log "$(msg install.title)"
      log "$(msg install.registry "${AGENTTEAMS_REGISTRY}")"
-@@ -4082,6 +4190,10 @@ install_manager() {
+@@ -4082,6 +4193,10 @@ install_manager() {
      fi
      AGENTTEAMS_MINIO_PASSWORD="${AGENTTEAMS_MINIO_PASSWORD:-${AGENTTEAMS_ADMIN_PASSWORD}}"
      AGENTTEAMS_MANAGER_GATEWAY_KEY="${AGENTTEAMS_MANAGER_GATEWAY_KEY:-$(generate_key)}"
@@ -135,7 +138,7 @@ index e3a9b5d2e..59f22ab23 100755
      # Dashboard session secret for multi-user login (issue #1311).
      # Generated once and written to the env file so upgrades and rebuilds reuse it.
      DASHBOARD_SESSION_SECRET="${DASHBOARD_SESSION_SECRET:-$(generate_key)}"
-@@ -4295,6 +4407,11 @@ AGENTTEAMS_MINIO_PASSWORD=${AGENTTEAMS_MINIO_PASSWORD}
+@@ -4295,6 +4410,14 @@ AGENTTEAMS_MINIO_PASSWORD=${AGENTTEAMS_MINIO_PASSWORD}
  # Internal
  AGENTTEAMS_MANAGER_PASSWORD=${AGENTTEAMS_MANAGER_PASSWORD}
  AGENTTEAMS_REGISTRATION_TOKEN=${AGENTTEAMS_REGISTRATION_TOKEN}
@@ -144,10 +147,13 @@ index e3a9b5d2e..59f22ab23 100755
 +# Data-plane service (embedded)
 +AGENTTEAMS_SERVICE_ENABLED=${AGENTTEAMS_SERVICE_ENABLED:-1}
 +AGENTTEAMS_SERVICE_IMAGE=${AGENTTEAMS_SERVICE_IMAGE}
++AGENTTEAMS_SERVICE_TASKFORGE_SUPERVISED=${AGENTTEAMS_SERVICE_TASKFORGE_SUPERVISED:-0}
++AGENTTEAMS_SERVICE_TASKFORGE_BIN=${AGENTTEAMS_SERVICE_TASKFORGE_BIN:-/usr/local/bin/taskforge}
++AGENTTEAMS_SERVICE_MODULE_SOCKET_DIR=${AGENTTEAMS_SERVICE_MODULE_SOCKET_DIR:-/tmp/agentteams-modules}
  
  # GitHub (optional)
  AGENTTEAMS_GITHUB_TOKEN=${AGENTTEAMS_GITHUB_TOKEN:-}
-@@ -4568,6 +4685,15 @@ CREDEOF
+@@ -4568,6 +4691,15 @@ CREDEOF
      # Ensure agentteams-net Docker network exists
      ${DOCKER_CMD} network inspect agentteams-net >/dev/null 2>&1 || ${DOCKER_CMD} network create agentteams-net
  
@@ -163,7 +169,7 @@ index e3a9b5d2e..59f22ab23 100755
      if [ "${AGENTTEAMS_USE_EMBEDDED}" != "1" ] && [ "${AGENTTEAMS_UPGRADE:-0}" = "1" ]; then
          # Check if current installation is embedded — downgrade to legacy is not supported
          if ${DOCKER_CMD} ps -a --format '{{.Names}} {{.Image}}' 2>/dev/null | grep "^agentteams-controller " | grep -q "embedded"; then
-@@ -4611,6 +4737,7 @@ CREDEOF
+@@ -4611,6 +4743,7 @@ CREDEOF
              -e "${_ctrl_env_prefix}LLM_API_KEY=${AGENTTEAMS_LLM_API_KEY}"
              -e "${_ctrl_env_prefix}DEFAULT_MODEL=${AGENTTEAMS_DEFAULT_MODEL}"
              -e "${_ctrl_env_prefix}MANAGER_GATEWAY_KEY=${AGENTTEAMS_MANAGER_GATEWAY_KEY}"
@@ -171,7 +177,7 @@ index e3a9b5d2e..59f22ab23 100755
              -e "${_ctrl_env_prefix}MANAGER_RUNTIME=${AGENTTEAMS_MANAGER_RUNTIME:-qwenpaw}"
              -e "${_ctrl_env_prefix}MANAGER_IMAGE=${_selected_manager_image}"
              -e "${_ctrl_env_prefix}DEFAULT_WORKER_RUNTIME=${AGENTTEAMS_DEFAULT_WORKER_RUNTIME:-qwenpaw}"
-@@ -4732,6 +4859,11 @@ CREDEOF
+@@ -4732,6 +4865,11 @@ CREDEOF
              _ctrl_env_args+=(-e "${_ctrl_env_prefix}CMS_WORKSPACE=${AGENTTEAMS_CMS_WORKSPACE}")
          fi
  
@@ -183,7 +189,7 @@ index e3a9b5d2e..59f22ab23 100755
          # The Controller advertises its own in-network URL to the Manager and
          # Workers it provisions; the image default (127.0.0.1) only resolves
          # inside the Controller container itself.
-@@ -4787,6 +4919,11 @@ CREDEOF
+@@ -4787,6 +4925,11 @@ CREDEOF
          _wait_for_url "http://127.0.0.1:9000/minio/health/live" agentteams-controller 60 "MinIO" || exit 1
          _wait_for_url "http://127.0.0.1:8080/status" agentteams-controller 120 "Higress Gateway" || exit 1
  
@@ -195,7 +201,7 @@ index e3a9b5d2e..59f22ab23 100755
          # Wait for controller to create Manager Agent container
          log "Waiting for Manager Agent container..."
          local _mgr_wait=0
-@@ -5309,12 +5446,35 @@ uninstall_agentteams() {
+@@ -5309,12 +5452,35 @@ uninstall_agentteams() {
      # rm` against an in-use volume fails silently because of the trailing
      # `|| true`. Skipping this used to leave room/message history behind
      # across "uninstall + reinstall" cycles. See PR #692.

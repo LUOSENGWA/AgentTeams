@@ -20,6 +20,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strconv"
@@ -72,6 +73,26 @@ func waitForPCHealthy(ctx context.Context, mod *powercontext.Module, timeout tim
 		time.Sleep(500 * time.Millisecond)
 	}
 	return string(last.Status) + ": " + last.Detail
+}
+
+// taskforgeModuleSpec builds the supervisor contract for the supervised task
+// module (U5-2): the configured binary (default "taskforge", resolved on
+// PATH; the service image places it at /usr/local/bin/taskforge), the UDS
+// socket under ModuleSocketDir, and exactly the env the module binary reads
+// — per-boot token, socket, DSNs, log level, protocol switch. The supervisor
+// prepends os.Environ(), so nothing else is passed.
+func taskforgeModuleSpec(bin, socketDir, token, logLevel, workDSN, opsDSN, cfgDSN string, protocolEnforce bool) supervisor.Spec {
+	socket := filepath.Join(socketDir, "taskforge.sock")
+	return supervisor.Spec{
+		ID: "taskforge", SocketPath: socket, Command: []string{bin},
+		Env: []string{
+			"MODULE_ID=taskforge", "MODULE_SOCKET=" + socket, "MODULE_INTERNAL_TOKEN=" + token,
+			"TASKFORGE_WORK_DSN=" + workDSN, "TASKFORGE_OPS_DSN=" + opsDSN,
+			"TASKFORGE_CFG_DSN=" + cfgDSN,
+			"TASKFORGE_LOG_LEVEL=" + logLevel, "TASKFORGE_PROTOCOL_ENFORCE=" + strconv.FormatBool(protocolEnforce),
+		},
+		ReadyTimeout: time.Minute, MaxRestarts: 3,
+	}
 }
 
 func errString(err error) string {
@@ -451,18 +472,12 @@ func run(args []string) int {
 			if cfg.TaskForgeSupervised {
 				token := bootToken()
 				sup := supervisorOrCreate()
-				socket := filepath.Join(cfg.ModuleSocketDir, "taskforge.sock")
-				spec := supervisor.Spec{
-					ID: "taskforge", SocketPath: socket, Command: []string{cfg.TaskForgeBin},
-					Env: []string{
-						"MODULE_ID=taskforge", "MODULE_SOCKET=" + socket, "MODULE_INTERNAL_TOKEN=" + token,
-						"TASKFORGE_WORK_DSN=" + cfg.WorkDSN, "TASKFORGE_OPS_DSN=" + cfg.OpsDSN,
-						"TASKFORGE_CFG_DSN=" + cfg.CfgDSN,
-						"TASKFORGE_LOG_LEVEL=" + cfg.LogLevel, "TASKFORGE_PROTOCOL_ENFORCE=" + strconv.FormatBool(cfg.ProtocolEnforce),
-					},
-					ReadyTimeout: time.Minute, MaxRestarts: 3,
-				}
-				if err := sup.Start(ctx, spec); err != nil {
+				spec := taskforgeModuleSpec(cfg.TaskForgeBin, cfg.ModuleSocketDir, token, cfg.LogLevel, cfg.WorkDSN, cfg.OpsDSN, cfg.CfgDSN, cfg.ProtocolEnforce)
+				// U5-2: fail with an exact diagnostic when the binary is not
+				// on PATH / not at the configured path; routes stay 503.
+				if _, lerr := exec.LookPath(cfg.TaskForgeBin); lerr != nil {
+					lg.Error("taskforge binary not found; module routes return 503", "bin", cfg.TaskForgeBin, "err", lerr)
+				} else if err := sup.Start(ctx, spec); err != nil {
 					lg.Error("taskforge supervised start failed; module routes return 503", "err", err)
 				}
 				// A3 health-to-process: on a taskforge activation, restart the
@@ -489,7 +504,7 @@ func run(args []string) int {
 				}
 				moduleProxyMounts = append(moduleProxyMounts, "/internal/v1/")
 				internalMux.Handle("/internal/v1/", sup.ProxyWithLimits("taskforge", inject, moduleLimits))
-				lg.Info("taskforge supervised (UDS)", "socket", socket)
+				lg.Info("taskforge supervised (UDS)", "socket", spec.SocketPath)
 			} else {
 				taskHandler := &task.Handler{Store: taskStore, Log: lg.With("component", "task"), ACL: task.NewACLEvaluator(taskStore), ProtocolEnforce: cfg.ProtocolEnforce}
 				taskHandler.RegisterAt(internalMux, "/internal/v1")

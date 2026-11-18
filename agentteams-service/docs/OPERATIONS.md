@@ -90,6 +90,78 @@ next_attempt_at to NULL, do not edit the payload.
 - A value longer than its column (MySQL 1406) is 400 invalid_request, never 500.
 - TCP: 5s read-header, 30s read, 60s write, 120s idle, 64 KiB headers.
 
+## Supervised task module (U5-2)
+
+The task module (TaskForge) can run as a UDS-only child process spawned by
+the kernel supervisor instead of the in-process handler. Default is OFF:
+with AGENTTEAMS_SERVICE_TASKFORGE_SUPERVISED unset or false the service
+behaves exactly as before (in-process task routes).
+
+| Variable | Required | Default | Meaning |
+|---|---|---|---|
+| AGENTTEAMS_SERVICE_TASKFORGE_SUPERVISED | no | false | When true and a work DSN plus internal token are set, spawn taskforge as a supervised UDS process; /internal/v1 task routes proxy to it. |
+| AGENTTEAMS_SERVICE_TASKFORGE_BIN | no | taskforge | Module binary, resolved via PATH. The service image ships /usr/local/bin/taskforge (Dockerfile), so the default resolves in-image; set an explicit path for bind-mounted overrides (e.g. /bin/taskforge). |
+| AGENTTEAMS_SERVICE_MODULE_SOCKET_DIR | no | /run/agentteams/modules | Module socket directory; the socket is <dir>/taskforge.sock (0700). The image user app(10001) cannot create the default dir; container deployments must set a writable dir (e.g. /sock on a volume, or /tmp/agentteams-modules). |
+
+The module process self-checks the work schema at start (read-only): the
+work schema_migrations ledger must carry at least the embedded work
+migration set (53 files, latest 0053, computed from the binary at runtime,
+so a newer DB passes) and the core tables tasks, loops,
+workflow_instances and attention_records must exist. On mismatch the
+process logs "work schema self-check failed" and exits 1; the supervisor
+restarts with backoff (MaxRestarts 3) and the /internal/v1 task routes
+return 503 while the rest of the service keeps serving.
+
+### Verification recipe (re-runnable)
+
+1. Rebuild the service image; the Dockerfile builds both binaries:
+       docker build -t agentteams/agentteams-service:u52 ./agentteams-service/
+       docker run --rm agentteams/agentteams-service:u52 sh -c 'ls -l /usr/local/bin/taskforge /usr/local/bin/agentteams-service'
+2. Bring up the stack with supervised ON. Staging generator:
+       python3 state/r1-2/tmp/alpha10-build/gen-stg-run-args.py --bringup --phase 0 --tag u52
+   (default --supervised 1; binds $STG_HOST/bins/taskforge as an override
+   only when that file exists, otherwise uses the image-baked binary).
+   Manual docker run: add
+       -e AGENTTEAMS_SERVICE_TASKFORGE_SUPERVISED=1 \
+       -e AGENTTEAMS_SERVICE_TASKFORGE_BIN=/usr/local/bin/taskforge \
+       -e AGENTTEAMS_SERVICE_MODULE_SOCKET_DIR=/sock
+   plus the work DSN and internal token, and a writable /sock (named volume
+   or /tmp/agentteams-modules).
+3. Confirm the module is up and the protocol answers through the service:
+       TOKEN=$(docker exec stg-service printenv AGENTTEAMS_SERVICE_INTERNAL_TOKEN)
+       curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:12895/internal/v1/projects \
+           -H 'Content-Type: application/json' -d '{"name":"u52-probe"}'
+       # expect 401 (token gate)
+       curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:12895/internal/v1/projects \
+           -H "X-Atf-Internal-Token: $TOKEN" -H 'X-Atf-Actor-Type: system' -H 'X-Atf-Actor: u52' \
+           -H 'Content-Type: application/json' -d '{"project_uid":"u52-p1","project_key":"u52-p1","owner_scope":"team","name":"U52 probe"}'
+       # expect 201
+       curl -s "http://127.0.0.1:12895/internal/v1/tasks?project_uid=u52-p1" \
+           -H "X-Atf-Internal-Token: $TOKEN" -H 'X-Atf-Actor-Type: system' -H 'X-Atf-Actor: u52'
+       # expect 200 {"tasks":[...]}
+   The service log shows "work schema self-check ok" from the module and
+   supervisor lines for spawn/ready; the socket appears as
+   <MODULE_SOCKET_DIR>/taskforge.sock.
+4. Crash-restart drill: kill the module process inside the container
+   (docker exec stg-service kill -9 $(docker exec stg-service pgrep -f taskforge));
+   the supervisor restarts it within the backoff window (ReadyTimeout 1m,
+   MaxRestarts 3); routes 503 while down and recover without a service
+   restart. After 3 exhausted restarts the module routes stay 503 and a
+   service restart is the recovery path.
+5. Fallback drill (env OFF): recreate stg-service with
+   AGENTTEAMS_SERVICE_TASKFORGE_SUPERVISED=0 (generator: --supervised 0);
+   the same curl sequence is served by the in-process handler with the
+   same token contract.
+6. Self-check failure drill (optional): run the module standalone against
+   a fresh, unmigrated work database; it must exit 1 with
+   "work schema is not migrated ... expected 53 applied work migrations
+   (latest 0053)". The read-only check never mutates the database and
+   never runs kernel migrations.
+
+The e2e test agentteams-service/test/e2e/taskforge_module_test.go
+(make test-e2e; needs AGENTTEAMS_TEST_RES_DSN / AGENTTEAMS_TEST_OPS_DSN)
+covers the same protocol against a real MySQL and is the CI re-run path.
+
 ## R1 known gaps
 
 - team/role and exposedPorts are empty/omitted (no DB columns yet; 58 §11).

@@ -51,6 +51,16 @@ func run() int {
 		return 1
 	}
 	defer work.Close()
+	// U5-2 self-check: the kernel migrates work at boot before it starts the
+	// supervised module, but a standalone start (dev, acceptance) has no such
+	// guarantee — refuse a work schema that is behind this binary's embedded
+	// migration set instead of serving it.
+	state, err := checkWorkSchema(ctx, work)
+	if err != nil {
+		lg.Error("work schema self-check failed; refusing to start", "err", err)
+		return 1
+	}
+	lg.Info("work schema self-check ok", "applied", state.Applied, "want", state.Want, "latest", state.Latest)
 	store := task.NewStore(work)
 	if cfgDSN := os.Getenv("TASKFORGE_CFG_DSN"); cfgDSN != "" {
 		cfgDB, err := db.Open(ctx, cfgDSN)
