@@ -1,3 +1,5 @@
+-- work.task_policies: per-scope task automation/policy defaults (U5).
+-- Folded in 2026-11-18 from the retired R3-1 parallel bundle (modules/taskforge/migrations/0015_task_policies.sql).
 CREATE TABLE IF NOT EXISTS task_policies (
   policy_id CHAR(26) NOT NULL PRIMARY KEY,
   scope_type VARCHAR(16) NOT NULL,
