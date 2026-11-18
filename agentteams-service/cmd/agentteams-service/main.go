@@ -48,6 +48,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/uds"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/anchors"
 	cfgmod "github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/config"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/knowledge"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/resources"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/selfupdate"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/task"
@@ -405,6 +406,23 @@ func run(args []string) int {
 	// res.workers (write-through / status-code rule).
 	api.Mount("PUT /api/v1/workers/{name}", authed(proxy.UpdateHTTP()))
 	api.Mount("DELETE /api/v1/workers/{name}", authed(proxy.DeleteHTTP()))
+	// W4 Knowledge API (1412-02 §4.2): the six frozen /api/v1/knowledge
+	// routes projected over the KB tree and the unified KG, behind the same
+	// Entry/api identity middleware as every other public route. The
+	// projection indexer (PC artifacts/sources for human/team/project, ReMe
+	// graph for agent) is not wired in this slice: source selection is the
+	// deployment seam (see knowledgeSourceFromEnv), and UnwiredSource serves
+	// the honest 503 instead of a misleading empty graph.
+	knowledgeHandler := &knowledge.Handler{
+		Source: knowledgeSourceFromEnv(lg),
+		Log:    lg.With("component", "knowledge"),
+	}
+	api.Mount("GET /api/v1/knowledge/scopes", authed(knowledgeHandler.ScopesHTTP()))
+	api.Mount("GET /api/v1/knowledge/{scope}/tree", authed(knowledgeHandler.TreeHTTP()))
+	api.Mount("GET /api/v1/knowledge/{scope}/graph", authed(knowledgeHandler.GraphHTTP()))
+	api.Mount("GET /api/v1/knowledge/{scope}/content", authed(knowledgeHandler.ContentHTTP()))
+	api.Mount("GET /api/v1/knowledge/{scope}/search", authed(knowledgeHandler.SearchHTTP()))
+	api.Mount("POST /api/v1/knowledge/{scope}/reindex", authed(knowledgeHandler.ReindexHTTP()))
 	// Controller → service observation writeback: shared bearer +
 	// RFC3339 timestamp inside the ±5min replay window + request id.
 	api.Mount("POST /internal/v1/workers/status",
@@ -898,6 +916,34 @@ func bootToken() string {
 		return hex.EncodeToString([]byte(time.Now().Format(time.RFC3339Nano)))
 	}
 	return hex.EncodeToString(b[:])
+}
+
+// knowledgeSourceFromEnv selects the W4 Knowledge API projection source.
+//
+//	AGENTTEAMS_SERVICE_KNOWLEDGE_FIXTURE=<path>     → reference projection JSON
+//	AGENTTEAMS_SERVICE_KNOWLEDGE_BACKEND=fixture    → empty reference catalog
+//	otherwise (default)                             → honest 503 "not wired"
+//
+// The PC/ReMe indexer that will fill knowledge_nodes/knowledge_edges is the
+// remaining W4 backend gap (internal/modules/knowledge/README.md); keeping the
+// seam here means the HTTP face never changes when the real source lands. The
+// default is deliberately the not-wired source: without an indexer the routes
+// must say so, never serve a fake "successful" empty projection.
+func knowledgeSourceFromEnv(lg *slog.Logger) knowledge.Source {
+	if fixture := os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_FIXTURE"); fixture != "" {
+		source := knowledge.NewMemorySource()
+		if err := source.LoadFile(fixture); err != nil {
+			lg.Warn("knowledge fixture not loaded; keeping the routes in not-wired mode", "path", fixture, "err", err)
+			return knowledge.NewUnwiredSource("knowledge fixture failed to load")
+		}
+		lg.Info("knowledge reference projection loaded from fixture", "path", fixture)
+		return source
+	}
+	if os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_BACKEND") == "fixture" {
+		return knowledge.NewMemorySource()
+	}
+	lg.Warn("knowledge backend unwired; the six routes answer 503 until the PC/ReMe indexer lands")
+	return knowledge.NewUnwiredSource("")
 }
 
 // effectiveMFGraphOpsDSN returns the module's outbox-write connection: the

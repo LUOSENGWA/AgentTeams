@@ -28,6 +28,7 @@ internal/kernel/
   idem/       ops.idempotency_keys (24h, byte-exact replay)
   httputil/   {code,message} envelope + spec-view ETag
 internal/modules/resources/ R1 slice: types, store, spec_hash, handlers, views, authz, validate, proxy
+internal/modules/knowledge/ W4 Knowledge API: 6 frozen /api/v1/knowledge routes (read-only; projection backend not wired yet)
 migrations/res                  forward-only DDL (0001 frozen; 0002+ R2 additions)
 migrations/ops                  forward-only DDL (0001-0004 frozen)
 operations/workers.json          operation manifest (CLI/Skill generator input)
