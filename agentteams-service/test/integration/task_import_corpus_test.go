@@ -143,7 +143,11 @@ func TestLegacyCorpusDirectory(t *testing.T) {
 		Existing     int      `json:"existing"`
 		Skipped      int      `json:"skipped"`
 		Dependencies int      `json:"dependencies"`
-		Conflicts    int      `json:"conflicts"`
+		// Conflicts is the batch total from import_conflicts (project-level
+		// dual-write rows plus task-status rows); ProjectConflicts is the
+		// dual-write share (batch total minus the task-phase count).
+		Conflicts        int `json:"conflicts"`
+		ProjectConflicts int `json:"project_conflicts,omitempty"`
 	}
 	category := func(path string) string {
 		rel, err := filepath.Rel(dir, path)
@@ -168,6 +172,8 @@ func TestLegacyCorpusDirectory(t *testing.T) {
 	var results []fileResult
 	imported := 0
 	failed := 0
+	conflicts := 0
+	projectConflicts := 0
 	for i, path := range files {
 		rel, _ := filepath.Rel(dir, path)
 		res := fileResult{Path: rel, Category: category(path)}
@@ -205,8 +211,13 @@ func TestLegacyCorpusDirectory(t *testing.T) {
 			res.Existing = report.Tasks.Existing
 			res.Skipped = report.Tasks.Skipped
 			res.Dependencies = report.Tasks.Dependencies
-			res.Conflicts = report.Tasks.Conflicts
 		}
+		res.Conflicts = report.Conflicts
+		if report.Tasks != nil {
+			res.ProjectConflicts = report.Conflicts - report.Tasks.Conflicts
+		}
+		conflicts += res.Conflicts
+		projectConflicts += res.ProjectConflicts
 		imported++
 		results = append(results, res)
 	}
@@ -220,14 +231,16 @@ func TestLegacyCorpusDirectory(t *testing.T) {
 	if imported == 0 {
 		t.Fatalf("imported 0 of %d", len(files))
 	}
-	t.Logf("corpus: %d files, %d imported, %d failed", len(files), imported, failed)
+	t.Logf("corpus: %d files, %d imported, %d failed, %d conflicts (%d project-level dual-write)", len(files), imported, failed, conflicts, projectConflicts)
 	if out := os.Getenv("AGENTTEAMS_LEGACY_CORPUS_REPORT"); out != "" {
 		summary := map[string]any{
-			"corpus":   dir,
-			"files":    len(files),
-			"imported": imported,
-			"failed":   failed,
-			"results":  results,
+			"corpus":            dir,
+			"files":             len(files),
+			"imported":          imported,
+			"failed":            failed,
+			"conflicts":         conflicts,
+			"project_conflicts": projectConflicts,
+			"results":           results,
 		}
 		data, err := json.MarshalIndent(summary, "", "  ")
 		if err != nil {
