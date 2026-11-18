@@ -24,6 +24,9 @@ skills:
     - id: resource-management
       path: skills/manager/resource-management
       roles: [manager]
+    - id: nmh-interrogation
+      path: skills/manager/nmh-interrogation
+      roles: [manager]
   agent:
     - id: task-diagnosis
       path: skills/agent/task-diagnosis
@@ -34,6 +37,9 @@ skills:
     - id: find-skills
       path: skills/agent/find-skills
       roles: [leader, worker, manager, remote-member]
+    - id: nmh-decision-questions
+      path: skills/agent/nmh-decision-questions
+      roles: [leader, worker, remote-member]
   team:
     - id: communication
       path: skills/team/communication
