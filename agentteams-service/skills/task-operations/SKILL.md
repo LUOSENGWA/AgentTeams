@@ -48,6 +48,7 @@ Regenerate with: go run ./cmd/gen-operations -module task
 | `task.assign` | POST | `/api/v1/tasks/{id}/assign` | update/task | yes | Move a task to assigned |
 | `task.attention.list` | GET | `/api/v1/tasks/{id}/attention` | read/task | no | List attention records and stall counts |
 | `task.attention.request` | POST | `/api/v1/tasks/{id}/attention` | update/task | yes | Raise or resolve an attention loop (one open loop per kind) |
+| `task.attention.resolve` | POST | `/api/v1/tasks/{id}/attention/resolve` | update/task | yes | Close the latest pending attention record with a structured human answer |
 | `task.block` | POST | `/api/v1/tasks/{id}/block` | update/task | yes | Block a task with an optional unblock condition |
 | `task.cancel` | POST | `/api/v1/tasks/{id}/cancel` | update/task | yes | Cancel a task |
 | `task.checklist.get` | GET | `/api/v1/tasks/{id}/checklist` | read/task | no | Read the task checklist entries with the denormalized done/total counters and the current task version (for the If-Match CAS gate on write) |
@@ -198,6 +199,14 @@ Regenerate with: go run ./cmd/gen-operations -module task
 - `resolved` (body) — true closes the open loop
 - `resolved_via` (body) — tool|dashboard|im_reply|im_command|api
 - `resolved_by` (body) — Display provenance
+
+### task.attention.resolve
+
+- `resolution` (body) (required) — Option id, or free text when evidence.freeform=true
+- `comment` (body) — At most 500 characters
+- `evidence` (body) — JSON object, at most 4KB
+- `kind` (body) — approval|decision|escalation|other (default: latest pending)
+- `resolved_via` (body) — dashboard (default)|im_command|api
 
 ### task.block
 

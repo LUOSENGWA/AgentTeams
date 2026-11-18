@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Upstream attention contract (contracts/attention.json): kinds, stall
@@ -18,6 +19,10 @@ var ErrAttentionOptionsInvalid = errors.New("task: attention options are invalid
 var ErrFrozenUnfreezeRequiresApproval = errors.New("task: frozen is released only by a resolved approval record")
 var ErrApprovalRequiresHuman = errors.New("task: closing an approval record requires a trusted human actor")
 var ErrTaskFrozen = errors.New("task: task is frozen; only an approval record can unfreeze it")
+var ErrAttentionNotPending = errors.New("task: no pending attention request on this task")
+var ErrAttentionAlreadyResolved = errors.New("task: attention already resolved with different content")
+var ErrResolutionNotAnOption = errors.New("task: resolution must be one of the option ids (or declare evidence.freeform)")
+var ErrAttentionResolveRequiresHuman = errors.New("task: resolving an attention request requires a human actor")
 
 const (
 	AttentionKindApproval   = "approval"
@@ -54,9 +59,27 @@ type AttentionRecord struct {
 	ResolvedActor string
 	ResolvedRole  string
 	ResolvedAt    time.Time
-	StallCount    int
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	// Resolution / Comment / Evidence are the structured human answer
+	// (dashboard resolve). Legacy IM closes leave them empty (NULL columns).
+	Resolution   string
+	Comment      string
+	EvidenceJSON []byte
+	StallCount   int
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+}
+
+// ResolveAttentionRequest is the structured human answer body
+// (POST /tasks/{id}/attention/resolve, mirroring the dashboard resolve
+// contract): the option id or free text, an optional <=500-char comment and
+// an optional <=4KB evidence object ({"freeform": true} declares a free-form
+// answer for a decision kind).
+type ResolveAttentionRequest struct {
+	Kind        string          `json:"kind"`
+	Resolution  string          `json:"resolution"`
+	Comment     string          `json:"comment"`
+	Evidence    json.RawMessage `json:"evidence"`
+	ResolvedVia string          `json:"resolved_via"`
 }
 
 // AttentionRequest is the upstream request_attention payload.
@@ -79,15 +102,19 @@ type AttentionResult struct {
 	Reused bool
 }
 
-const attentionColumns = "attention_id, task_id, COALESCE(project_uid,''), kind, question, attempt, COALESCE(options_json,'null'), COALESCE(suggested,''), timeout_at, resolved, COALESCE(resolved_via,''), COALESCE(resolved_by,''), COALESCE(resolved_actor,''), COALESCE(resolved_role,''), resolved_at, stall_count, created_at, updated_at"
+const attentionColumns = "attention_id, task_id, COALESCE(project_uid,''), kind, question, attempt, COALESCE(options_json,'null'), COALESCE(suggested,''), timeout_at, resolved, COALESCE(resolved_via,''), COALESCE(resolved_by,''), COALESCE(resolved_actor,''), COALESCE(resolved_role,''), resolved_at, COALESCE(resolution,''), COALESCE(comment,''), COALESCE(evidence_json,'null'), stall_count, created_at, updated_at"
 
 func scanAttention(r rowScanner) (*AttentionRecord, error) {
 	var a AttentionRecord
 	var options []byte
 	var timeoutAt, resolvedAt sql.NullTime
 	var resolved sql.NullBool
-	if err := r.Scan(&a.AttentionID, &a.TaskID, &a.ProjectUID, &a.Kind, &a.Question, &a.Attempt, &options, &a.Suggested, &timeoutAt, &resolved, &a.ResolvedVia, &a.ResolvedBy, &a.ResolvedActor, &a.ResolvedRole, &resolvedAt, &a.StallCount, &a.CreatedAt, &a.UpdatedAt); err != nil {
+	var evidence []byte
+	if err := r.Scan(&a.AttentionID, &a.TaskID, &a.ProjectUID, &a.Kind, &a.Question, &a.Attempt, &options, &a.Suggested, &timeoutAt, &resolved, &a.ResolvedVia, &a.ResolvedBy, &a.ResolvedActor, &a.ResolvedRole, &resolvedAt, &a.Resolution, &a.Comment, &evidence, &a.StallCount, &a.CreatedAt, &a.UpdatedAt); err != nil {
 		return nil, err
+	}
+	if len(evidence) > 0 && string(evidence) != "null" {
+		a.EvidenceJSON = evidence
 	}
 	a.Resolved = resolved.Bool
 	if len(options) > 0 && string(options) != "null" {
@@ -295,6 +322,160 @@ func (s *Store) RequestAttention(ctx context.Context, taskID string, req Attenti
 		return nil, frozenErr
 	}
 	return result, nil
+}
+
+// ResolveAttention closes the task's latest pending attention record with a
+// structured human answer (the service half of the TH-4 dashboard resolve;
+// the controller's project-scoped endpoint writes the TeamHarness task meta
+// while this endpoint owns the TaskForge work.attention_records row).
+//
+// Validation order (mirrors the dashboard contract):
+//
+//  1. task missing                          -> ErrNotFound
+//  2. no pending record, no exact replay    -> ErrAttentionNotPending
+//     exact replay of the last answer        -> 200 idempotent
+//     already resolved with other content    -> ErrAttentionAlreadyResolved
+//  3. non-human actor                       -> ErrAttentionResolveRequiresHuman
+//  4. decision resolution not an option id,
+//     no freeform declaration                -> ErrResolutionNotAnOption
+//  5. oversized comment / evidence           -> ErrInvalidRequest
+//
+// A frozen task is released only by the approval close (the same absorbing
+// state invariant the request_attention close enforces).
+func (s *Store) ResolveAttention(ctx context.Context, taskID string, req ResolveAttentionRequest, a Actor) (*AttentionResult, error) {
+	if a.Type != "human" {
+		return nil, ErrAttentionResolveRequiresHuman
+	}
+	resolution := strings.TrimSpace(req.Resolution)
+	if resolution == "" {
+		return nil, fmt.Errorf("%w: resolution is required", ErrInvalidRequest)
+	}
+	if utf8.RuneCountInString(resolution) > 500 {
+		return nil, fmt.Errorf("%w: resolution must be at most 500 characters", ErrInvalidRequest)
+	}
+	comment := strings.TrimSpace(req.Comment)
+	if utf8.RuneCountInString(comment) > 500 {
+		return nil, fmt.Errorf("%w: comment must be at most 500 characters", ErrInvalidRequest)
+	}
+	var evidence map[string]any
+	if len(req.Evidence) > 0 {
+		if len(req.Evidence) > 4096 {
+			return nil, fmt.Errorf("%w: evidence must be at most 4096 bytes", ErrInvalidRequest)
+		}
+		if err := json.Unmarshal(req.Evidence, &evidence); err != nil || evidence == nil {
+			return nil, fmt.Errorf("%w: evidence must be a JSON object", ErrInvalidRequest)
+		}
+	}
+	freeform := evidence != nil && evidence["freeform"] == true
+	kind := strings.TrimSpace(strings.ToLower(req.Kind))
+	if kind != "" && !attentionKinds[kind] {
+		return nil, ErrAttentionKindInvalid
+	}
+	via := strings.TrimSpace(strings.ToLower(req.ResolvedVia))
+	if via == "" {
+		via = "dashboard"
+	}
+	switch via {
+	case "dashboard", "im_command", "api":
+	default:
+		return nil, fmt.Errorf("%w: invalid resolved_via", ErrInvalidRequest)
+	}
+	evidenceBytes := []byte("null")
+	if len(req.Evidence) > 0 {
+		evidenceBytes = req.Evidence
+	}
+	var result *AttentionResult
+	err := s.withTx(ctx, func(tx *sql.Tx) error {
+		t, err := scanTask(tx.QueryRowContext(ctx, "SELECT "+taskColumns+" FROM tasks WHERE id = ? FOR UPDATE", taskID))
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("task: attention resolve %q: %w", taskID, ErrNotFound)
+		}
+		if err != nil {
+			return fmt.Errorf("task: attention resolve %q: %w", taskID, err)
+		}
+		now := s.now()
+		query := "SELECT " + attentionColumns + " FROM attention_records WHERE task_id = ? AND resolved = 0"
+		args := []any{taskID}
+		if kind != "" {
+			query += " AND kind = ?"
+			args = append(args, kind)
+		}
+		query += " ORDER BY created_at DESC LIMIT 1 FOR UPDATE"
+		rec, err := scanAttention(tx.QueryRowContext(ctx, query, args...))
+		if errors.Is(err, sql.ErrNoRows) {
+			rec = nil
+		} else if err != nil {
+			return fmt.Errorf("task: attention resolve load: %w", err)
+		}
+		if rec == nil {
+			// No pending record: distinguish the exact replay (idempotent
+			// retry) from a conflicting second answer and from no request.
+			last, lastErr := scanAttention(tx.QueryRowContext(ctx, "SELECT "+attentionColumns+" FROM attention_records WHERE task_id = ? ORDER BY created_at DESC LIMIT 1 FOR UPDATE", taskID))
+			if lastErr != nil && !errors.Is(lastErr, sql.ErrNoRows) {
+				return fmt.Errorf("task: attention resolve replay load: %w", lastErr)
+			}
+			if last == nil {
+				return ErrAttentionNotPending
+			}
+			if last.Resolved && last.Resolution == resolution && last.ResolvedBy == a.ID {
+				result = &AttentionResult{Record: last, Task: t, Reused: true}
+				return nil
+			}
+			if last.Resolved {
+				return ErrAttentionAlreadyResolved
+			}
+			return ErrAttentionNotPending
+		}
+		if rec.Kind == AttentionKindDecision && len(rec.Options) > 0 && !freeform && !attentionHasOption(rec, resolution) {
+			return ErrResolutionNotAnOption
+		}
+		if t.DecisionStatus == "frozen" && rec.Kind != AttentionKindApproval {
+			return ErrFrozenUnfreezeRequiresApproval
+		}
+		resolvedActor := attentionActor(a)
+		if _, err := tx.ExecContext(ctx, "UPDATE attention_records SET resolved = 1, resolution = ?, comment = ?, evidence_json = ?, resolved_via = ?, resolved_by = ?, resolved_actor = ?, resolved_role = 'human', resolved_at = ?, stall_count = 0, updated_at = ? WHERE attention_id = ?",
+			resolution, nullStr(comment), evidenceBytes, via, nullStr(a.ID), resolvedActor, now, now, rec.AttentionID); err != nil {
+			return fmt.Errorf("task: attention resolve: %w", err)
+		}
+		rec.Resolved, rec.Resolution, rec.Comment = true, resolution, comment
+		rec.ResolvedVia, rec.ResolvedBy, rec.ResolvedActor, rec.ResolvedRole, rec.ResolvedAt, rec.StallCount = via, a.ID, resolvedActor, "human", now, 0
+		unfreeze := t.DecisionStatus == "frozen"
+		if (t.DecisionStatus == "blocked") || unfreeze {
+			authority := ""
+			if rec.Kind == AttentionKindApproval {
+				authority = "approval"
+			}
+			if err := s.setDecisionStatus(ctx, tx, t, "open", "attention answer received", "attention:"+rec.Kind, resolvedActor, authority, now); err != nil {
+				return err
+			}
+		}
+		if err := insertEvent(ctx, tx, t, t.Status, t.Status, "task.attention_resolved", Action("attention_resolve"), a, "", now); err != nil {
+			return err
+		}
+		if err := insertTaskOutbox(ctx, tx, t, "task.attention_resolved", map[string]any{"attention_id": rec.AttentionID, "kind": rec.Kind, "resolution": resolution}, now); err != nil {
+			return err
+		}
+		if err := auditRecord(ctx, tx, t, a, "task.attention_resolve", now); err != nil {
+			return err
+		}
+		result = &AttentionResult{Record: rec, Task: t}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// attentionHasOption reports whether resolution is one of the record's
+// option ids (the structured answer must echo the displayed choice).
+func attentionHasOption(rec *AttentionRecord, resolution string) bool {
+	for _, option := range rec.Options {
+		if option.ID == resolution {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Store) escalateAttentionStall(ctx context.Context, tx *sql.Tx, t *Task, rec *AttentionRecord, now time.Time) error {

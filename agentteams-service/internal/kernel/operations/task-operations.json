@@ -1119,6 +1119,48 @@
       ]
     },
     {
+      "name": "task.attention.resolve",
+      "group": "tasks",
+      "method": "POST",
+      "path": "/api/v1/tasks/{id}/attention/resolve",
+      "action": "update",
+      "kind": "task",
+      "audit": true,
+      "description": "Close the latest pending attention record with a structured human answer",
+      "params": [
+        {
+          "name": "resolution",
+          "in": "body",
+          "required": true,
+          "description": "Option id, or free text when evidence.freeform=true"
+        },
+        {
+          "name": "comment",
+          "in": "body",
+          "required": false,
+          "description": "At most 500 characters"
+        },
+        {
+          "name": "evidence",
+          "in": "body",
+          "required": false,
+          "description": "JSON object, at most 4KB"
+        },
+        {
+          "name": "kind",
+          "in": "body",
+          "required": false,
+          "description": "approval|decision|escalation|other (default: latest pending)"
+        },
+        {
+          "name": "resolved_via",
+          "in": "body",
+          "required": false,
+          "description": "dashboard (default)|im_command|api"
+        }
+      ]
+    },
+    {
       "name": "task.attention.list",
       "group": "tasks",
       "method": "GET",
