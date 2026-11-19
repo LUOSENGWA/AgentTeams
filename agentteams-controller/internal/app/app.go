@@ -703,7 +703,7 @@ func (a *App) initHTTPServer(_ context.Context) error {
 			if err != nil {
 				return nil, err
 			}
-			view := &server.DBWorkflowView{InstanceID: wf.InstanceID, Status: wf.Status}
+			view := &server.DBWorkflowView{InstanceID: wf.InstanceID, Status: wf.Status, Version: wf.Version}
 			for _, n := range wf.Nodes {
 				view.Nodes = append(view.Nodes, server.DBWorkflowNode{NodeKey: n.NodeKey, Title: n.Title, Status: n.Status})
 			}
@@ -713,6 +713,13 @@ func (a *App) initHTTPServer(_ context.Context) error {
 			return view, nil
 		}
 		workflowRead = serverWorkflowRead
+	}
+	// U4-3 meta cutover: /projects/{id}/meta + /tasks/{id}/meta from service
+	// rows (fallback = legacy meta object; X-Workflow-Source reports the
+	// source). Nil keeps the legacy behavior byte-for-byte.
+	var taskForgeMetaReader server.TaskForgeReader
+	if a.cfg.TaskForgeMetaCutover && taskForgeClient != nil {
+		taskForgeMetaReader = &appTaskForgeMetaReader{client: taskForgeClient, audience: a.cfg.TaskForgeClaimsAudience}
 	}
 	var workflowSync server.WorkflowSyncFunc
 	if a.cfg.TaskForgeDualWrite && taskForgeClient != nil {
@@ -796,6 +803,7 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		WorkflowSync:               workflowSync,
 		TaskSync:                   taskSync,
 		TaskReconcile:              taskReconcile,
+		TaskForgeMetaReader:        taskForgeMetaReader,
 		SignalOutbox:               signalOutbox,
 		WorkflowRead:               workflowRead,
 		TaskForgeRoutesCutover:     a.cfg.TaskForgeRoutesCutover,
@@ -1038,6 +1046,30 @@ func buildWorkerBackends(cfg *config.Config, scheme *runtime.Scheme, remoteCache
 
 // toProjectSnapshot converts the server mirror image into the client payload
 // used by both the dual write and the reconciliation.
+// appTaskForgeMetaReader adapts the taskforge client to the server package's
+// U4-3 meta-cutover reader. Claims come from the request context (the
+// handler injects them from the authenticated caller); a missing context
+// falls back to system claims (read-only surface).
+type appTaskForgeMetaReader struct {
+	client   *taskforge.Client
+	audience string
+}
+
+func (a *appTaskForgeMetaReader) claims(ctx context.Context) taskforge.Claims {
+	if cl, ok := taskforge.ClaimsFromContext(ctx); ok {
+		return cl
+	}
+	return taskforge.Claims{ActorType: taskforge.ActorSystem, ActorID: "controller", Audience: a.audience, IssuedAt: time.Now().Unix()}
+}
+
+func (a *appTaskForgeMetaReader) GetProjectMeta(ctx context.Context, uid string) ([]byte, error) {
+	return a.client.GetProjectMeta(ctx, a.claims(ctx), uid)
+}
+
+func (a *appTaskForgeMetaReader) GetTaskMeta(ctx context.Context, id string) ([]byte, error) {
+	return a.client.GetTaskMeta(ctx, a.claims(ctx), id)
+}
+
 func toProjectSnapshot(snap server.TaskSyncSnapshot) taskforge.ProjectSnapshot {
 	mirror := taskforge.ProjectSnapshot{
 		ProjectUID: snap.ProjectUID, ProjectKey: snap.ProjectKey, Title: snap.Title,

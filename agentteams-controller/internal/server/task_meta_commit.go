@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"reflect"
@@ -16,6 +17,7 @@ import (
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskforge"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -287,9 +289,37 @@ func (h *ProjectHandler) GetTaskMeta(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "task id is required")
 		return
 	}
+	// U4-3 meta cutover (task detail): the service row is authoritative when
+	// the reader is installed; the service gates the read on the caller's
+	// claims (denied reads stay 403; hidden 404), so trying it first does not
+	// bypass the team-scoped 404 hiding. A 404/5xx falls back to the legacy
+	// meta.json, whose resolver re-applies the access boundary below.
+	metaSource := false
+	if h.taskForgeReader != nil {
+		if caller := authpkg.CallerFromContext(r.Context()); caller != nil {
+			ctx := taskforge.WithClaims(r.Context(), taskForgeClaims(caller, r, h.taskForgeClaimsAudience))
+			svc, rerr := h.taskForgeReader.GetTaskMeta(ctx, taskID)
+			if rerr == nil {
+				etag := contentETag(svc)
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				w.Header().Set("ETag", etag)
+				w.Header().Set("X-Workflow-Source", "service")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(svc)
+				return
+			}
+			if !errors.Is(rerr, taskforge.ErrNotFound) {
+				slog.Warn("U4-3 meta cutover: task service read failed; falling back to OSS meta", "task", taskID, "err", rerr)
+			}
+			metaSource = true
+		}
+	}
 	key, _, ok := h.resolveTaskMetaCommitKey(w, r, taskID)
 	if !ok {
 		return
+	}
+	if metaSource {
+		w.Header().Set("X-Workflow-Source", "meta")
 	}
 	data, err := h.oss.GetObject(r.Context(), key)
 	if err != nil {

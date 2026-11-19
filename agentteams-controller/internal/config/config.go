@@ -95,6 +95,11 @@ type Config struct {
 	// TaskForgeReadCutover serves /projects/{id}/workflow from the task
 	// module DB projection with meta fallback (W3). Off by default.
 	TaskForgeReadCutover bool
+	// TaskForgeMetaCutover (U4-3 detail) serves GET /projects/{id}/meta and
+	// GET /tasks/{id}/meta from service rows. Service primary, legacy meta
+	// object fallback on 404/unavailable; X-Workflow-Source reports the
+	// source. Off by default.
+	TaskForgeMetaCutover bool
 	// TaskForgeDualWriteRequired makes the W2 mirror a precondition of a
 	// project meta write (W4 write cutover).
 	TaskForgeDualWriteRequired bool
@@ -400,6 +405,7 @@ func LoadConfig() *Config {
 		TaskForgeDualWrite:         envBoolDefault("AGENTTEAMS_TASKFORGE_DUAL_WRITE", false),
 		TaskForgeRoutesCutover:     envBoolDefault("AGENTTEAMS_TASKFORGE_ROUTES_CUTOVER", false),
 		TaskForgeReadCutover:       envBoolDefault("AGENTTEAMS_TASKFORGE_READ_CUTOVER", false),
+		TaskForgeMetaCutover:     envBoolDefault("AGENTTEAMS_TASKFORGE_META_CUTOVER", false),
 		TaskForgeDualWriteRequired: envBoolDefault("AGENTTEAMS_TASKFORGE_DUAL_WRITE_REQUIRED", false),
 		TaskForgeStopMetaWrites:    envBoolDefault("AGENTTEAMS_TASKFORGE_STOP_META_WRITES", false),
 

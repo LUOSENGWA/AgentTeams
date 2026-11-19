@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"mime"
+	"log/slog"
 	"net/http"
 	"os"
 	"path"
@@ -30,6 +31,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/matrix"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskforge"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/workflow"
 	"github.com/google/uuid"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -63,6 +65,9 @@ type ProjectHandler struct {
 	taskReconcile TaskReconcileFunc
 	signalOutbox  SignalOutboxFunc
 	workflowRead  WorkflowReadFunc
+	// U4-3 meta cutover (nil reader = legacy behavior).
+	taskForgeReader        TaskForgeReader
+	taskForgeClaimsAudience string
 	// W4/W5 write policy.
 	dualWriteRequired bool
 	stopMetaWrites    bool
@@ -222,8 +227,11 @@ type DBWorkflowEdge struct {
 type DBWorkflowView struct {
 	InstanceID string
 	Status     string
-	Nodes      []DBWorkflowNode
-	Edges      []DBWorkflowEdge
+	// Version is the service workflow_instances version counter (U4-3
+	// consistency anchor; surfaced as X-Workflow-Version).
+	Version int64
+	Nodes   []DBWorkflowNode
+	Edges   []DBWorkflowEdge
 }
 
 // WorkflowReadFunc reads the DB projection; an error means "fall back to
@@ -232,6 +240,22 @@ type WorkflowReadFunc func(ctx context.Context, projectUID string) (*DBWorkflowV
 
 // SetWorkflowRead installs the W3 read-cutover hook (nil disables it).
 func (h *ProjectHandler) SetWorkflowRead(fn WorkflowReadFunc) { h.workflowRead = fn }
+
+// TaskForgeReader serves the U4-3 service-backed reads (detail cutover).
+// The handler injects the request's claims into ctx before calling; any
+// error (including ErrNotFound) means the service did not answer
+// authoritatively and the caller falls back to the legacy meta object.
+type TaskForgeReader interface {
+	GetProjectMeta(ctx context.Context, projectUID string) ([]byte, error)
+	GetTaskMeta(ctx context.Context, taskID string) ([]byte, error)
+}
+
+// SetTaskForgeReader installs the U4-3 meta-cutover reader (nil disables
+// it). claimsAudience scopes the v1 claims derived from the caller.
+func (h *ProjectHandler) SetTaskForgeReader(r TaskForgeReader, claimsAudience string) {
+	h.taskForgeReader = r
+	h.taskForgeClaimsAudience = claimsAudience
+}
 
 // SetMetaWritePolicy installs the W4/W5 meta write policy.
 func (h *ProjectHandler) SetMetaWritePolicy(dualWriteRequired, stopMetaWrites bool) {
@@ -1196,6 +1220,7 @@ func (h *ProjectHandler) GetProjectWorkflow(w http.ResponseWriter, r *http.Reque
 				resp.Edges = append(resp.Edges, workflowEdge{Source: e.From, Target: e.To})
 			}
 			w.Header().Set("X-Workflow-Source", "db")
+			w.Header().Set("X-Workflow-Version", strconv.FormatInt(view.Version, 10))
 		} else {
 			w.Header().Set("X-Workflow-Source", "meta")
 		}
@@ -3537,9 +3562,43 @@ func pauseSourcesContain(sources []string, source string) bool {
 // (PutProjectMeta requires that ETag as If-Match). Access rules are the same
 // as every other project read (W4: scoped callers see 404, never 403).
 func (h *ProjectHandler) GetProjectMeta(w http.ResponseWriter, r *http.Request) {
+	projectID := r.PathValue("id")
+	if projectID == "" {
+		writeError(w, http.StatusBadRequest, "project id is required")
+		return
+	}
+	// U4-3 meta cutover: the service row is authoritative when the reader is
+	// installed and the caller is authenticated. The service enforces its own
+	// project read gate on the claims (denied reads of existing projects stay
+	// 403; hidden ones 404), so trying it first does not bypass W4 hiding.
+	// A 404/5xx falls back to the legacy OSS meta below, where the legacy
+	// access checks re-apply. X-Workflow-Source reports which source served.
+	metaSource := false
+	if h.taskForgeReader != nil {
+		if caller := authpkg.CallerFromContext(r.Context()); caller != nil {
+			ctx := taskforge.WithClaims(r.Context(), taskForgeClaims(caller, r, h.taskForgeClaimsAudience))
+			svc, rerr := h.taskForgeReader.GetProjectMeta(ctx, projectID)
+			if rerr == nil {
+				etag := contentETag(svc)
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				w.Header().Set("ETag", etag)
+				w.Header().Set("X-Workflow-Source", "service")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(svc)
+				return
+			}
+			if !errors.Is(rerr, taskforge.ErrNotFound) {
+				slog.Warn("U4-3 meta cutover: service read failed; falling back to OSS meta", "project", projectID, "err", rerr)
+			}
+			metaSource = true
+		}
+	}
 	pwc, failed := h.readProjectWriteContext(w, r)
 	if failed {
 		return
+	}
+	if metaSource {
+		w.Header().Set("X-Workflow-Source", "meta")
 	}
 	if caller := authpkg.CallerFromContext(r.Context()); caller != nil && caller.Role == authpkg.RoleWorker && !callerMatchesStorageTeam(caller, pwc.team, pwc.crToEffective) {
 		writeError(w, http.StatusForbidden, "worker can only read project meta in its own team")
