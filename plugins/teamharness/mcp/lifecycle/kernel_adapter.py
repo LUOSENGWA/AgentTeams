@@ -458,6 +458,9 @@ def taskflow(arguments: dict[str, Any], action: str, payload: dict[str, Any], ro
         "request_attention": lambda: _taskflow_attention(payload, room),
         "review_task": lambda: _taskflow_review(payload, room),
         "accept_task_result": lambda: _taskflow_accept(payload, role, room),
+        "start_task": lambda: _taskflow_start(arguments, payload, role, room),
+        "advance_task": lambda: _taskflow_advance(arguments, payload, role, room),
+        "complete_task": lambda: _taskflow_complete(arguments, payload, role, room),
     }
     if action == "report_progress":
         return _call("taskflow", action, lambda: _taskflow_progress(payload, room, role))
@@ -570,10 +573,384 @@ def _project_accept(payload: dict[str, Any]) -> dict[str, Any] | None:
     return _accept_via_service("projectflow", payload)
 
 
+def _taskflow_start(arguments: dict[str, Any], payload: dict[str, Any], role: str, room: str) -> dict[str, Any] | None:
+    """start_task (coordinating main) on the kernel task API.
+
+    The service owns the task state (main + execution leaves, created
+    with the leader-chosen ids); the local DAG structure is validated
+    with the same rules as the file-backed path and is never written to
+    local meta state.  The task room stays on the Matrix plane
+    (roomflow create_task_room), identical to file mode, because rooms
+    are the communication plane, not task state.
+    """
+    if role != "leader":
+        return _error("taskflow", "start_task", "start_task requires leader role", code="invalid_role", status=403)
+    from mcp.project import state as project_state
+
+    main_id = str(payload.get("taskId") or payload.get("task_id") or "").strip()
+    if not main_id:
+        return _error("taskflow", "start_task", "taskId is required")
+    project_id = str(payload.get("projectId") or payload.get("project_id") or "").strip()
+    if not project_id:
+        return _error(
+            "taskflow", "start_task",
+            "projectId is required (kernel start_task lists service tasks per project)",
+            code="invalid_request", status=400,
+        )
+    spec = payload.get("spec")
+    if not isinstance(spec, str) or not spec.strip():
+        return _error("taskflow", "start_task", "start_task requires the original request in spec")
+    raw = payload.get("tasks")
+    if not isinstance(raw, list) or not raw or any(not isinstance(n, dict) for n in raw):
+        return _error("taskflow", "start_task", "start_task requires execution subtasks in tasks")
+    if any(n.get("task_kind", n.get("taskKind", "execution")) != "execution" for n in raw):
+        return _error("taskflow", "start_task", "a coordinating main task cannot be an execution subtask")
+    try:
+        nodes = project_state._normalize_tasks(raw, {})
+        for node in nodes:
+            if node["task_id"] == main_id or node.get("parent_task_id", main_id) != main_id:
+                raise ValueError("every execution task must belong to this main task")
+            if not node.get("assigned_to") or not node.get("spec") or node["status"] != "planned":
+                raise ValueError("every execution task requires spec, assignedTo and initial planned status")
+            node.pop("parent_task_id", None)
+        project_state._validate_task_graph(nodes)
+        for node in nodes:
+            node["parent_task_id"] = main_id
+            node["task_kind"] = "execution"
+            node["spec"] = (
+                "# Original request\n"
+                + spec.strip()
+                + "\n\n# Your assignment\n"
+                + node["spec"]
+            )
+    except ValueError as exc:
+        return _error("taskflow", "start_task", str(exc))
+
+    client = _client()
+    try:
+        project = client.get(f"/api/v1/projects/{project_id}")
+    except TaskForgeError as exc:
+        if exc.status == 404:
+            return _error(
+                "taskflow", "start_task",
+                "projectId must identify an existing active Project; start_task never creates Projects",
+                code="project_not_found", status=404,
+            )
+        raise
+    if str(project.get("status") or "") not in {"active", "running"}:
+        return _error(
+            "taskflow", "start_task",
+            "projectId must identify an existing active Project; start_task never creates Projects",
+            code="invalid_request", status=409,
+        )
+
+    try:
+        existing = client.get(f"/api/v1/tasks/{main_id}")
+    except TaskForgeError as exc:
+        if exc.status != 404:
+            raise
+        existing = None
+    if existing is not None:
+        # Retry consistency (plans.py _start_task): the service description
+        # is the original assigned request; a retry must preserve it.
+        if str(existing.get("description") or "") != spec.strip():
+            return _error(
+                "taskflow", "start_task",
+                "start_task retry must preserve the original assigned request",
+                code="invalid_request", status=409,
+            )
+    else:
+        client.post("/api/v1/tasks", {
+            "id": main_id,
+            "project_uid": project_id,
+            "title": str(payload.get("title") or main_id),
+            "description": spec.strip(),
+            "task_kind": "main",
+        })
+    for node in nodes:
+        try:
+            child = client.get(f"/api/v1/tasks/{node['task_id']}")
+        except TaskForgeError as exc:
+            if exc.status != 404:
+                raise
+            child = None
+        if child is None:
+            client.post("/api/v1/tasks", {
+                "id": node["task_id"],
+                "project_uid": project_id,
+                "parent_task_id": main_id,
+                "main_task_id": main_id,
+                "title": str(node.get("title") or node["task_id"]),
+                "description": str(node.get("spec") or "").strip(),
+                "assignee_id": str(node.get("assigned_to") or ""),
+                "decision_class": str(node.get("decision_class") or node.get("decisionClass") or ""),
+            })
+
+    # Room plane: unchanged from the file-backed path.  A new main task
+    # gets its task room (the coordination room); a retry reuses the
+    # caller's room context because the service task row has no room id.
+    room_id = room
+    if existing is None:
+        from mcp.common import refs
+        from mcp.room.matrix import _assignee_matrix_id
+
+        invite = list(dict.fromkeys(_assignee_matrix_id(n["assigned_to"]) for n in nodes))
+        if "" in invite:
+            return _error("taskflow", "start_task", "assignedTo must resolve to a full Matrix identity")
+        room_result = refs.resolve("_roomflow")({
+            **arguments,
+            "action": "create_task_room",
+            "payload": {**payload, "projectId": "", "taskId": main_id, "invite": invite},
+        })
+        if not room_result.get("ok"):
+            return room_result
+        room_id = room_result["roomId"]
+
+    # Dispatch the ready nodes through the covered delegate handler.
+    main_view = {"task_id": main_id, "project_id": project_id, "room_id": room_id, "tasks": nodes}
+    assignments: list[dict[str, Any]] = []
+    for node in project_state._ready_nodes(main_view):
+        if node.get("status") != "planned":
+            continue
+        result = _taskflow_delegate({
+            "mainTaskId": main_id,
+            "projectId": project_id,
+            "taskId": node["task_id"],
+            "assignedTo": node["assigned_to"],
+            "roomId": room_id,
+            "spec": node["spec"],
+            "decisionClass": "r3",
+        }, role, room)
+        assignments.append(result)
+        if not result.get("ok"):
+            return {
+                "ok": False, "tool": "taskflow", "action": "start_task",
+                "assignments": assignments, "retryable": True, "error": result.get("error"),
+            }
+
+    main_task = client.get(f"/api/v1/tasks/{main_id}")
+    receipt = {
+        **_task_view(main_task, room_id),
+        "tasks": [{k: v for k, v in n.items() if k != "spec"} for n in nodes],
+    }
+    return {
+        "ok": True,
+        "tool": "taskflow",
+        "action": "start_task",
+        "task": receipt,
+        "roomId": room_id,
+        "reused": existing is not None,
+        "dispatch": {"ok": True, "assignments": assignments},
+    }
+
+
+def _kernel_main_children(client: Any, main_id: str, project_id: str) -> list[dict[str, Any]]:
+    """List the main task's execution children from the service."""
+    listed = client.get("/api/v1/tasks", {"project_uid": project_id})
+    tasks = listed.get("tasks") if isinstance(listed, dict) else None
+    return [
+        t for t in (tasks or [])
+        if isinstance(t, dict) and str(t.get("parent_task_id") or "") == main_id
+    ]
+
+
+def _taskflow_advance(arguments: dict[str, Any], payload: dict[str, Any], role: str, room: str) -> dict[str, Any] | None:
+    """advance_task (dispatch the next ready subtasks) on the kernel task API.
+
+    The service has no dependency endpoint (K1/K2), so the DAG structure
+    travels in the payload when the leader has it (same convention as
+    plan_dag); otherwise the ready set degrades to dependency-free
+    planned children.  Task status always comes from the service.
+    """
+    if role != "leader":
+        return _error("taskflow", "advance_task", "advance_task requires leader role", code="invalid_role", status=403)
+    from mcp.project import state as project_state
+
+    main_id = str(payload.get("mainTaskId") or payload.get("main_task_id") or "").strip()
+    if not main_id:
+        return _error("taskflow", "advance_task", "mainTaskId is required")
+    client = _client()
+    try:
+        main = client.get(f"/api/v1/tasks/{main_id}")
+    except TaskForgeError as exc:
+        if exc.status == 404:
+            return _error("taskflow", "advance_task", "mainTaskId must identify an existing main task", code="task_not_found", status=404)
+        raise
+    if str(main.get("status") or "") not in {"planned", "assigned", "in_progress"}:
+        return _error("taskflow", "advance_task", "dispatch requires an active main task", code="invalid_request", status=409)
+    project_id = str(payload.get("projectId") or payload.get("project_id") or main.get("project_uid") or "").strip()
+    if not project_id:
+        return _error("taskflow", "advance_task", "projectId is required (kernel dispatch lists service tasks per project)", code="invalid_request", status=400)
+
+    children = _kernel_main_children(client, main_id, project_id)
+    status_by_id = {str(t.get("id") or ""): str(t.get("status") or "") for t in children}
+    raw_plan = payload.get("tasks")
+    if isinstance(raw_plan, list) and raw_plan and all(isinstance(n, dict) for n in raw_plan):
+        nodes = []
+        for n in raw_plan:
+            task_id = str(n.get("taskId") or n.get("task_id") or "").strip()
+            if not task_id:
+                continue
+            nodes.append({
+                "task_id": task_id,
+                "title": str(n.get("title") or task_id),
+                "depends_on": [str(d) for d in (n.get("dependsOn") or n.get("depends_on") or [])],
+                "status": status_by_id.get(task_id, str(n.get("status") or "planned")),
+                "assigned_to": str(n.get("assignedTo") or n.get("assigned_to") or ""),
+                "spec": str(n.get("spec") or ""),
+                "task_kind": "execution",
+            })
+        known = {t["task_id"] for t in nodes}
+        missing = [t for t in children if str(t.get("id") or "") not in known]
+        for t in missing:
+            nodes.append({
+                "task_id": str(t.get("id") or ""),
+                "title": str(t.get("title") or t.get("id") or ""),
+                "depends_on": [],
+                "status": str(t.get("status") or "planned"),
+                "assigned_to": str(t.get("assignee_id") or ""),
+                "spec": str(t.get("description") or ""),
+                "task_kind": "execution",
+            })
+    else:
+        nodes = [
+            {
+                "task_id": str(t.get("id") or ""),
+                "title": str(t.get("title") or t.get("id") or ""),
+                "depends_on": [],
+                "status": str(t.get("status") or "planned"),
+                "assigned_to": str(t.get("assignee_id") or ""),
+                "spec": str(t.get("description") or ""),
+                "task_kind": "execution",
+            }
+            for t in children
+        ]
+
+    main_view = {"task_id": main_id, "project_id": project_id, "room_id": room,
+                 "status": main.get("status"), "task_kind": "main", "tasks": nodes}
+    assignments: list[dict[str, Any]] = []
+    for node in project_state._ready_nodes(main_view):
+        if node.get("status") != "planned":
+            continue
+        if node.get("task_kind") not in {None, "execution"}:
+            return _error("taskflow", "advance_task", "a coordinating main task cannot be dispatched as Worker execution")
+        result = _taskflow_delegate({
+            "mainTaskId": main_id,
+            "projectId": project_id,
+            "taskId": node["task_id"],
+            "assignedTo": node["assigned_to"],
+            "roomId": room,
+            "spec": node["spec"],
+            "decisionClass": "r3",
+        }, role, room)
+        assignments.append(result)
+        if not result.get("ok"):
+            return {"ok": False, "tool": "taskflow", "action": "advance_task", "assignments": assignments, "retryable": True, "error": result.get("error"), "remote": True}
+    return {"ok": True, "tool": "taskflow", "action": "advance_task", "assignments": assignments, "remote": True}
+
+
+def _taskflow_complete(arguments: dict[str, Any], payload: dict[str, Any], role: str, room: str) -> dict[str, Any] | None:
+    """complete_task (leader closes the main task) on the kernel task API.
+
+    Service gates do the heavy lifting: POST /tasks/{main}/submit then
+    /tasks/{main}/accept (the service refuses accept while any subtask
+    is unfinished or the checklist is incomplete - hierarchy.go).  The
+    artifact gate mirrors file mode C-1: every completed child must
+    carry a registered artifact.  Idempotent: an already-completed main
+    returns the stored result when the report matches, 409 otherwise
+    (completed task report is immutable).
+    """
+    if role != "leader":
+        return _error("taskflow", "complete_task", "complete_task requires leader role", code="invalid_role", status=403)
+    main_id = str(payload.get("taskId") or payload.get("mainTaskId") or payload.get("task_id") or "").strip()
+    if not main_id:
+        return _error("taskflow", "complete_task", "taskId is required")
+    report = payload.get("report")
+    if not isinstance(report, str) or not report.strip():
+        return _error("taskflow", "complete_task", "complete_task requires the verified final report")
+    client = _client()
+    try:
+        main = client.get(f"/api/v1/tasks/{main_id}")
+    except TaskForgeError as exc:
+        if exc.status == 404:
+            return _error("taskflow", "complete_task", "taskId must identify an existing main task", code="task_not_found", status=404)
+        raise
+    status = str(main.get("status") or "")
+    if status not in {"in_progress", "submitted", "completed"}:
+        return _error("taskflow", "complete_task", "main task must be active and unpaused before completion", code="invalid_request", status=409)
+    project_id = str(main.get("project_uid") or payload.get("projectId") or "").strip()
+    children = _kernel_main_children(client, main_id, project_id) if project_id else []
+    unfinished = [str(t.get("id") or "") for t in children if str(t.get("status") or "") != "completed"]
+    if unfinished:
+        return _error("taskflow", "complete_task", "complete_task requires every execution subtask to be accepted (unfinished: %s)" % ", ".join(unfinished))
+    for child in children:
+        child_id = str(child.get("id") or "")
+        try:
+            artifacts = client.get(f"/api/v1/tasks/{child_id}/artifacts")
+        except TaskForgeError:
+            artifacts = {}
+        items = artifacts.get("artifacts") if isinstance(artifacts, dict) else None
+        if not items:
+            return _error("taskflow", "complete_task", f"complete_task requires accepted, artifact-registered subtasks of this main task (missing artifact for {child_id})")
+    if status == "completed":
+        stored = main.get("result")
+        stored_report = stored if isinstance(stored, str) else (str(stored.get("report") or "") if isinstance(stored, dict) else "")
+        if stored_report != report.strip():
+            return _error("taskflow", "complete_task", "completed task report is immutable", code="invalid_request", status=409)
+        return {"ok": True, "tool": "taskflow", "action": "complete_task", "task": _task_view(main, room), "report": report.strip(), "idempotent": True, "remote": True}
+    result_body: dict[str, Any] = {"report": report.strip()}
+    submission = client.post(f"/api/v1/tasks/{main_id}/submit", dict(result_body))
+    if str(submission.get("status") or "") != "submitted":
+        # Idempotent resubmit of an already-submitted main task (409 is
+        # a conflict error; treat a submitted row as the intended state).
+        pass
+    completed = client.post(f"/api/v1/tasks/{main_id}/accept", {
+        "submission_id": str(submission.get("submission_id") or submission.get("submissionId") or ""),
+        "result_status": "SUCCESS",
+        "result": report.strip(),
+    })
+    return {"ok": True, "tool": "taskflow", "action": "complete_task", "task": _task_view(completed, room), "report": report.strip(), "remote": True}
+
+
 def _taskflow_accept(payload: dict[str, Any], role: str, room: str) -> dict[str, Any] | None:
     if role != "leader":
         return _error("taskflow", "accept_task_result", "accept_task_result requires leader role", code="invalid_role", status=403)
-    return _accept_via_service("taskflow", payload)
+    result = _accept_via_service("taskflow", payload)
+    if not result or not result.get("ok") or not result.get("accepted"):
+        return result
+    # Main-task follow-up (file-mode _main_task_action parity): after a
+    # subtask acceptance, report whether the main is ready to complete,
+    # hint the next action, and dispatch any newly ready planned subtask
+    # while the main is still in_progress.
+    task = result.get("task") or {}
+    main_id = str(task.get("parent_task_id") or "").strip()
+    if not main_id:
+        return result
+    client = _client()
+    project_id = str(task.get("project_id") or "")
+    try:
+        main = client.get(f"/api/v1/tasks/{main_id}")
+    except TaskForgeError:
+        return result
+    children = _kernel_main_children(client, main_id, project_id) if project_id else []
+    statuses = [str(t.get("status") or "") for t in children]
+    result["mainTaskReady"] = bool(statuses) and all(s == "completed" for s in statuses)
+    if result["mainTaskReady"] and not os.getenv("TEAMHARNESS_COORDINATION_URL"):
+        result["nextAction"] = {
+            "tool": "taskflow", "action": "complete_task",
+            "taskId": main_id, "requires": "verified final report",
+        }
+    if str(main.get("status") or "") == "in_progress":
+        dispatch = _taskflow_advance(
+            {"action": "accept_task_result", "payload": payload},
+            {"mainTaskId": main_id, "projectId": project_id, "roomId": room},
+            role, room,
+        )
+        if dispatch is not None:
+            result["dispatch"] = dispatch
+            if not dispatch.get("ok"):
+                result.update(ok=False, retryable=True, error="result accepted; downstream dispatch needs retry")
+    return result
 
 
 def _project_action(action: str, payload: dict[str, Any]) -> dict[str, Any] | None:
