@@ -11,7 +11,12 @@
 //     acquire, steal-if-expired with an optimistic
 //     version check, DELETE only while still the holder.
 //   - Per-schema bookkeeping in schema_migrations (runner-internal, not
-//     part of the frozen DDL).
+//     part of the frozen DDL). Each recorded file carries the sha256 of the
+//     embedded bytes (checksum_sha256); a boot re-verifies every recorded
+//     file against the current embed set and fails closed on drift (frozen
+//     migrations are immutable). Pre-existing rows without a checksum are
+//     backfilled in place; rows whose file left the embed set fail closed
+//     when a checksum was recorded, and warn otherwise.
 //   - No bootstrap CREATE DATABASE: the res/ops schemas are pre-created by
 //     the installer; the runner works inside the schemas only.
 //   - MySQL DDL auto-commits, so the DDL and its bookkeeping INSERT are not
@@ -29,11 +34,13 @@ package db
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"embed"
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
@@ -79,8 +86,20 @@ const leaseTableDDL = `CREATE TABLE IF NOT EXISTS upgrade_leases (
 const bookkeepingDDL = `CREATE TABLE IF NOT EXISTS schema_migrations (
   version VARCHAR(16) NOT NULL PRIMARY KEY,
   filename VARCHAR(255) NOT NULL,
+  checksum_sha256 CHAR(64) NULL,
   applied_at DATETIME(6) NOT NULL
 )`
+
+// bookkeepingUpgradeDDL adds the checksum column to ledgers created before
+// checksum recording existed. MySQL has no ADD COLUMN IF NOT EXISTS, so a
+// fresh table (created with the column by bookkeepingDDL) fails the ALTER
+// with ER_DUP_FIELDNAME; that is treated as already upgraded, mirroring
+// the 0024 crash-window tolerance.
+const bookkeepingUpgradeDDL = `ALTER TABLE schema_migrations ADD COLUMN checksum_sha256 CHAR(64) NULL`
+
+// backfillChecksumSQL fills in the checksum for pre-existing ledger rows
+// whose file is still embedded (one statement per row, at boot).
+const backfillChecksumSQL = `UPDATE schema_migrations SET checksum_sha256 = ? WHERE version = ? AND checksum_sha256 IS NULL`
 
 // Runner applies the forward-only migrations for the res, ops and work
 // schemas. Work is optional: nil means the task module is disabled and the
@@ -269,20 +288,30 @@ func (r *Runner) applySchema(ctx context.Context, name string, pool *sql.DB, fsy
 	if _, err := pool.ExecContext(ctx, bookkeepingDDL); err != nil {
 		return fmt.Errorf("ensure schema_migrations: %w", err)
 	}
+	if err := r.ensureChecksumColumn(ctx, pool); err != nil {
+		return err
+	}
 
-	var applied map[string]bool
-	rows, err := pool.QueryContext(ctx, "SELECT version FROM schema_migrations")
+	var applied map[string]*ledgerRow
+	rows, err := pool.QueryContext(ctx, "SELECT version, filename, checksum_sha256 FROM schema_migrations")
 	if err != nil {
 		return fmt.Errorf("read schema_migrations: %w", err)
 	}
-	applied = make(map[string]bool)
+	applied = make(map[string]*ledgerRow)
 	for rows.Next() {
 		var v string
-		if err := rows.Scan(&v); err != nil {
+		var fn string
+		var cs sql.NullString
+		if err := rows.Scan(&v, &fn, &cs); err != nil {
 			rows.Close()
 			return err
 		}
-		applied[v] = true
+		row := &ledgerRow{filename: fn}
+		if cs.Valid {
+			c := cs.String
+			row.checksum = &c
+		}
+		applied[v] = row
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -293,15 +322,97 @@ func (r *Runner) applySchema(ctx context.Context, name string, pool *sql.DB, fsy
 	if err != nil {
 		return err
 	}
+	if err := r.verifyLedger(ctx, name, pool, fsys, files, applied); err != nil {
+		return err
+	}
 	for _, f := range files {
 		v := migrations.Version(f)
-		if applied[v] {
+		if applied[v] != nil {
 			continue
 		}
 		if err := r.applyOne(ctx, pool, fsys, name, f, v); err != nil {
 			return err
 		}
 		r.Log.Info("migration applied", "schema", name, "version", v, "file", f)
+	}
+	return nil
+}
+
+// ledgerRow is one schema_migrations row: the recorded file and, when a
+// checksum was captured, the recorded sha256 (nil = legacy row, backfilled).
+type ledgerRow struct {
+	filename string
+	checksum *string
+}
+
+// ensureChecksumColumn upgrades a pre-checksum ledger in place. A fresh
+// table already has the column (bookkeepingDDL), so ER_DUP_FIELDNAME is the
+// expected outcome and not an error.
+func (r *Runner) ensureChecksumColumn(ctx context.Context, pool *sql.DB) error {
+	_, err := pool.ExecContext(ctx, bookkeepingUpgradeDDL)
+	if err == nil {
+		return nil
+	}
+	var myerr *mysql.MySQLError
+	if errors.As(err, &myerr) && myerr.Number == mysqlErrDupField {
+		return nil
+	}
+	return fmt.Errorf("ensure schema_migrations.checksum_sha256: %w", err)
+}
+
+// verifyLedger re-checks every recorded version against the current embed
+// set (frozen migrations are immutable): a recorded checksum that no longer
+// matches the embedded bytes, a recorded file renamed for the same version,
+// or a checksum-carrying row whose file left the embed set, all fail
+// closed. Legacy rows without a checksum are backfilled from the embed; a
+// checksum-less row whose file left the embed set cannot be verified and
+// warns, not errors (manual ledger rows, e.g. integration-test fixtures).
+func (r *Runner) verifyLedger(ctx context.Context, name string, pool *sql.DB, fsys embed.FS, files []string, applied map[string]*ledgerRow) error {
+	embeddedSet := make(map[string]bool, len(files))
+	for _, f := range files {
+		embeddedSet[f] = true
+	}
+	for _, f := range files {
+		v := migrations.Version(f)
+		row := applied[v]
+		if row == nil {
+			continue
+		}
+		if row.filename != f {
+			return fmt.Errorf("checksum drift for %s version %s: ledger records %q, embed has %q — frozen migrations are immutable",
+				name, v, row.filename, f)
+		}
+		data, err := migrations.SQL(fsys, name, f)
+		if err != nil {
+			return err
+		}
+		sum := fmt.Sprintf("%x", sha256.Sum256(data))
+		if row.checksum == nil {
+			if _, err := pool.ExecContext(ctx, backfillChecksumSQL, sum, v); err != nil {
+				return fmt.Errorf("backfill checksum %s/%s: %w", name, v, err)
+			}
+			r.Log.Info("ledger checksum backfilled", "schema", name, "version", v, "file", f)
+			continue
+		}
+		if *row.checksum != sum {
+			return fmt.Errorf("checksum drift for %s version %s (file %s): recorded %s, embedded %s — frozen migrations are immutable; restore the original file or repair the ledger",
+				name, v, f, *row.checksum, sum)
+		}
+	}
+	var missing []string
+	for v, row := range applied {
+		if !embeddedSet[row.filename] {
+			missing = append(missing, v)
+		}
+	}
+	sort.Strings(missing)
+	for _, v := range missing {
+		row := applied[v]
+		if row.checksum != nil {
+			return fmt.Errorf("checksum drift for %s version %s: ledger records %q with checksum but the file is no longer embedded — frozen migrations must not be deleted",
+				name, v, row.filename)
+		}
+		r.Log.Warn("ledger row without embedded file; not verified", "schema", name, "version", v, "file", row.filename)
 	}
 	return nil
 }
@@ -338,9 +449,10 @@ func (r *Runner) applyOne(ctx context.Context, pool *sql.DB, fsys embed.FS, sche
 			return fmt.Errorf("apply %s: %w", file, err)
 		}
 	}
+	sum := fmt.Sprintf("%x", sha256.Sum256(stmt))
 	if _, err := tx.ExecContext(ctx,
-		"INSERT INTO schema_migrations (version, filename, applied_at) VALUES (?, ?, ?)",
-		version, file, r.Now()); err != nil {
+		"INSERT INTO schema_migrations (version, filename, checksum_sha256, applied_at) VALUES (?, ?, ?, ?)",
+		version, file, sum, r.Now()); err != nil {
 		return fmt.Errorf("record %s: %w", file, err)
 	}
 	return tx.Commit()
