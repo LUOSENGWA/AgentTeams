@@ -80,6 +80,18 @@ class _Stub(BaseHTTPRequestHandler):
         if self.path == "/api/v1/projects/missing":
             self._send(404, {"error": {"code": "project_not_found"}})
             return
+        if self.path.startswith("/api/v1/projects/"):
+            uid = self.path.rsplit("/", 1)[-1]
+            project = getattr(self.server, "projects", {}).get(uid)
+            if project is None:
+                self._send(404, {"error": {"code": "project_not_found"}})
+                return
+            self._send(200, project)
+            return
+        if self.path.split("?", 1)[0] == "/api/v1/events":
+            self.server.last_events_query = self.path.split("?", 1)[1] if "?" in self.path else ""
+            self._send(200, {"events": getattr(self.server, "events", [])})
+            return
         if self.path.startswith("/api/v1/tasks?"):
             self._send(200, {"tasks": getattr(self.server, "task_list", [])})
             return
@@ -224,7 +236,17 @@ class _Stub(BaseHTTPRequestHandler):
             return
         if path == "/api/v1/projects":
             payload = json.loads(body or b"{}")
-            self._send(201, {"project_uid": payload.get("project_uid"), "project_key": payload.get("project_key"), "name": payload.get("name"), "status": "active"})
+            uid = payload.get("project_uid")
+            project = {
+                "project_uid": uid,
+                "project_key": payload.get("project_key"),
+                "name": payload.get("name"),
+                "owner_scope": payload.get("owner_scope"),
+                "owner_team_id": payload.get("owner_team_id", ""),
+                "status": "active",
+            }
+            self.server.projects[uid] = project
+            self._send(201, project)
             return
         if path == "/api/v1/projects/p1/complete":
             self._send(200, {"project_uid": "p1", "status": "completed"})
@@ -247,8 +269,14 @@ class _Stub(BaseHTTPRequestHandler):
             self._send(200, task)
             return
         parts = path.split("/")
-        if len(parts) == 6 and parts[3] == "projects" and parts[5] in ("pause", "resume"):
+        if len(parts) == 6 and parts[3] == "projects" and parts[5] in ("pause", "resume", "replan"):
             self.server.last_project_action = {"path": path, "body": json.loads(body or b"{}")}
+            if parts[5] == "replan":
+                project = self.server.projects.get(parts[4])
+                if project is None and parts[4] == "p1":
+                    project = self.server.project or {"project_uid": "p1", "status": "active"}
+                self._send(200, project or {"project_uid": parts[4], "status": "active"})
+                return
             status = "paused" if parts[5] == "pause" else "active"
             self._send(200, {"project_uid": parts[4], "status": status})
             return
@@ -275,6 +303,9 @@ def stub(monkeypatch: pytest.MonkeyPatch):
     server.checklists: dict[str, dict[str, Any]] = {}
     server.last_project_action = None
     server.artifacts: dict[str, list[dict[str, Any]]] = {}
+    server.projects: dict[str, dict[str, Any]] = {}
+    server.events: list[dict[str, Any]] = []
+    server.last_events_query: str = ""
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     monkeypatch.setenv("AGENTTEAMS_KERNEL_TASKFORGE", "1")
@@ -510,8 +541,8 @@ def test_conflict_maps_to_tool_error(stub: Any) -> None:
     assert out["code"] == "cancellation_conflict"
 
 
-def _projectflow(action: str, payload: dict[str, Any]) -> dict[str, Any]:
-    return kernel_adapter.projectflow({"action": action, "payload": payload}, action, payload)
+def _projectflow(action: str, payload: dict[str, Any], role: str = "leader") -> dict[str, Any]:
+    return kernel_adapter.projectflow({"action": action, "payload": payload, "role": role}, action, payload)
 
 
 def _task_row(task_id: str, status: str, assignee: str = "") -> dict[str, Any]:
@@ -1013,3 +1044,153 @@ def test_taskflow_start_retry_preserves_original_request(stub: Any, monkeypatch:
     assert drifted is not None and drifted["ok"] is False and drifted["status"] == 409
 
 
+
+
+
+# -- U4-2b: kernel projectflow (start/advance/replan/list_events/quick) -------
+
+
+def test_projectflow_start_creates_project_and_dispatches(stub: Any, monkeypatch: Any) -> None:
+    _install_fake_roomflow(monkeypatch)
+    payload = {
+        "projectId": "p9",
+        "title": "P9",
+        "spec": "build the thing",
+        "dispatchMode": "automatic",
+        "tasks": [
+            {"taskId": "n1", "title": "A", "assignedTo": "@w1:matrix.local", "spec": "do A"},
+            {"taskId": "n2", "title": "B", "assignedTo": "@w2:matrix.local", "spec": "do B"},
+            {"taskId": "n3", "title": "Coord", "assignedTo": "@w3:matrix.local", "spec": "coordinate"},
+            {"taskId": "n4", "title": "D", "assignedTo": "@w4:matrix.local", "spec": "do D", "parentTaskId": "n3", "dependsOn": ["n3"]},
+        ],
+    }
+    out = _projectflow("start_project", payload)
+    assert out is not None and out["ok"] is True
+    assert out["reused"] is False and out["roomId"] == "!fake:matrix.local"
+    # n1/n2 are ready leaves; n3 is a coordinating parent (skipped); n4 blocked on n3.
+    assert len(out["assignments"]) == 2 and all(a["ok"] for a in out["assignments"])
+    posts = [c["path"] for c in stub.calls if c["method"] == "POST"]
+    assert posts[0] == "/api/v1/projects"
+    assert posts.count("/api/v1/tasks") == 4
+    assert "/api/v1/tasks/n1/assign" in posts and "/api/v1/tasks/n2/assign" in posts
+    assert "/api/v1/tasks/n4/assign" not in posts and "/api/v1/tasks/n3/assign" not in posts
+    def _body(c: dict[str, Any]) -> dict[str, Any]:
+        return json.loads(c["body"]) if isinstance(c["body"], (bytes, str)) else c["body"]
+
+    n4_body = next(_body(c) for c in stub.calls if c["method"] == "POST" and c["path"] == "/api/v1/tasks" and _body(c).get("id") == "n4")
+    assert n4_body["parent_task_id"] == "n3"
+    assert n4_body["description"].startswith("# Original request")
+    n1_body = next(_body(c) for c in stub.calls if c["method"] == "POST" and c["path"] == "/api/v1/tasks" and _body(c).get("id") == "n1")
+    assert n1_body["description"] == "# Original request\nbuild the thing\n\n# Your assignment\ndo A"
+
+
+def test_projectflow_start_requires_leader_and_valid_plan(stub: Any) -> None:
+    out = _projectflow("start_project", {"projectId": "p9", "tasks": [{"taskId": "n1", "assignedTo": "w", "spec": "s"}]}, role="worker")
+    assert out is not None and out["ok"] is False and out["status"] == 403
+    assert not [c for c in stub.calls if c["method"] == "POST"]
+    out = _projectflow("start_project", {"projectId": "p9", "tasks": []})
+    assert out is not None and out["ok"] is False and "nonempty tasks plan" in out["error"]
+    out = _projectflow("start_project", {"tasks": [{"taskId": "n1", "assignedTo": "w", "spec": "s"}]})
+    assert out is not None and out["ok"] is False and "projectId is required" in out["error"]
+    out = _projectflow("start_project", {"projectId": "p9", "dispatchMode": "automatic", "tasks": [{"taskId": "n1", "spec": "s"}]})
+    assert out is not None and out["ok"] is False and "assignedTo" in out["error"]
+
+
+def test_projectflow_start_retry_preserves_plan(stub: Any, monkeypatch: Any) -> None:
+    _install_fake_roomflow(monkeypatch)
+    payload = {
+        "projectId": "p9",
+        "spec": "build",
+        "dispatchMode": "automatic",
+        "tasks": [
+            {"taskId": "n1", "assignedTo": "@w1:matrix.local", "spec": "do A"},
+            {"taskId": "n2", "assignedTo": "@w2:matrix.local", "spec": "do B"},
+        ],
+    }
+    first = _projectflow("start_project", payload)
+    assert first is not None and first["ok"] is True
+    drifted = json.loads(json.dumps(payload))
+    drifted["tasks"][0]["assignedTo"] = "@w9:matrix.local"
+    posts_before = len([c for c in stub.calls if c["method"] == "POST"])
+    out = _projectflow("start_project", drifted)
+    assert out is not None and out["ok"] is False and out["status"] == 409
+    assert "preserve the original plan" in out["error"]
+    assert len([c for c in stub.calls if c["method"] == "POST"]) == posts_before
+    out = _projectflow("start_project", payload)
+    assert out is not None and out["ok"] is True and out["reused"] is True
+    create_posts = [c for c in stub.calls if c["method"] == "POST" and c["path"] == "/api/v1/projects"]
+    assert len(create_posts) == 1
+
+
+def test_projectflow_advance_manual_is_noop(stub: Any) -> None:
+    out = _projectflow("advance_project", {"projectId": "p1"})
+    assert out is not None and out["ok"] is True and out["skipped"] == "manual dispatch"
+    assert out["assignments"] == [] and stub.calls == []
+
+
+def test_projectflow_advance_dispatches_ready_planned(stub: Any) -> None:
+    stub.task_list = [
+        {"id": "n1", "project_uid": "p1", "title": "N1", "status": "planned", "assignee_id": "@w1:matrix.local", "description": "spec n1"},
+        {"id": "n2", "project_uid": "p1", "title": "N2", "status": "assigned", "assignee_id": "@w2:matrix.local", "description": "spec n2"},
+    ]
+    out = _projectflow("advance_project", {"projectId": "p1", "dispatchMode": "automatic", "roomId": "!r1:matrix.local"})
+    assert out is not None and out["ok"] is True
+    assert len(out["assignments"]) == 1
+    assert "/api/v1/tasks/n1/assign" in [c["path"] for c in stub.calls if c["method"] == "POST"]
+
+
+def test_projectflow_advance_refuses_paused_project(stub: Any) -> None:
+    stub.project = {"project_uid": "p1", "status": "paused"}
+    stub.task_list = [{"id": "n1", "project_uid": "p1", "status": "planned", "assignee_id": "@w1:matrix.local", "description": "s"}]
+    out = _projectflow("advance_project", {"projectId": "p1", "dispatchMode": "automatic"})
+    assert out is not None and out["ok"] is False and out["status"] == 409
+    assert "active, unpaused" in out["error"]
+    out = _projectflow("advance_project", {"projectId": "missing", "dispatchMode": "automatic"})
+    assert out is not None and out["ok"] is False and out["status"] == 404
+    out = _projectflow("advance_project", {"projectId": "p1", "dispatchMode": "automatic"}, role="worker")
+    assert out is not None and out["ok"] is False and out["status"] == 403
+
+
+def test_projectflow_replan_posts_intent_event(stub: Any) -> None:
+    out = _projectflow("replan_project", {"projectId": "p1"})
+    assert out is not None and out["ok"] is True and out["remote"] is True
+    assert stub.last_project_action["path"] == "/api/v1/projects/p1/replan"
+    assert stub.last_project_action["body"] == {"source": "teamharness"}
+    out = _projectflow("replan_project", {"projectId": "missing"})
+    assert out is not None and out["ok"] is False and out["status"] == 404
+    out = _projectflow("replan_project", {"projectId": "p1"}, role="worker")
+    assert out is not None and out["ok"] is False and out["status"] == 403
+
+
+def test_projectflow_list_events_maps_params(stub: Any) -> None:
+    stub.events = [{"event_id": "e1", "kind": "project.replan"}]
+    out = _projectflow("list_events", {"limit": 5, "projectId": "p1", "before": 1000, "taskId": "n1"})
+    assert out is not None and out["ok"] is True
+    assert out["events"] == [{"event_id": "e1", "kind": "project.replan"}]
+    query = stub.last_events_query
+    assert "limit=5" in query and "project_uid=p1" in query and "before=1000" in query and "task_id=n1" in query
+
+
+def test_projectflow_create_quick_project(stub: Any) -> None:
+    payload = {
+        "projectId": "p9",
+        "taskId": "p9-01",
+        "assignedTo": "@w1:matrix.local",
+        "roomId": "!src:matrix.local",
+        "spec": "quick job",
+    }
+    out = _projectflow("create_quick_project", payload)
+    assert out is not None and out["ok"] is True
+    assert out["task"]["status"] == "assigned"
+    assert out["task"]["room_id"] == "!src:matrix.local"
+    assert stub.projects["p9"]["status"] == "active"
+    assert "/api/v1/tasks/p9-01/assign" in [c["path"] for c in stub.calls if c["method"] == "POST"]
+    out = _projectflow("create_quick_project", payload)
+    assert out is not None and out["ok"] is False and out["status"] == 409
+    assert "task already exists: p9-01" in out["error"]
+    out = _projectflow("create_quick_project", {**payload, "taskId": "other-1"})
+    assert out is not None and out["ok"] is False and "taskId must belong to projectId" in out["error"]
+    for missing in ("assignedTo", "roomId", "spec"):
+        bad = {k: v for k, v in payload.items() if k != missing}
+        out = _projectflow("create_quick_project", bad)
+        assert out is not None and out["ok"] is False

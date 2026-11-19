@@ -1051,6 +1051,364 @@ def _overlay_remote(tasks: list[dict[str, Any]], remote_tasks: dict[str, dict[st
         task["parent_task_id"] = str(remote.get("parent_task_id") or task.get("parent_task_id") or "")
 
 
+def _kernel_role(arguments: dict[str, Any]) -> str:
+    from mcp.common import refs
+
+    try:
+        role = refs.resolve("_role")(arguments)
+    except AttributeError:
+        # Test installs (and other contexts) may not have the server-owned
+        # _role definition; arguments carry the role the MCP layer passes.
+        role = arguments.get("role")
+    return str(role or "").strip()
+
+
+def _kernel_project_view(client: Any, project_id: str) -> dict[str, Any] | None:
+    try:
+        return client.get(f"/api/v1/projects/{project_id}")
+    except TaskForgeError as exc:
+        if exc.status == 404:
+            return None
+        raise
+
+
+def _kernel_create_project_row(client: Any, project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    return client.post("/api/v1/projects", {
+        "project_uid": project_id,
+        "project_key": project_id,
+        "name": str(payload.get("title") or payload.get("name") or project_id),
+        "owner_scope": "team",
+        "owner_team_id": str(payload.get("teamId") or payload.get("team_id") or "").strip(),
+    })
+
+
+def _projectflow_list_events(payload: dict[str, Any]) -> dict[str, Any] | None:
+    """list_events on the service event feed.
+
+    The service feed is time-window based (limit/before/after plus
+    project_uid/task_id filters); the file-mode cursor contract is a
+    local-mirror concern, so cursors do not map here.
+    """
+    params: dict[str, Any] = {}
+    limit = payload.get("limit")
+    if isinstance(limit, int) and not isinstance(limit, bool) and limit > 0:
+        params["limit"] = limit
+    for param, keys in (("project_uid", ("projectId", "project_id")), ("task_id", ("taskId", "task_id"))):
+        for key in keys:
+            value = str(payload.get(key) or "").strip()
+            if value:
+                params[param] = value
+                break
+    for key in ("before", "after"):
+        value = payload.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= 253402300799:
+            params[key] = int(value)
+    out = _client().get("/api/v1/events", params)
+    events = out.get("events") if isinstance(out, dict) else None
+    return {"ok": True, "tool": "projectflow", "action": "list_events", "events": events or [], "remote": True}
+
+
+def _projectflow_start(arguments: dict[str, Any], payload: dict[str, Any], room: str) -> dict[str, Any] | None:
+    """start_project on the kernel project + task APIs.
+
+    The service project row carries no task array, requester, or
+    dispatch mode (projects.go projectColumns), so the plan structure
+    is validated locally with the file-mode rules and every task row is
+    created with the leader-chosen ids; retry consistency is checked
+    against the service task rows (assignee + parent per task).  The
+    project room stays on the Matrix plane, identical to file mode.
+    """
+    if _kernel_role(arguments) != "leader":
+        return _error("projectflow", "start_project", "start_project requires Leader role", code="invalid_role", status=403)
+    from mcp.project import state as project_state
+
+    project_id = str(payload.get("projectId") or payload.get("project_id") or "").strip()
+    if not project_id:
+        return _error("projectflow", "start_project", "projectId is required")
+    raw_tasks = payload.get("tasks")
+    if not isinstance(raw_tasks, list) or not raw_tasks:
+        return _error("projectflow", "start_project", "start_project requires a nonempty tasks plan")
+    common_spec = payload.get("spec", "")
+    if not isinstance(common_spec, str):
+        return _error("projectflow", "start_project", "start_project spec must be text")
+    if common_spec.strip():
+        parents = {t.get("parentTaskId") or t.get("parent_task_id") for t in raw_tasks if isinstance(t, dict)}
+        raw_tasks = [
+            {**t, "spec": "# Original request\n" + common_spec.strip() + "\n\n# Your assignment\n" + t["spec"]}
+            if isinstance(t, dict) and (t.get("taskId") or t.get("task_id")) not in parents
+            and isinstance(t.get("spec"), str) and t["spec"].strip() else t
+            for t in raw_tasks
+        ]
+    try:
+        tasks = project_state._normalize_tasks(raw_tasks, {})
+        project_state._validate_task_graph(tasks)
+    except ValueError as exc:
+        return _error("projectflow", "start_project", str(exc))
+    if str(payload.get("dispatchMode") or payload.get("dispatch_mode") or "") == "automatic":
+        parents = {t.get("parent_task_id") for t in tasks}
+        missing = [
+            t["task_id"] + " (" + ", ".join(
+                field for field, key in (("spec", "spec"), ("assignedTo", "assigned_to")) if not t.get(key)
+            ) + ")"
+            for t in tasks if t["task_id"] not in parents and (not t.get("spec") or not t.get("assigned_to"))
+        ]
+        if missing:
+            return _error("projectflow", "start_project", "automatic dispatch requires a spec and assignedTo for every execution task; missing: " + ", ".join(missing))
+
+    client = _client()
+    existing = _kernel_project_view(client, project_id)
+    if existing is None:
+        existing = _kernel_create_project_row(client, project_id, payload)
+        reused = False
+    else:
+        reused = True
+
+    # Retry consistency against the service task rows: the plan travels in
+    # the payload (the service stores no task array on the project row), so
+    # every node must match its row when the row already exists.
+    for node in tasks:
+        try:
+            row = client.get(f"/api/v1/tasks/{node['task_id']}")
+        except TaskForgeError as exc:
+            if exc.status != 404:
+                raise
+            row = None
+        if row is not None:
+            if str(row.get("assignee_id") or "") != str(node.get("assigned_to") or ""):
+                return _error("projectflow", "start_project", "start_project retry must preserve the original plan and requester", code="invalid_request", status=409)
+            if str(row.get("parent_task_id") or "") != str(node.get("parent_task_id") or ""):
+                return _error("projectflow", "start_project", "start_project retry must preserve the original plan and requester", code="invalid_request", status=409)
+        else:
+            client.post("/api/v1/tasks", {
+                "id": node["task_id"],
+                "project_uid": project_id,
+                "title": str(node.get("title") or node["task_id"]),
+                "description": str(node.get("spec") or "").strip(),
+                "parent_task_id": str(node.get("parent_task_id") or ""),
+                "assignee_id": str(node.get("assigned_to") or ""),
+                "decision_class": str(node.get("decision_class") or node.get("decisionClass") or ""),
+            })
+    if not reused:
+        # Each initially ready task needs a spec and an assignee before any
+        # dispatch can happen (file-mode _start_project check).
+        for node in project_state._ready_nodes({"tasks": tasks}):
+            if not node.get("spec") or not node.get("assigned_to"):
+                return _error("projectflow", "start_project", "each initially ready task requires spec and assignedTo")
+        from mcp.common import refs
+        from mcp.room.matrix import _assignee_matrix_id
+
+        invite = list(dict.fromkeys(_assignee_matrix_id(t.get("assigned_to", "")) for t in tasks if t.get("assigned_to")))
+        if "" in invite:
+            return _error("projectflow", "start_project", "assignedTo must resolve to a full Matrix ID in the runtime roster")
+        room_result = refs.resolve("_roomflow")({
+            **arguments,
+            "action": "create_task_room",
+            "payload": {**payload, "projectId": "", "taskId": project_id, "invite": invite},
+        })
+        if not room_result.get("ok"):
+            return {**room_result, "action": "start_project"}
+        room = room_result["roomId"]
+
+    specs = {t["task_id"]: str(t.get("spec") or "") for t in tasks}
+    assignments: list[dict[str, Any]] = []
+    main_view = {"project_id": project_id, "status": str(existing.get("status") or "active"), "tasks": tasks}
+    for node in project_state._ready_nodes(main_view):
+        task_id = node["task_id"]
+        if node.get("status") != "planned" or not specs.get(task_id):
+            continue
+        result = _taskflow_delegate({
+            "mainTaskId": "",
+            "projectId": project_id,
+            "taskId": task_id,
+            "assignedTo": node["assigned_to"],
+            "roomId": room,
+            "spec": specs[task_id],
+            "decisionClass": "r3",
+        }, "leader", room)
+        assignments.append(result)
+        if not result.get("ok"):
+            return {"ok": False, "tool": "projectflow", "action": "start_project", "roomId": room,
+                    "project": _kernel_project_view(client, project_id) or existing, "assignments": assignments,
+                    "retryable": bool(result.get("retryable")), "error": result.get("error"), "remote": True}
+    return {
+        "ok": True, "tool": "projectflow", "action": "start_project",
+        "project": _kernel_project_view(client, project_id) or existing,
+        "roomId": room, "reused": reused, "assignments": assignments, "remote": True,
+    }
+
+
+def _projectflow_advance(arguments: dict[str, Any], payload: dict[str, Any], room: str) -> dict[str, Any] | None:
+    """advance_project (automatic dispatch) on the kernel task API.
+
+    The service project row stores no dispatch mode, so the caller
+    declares it (dispatchMode in the payload, same value the leader
+    used at start/plan time).  Manual mode is a documented no-op, the
+    project must be active and unpaused, and each ready planned node
+    needs a persisted spec (service description) and assignee.
+    """
+    if _kernel_role(arguments) != "leader":
+        return _error("projectflow", "advance_project", "advance_project requires Leader role", code="invalid_role", status=403)
+    from mcp.project import state as project_state
+
+    project_id = str(payload.get("projectId") or payload.get("project_id") or "").strip()
+    if not project_id:
+        return _error("projectflow", "advance_project", "projectId is required")
+    if str(payload.get("dispatchMode") or payload.get("dispatch_mode") or "") != "automatic":
+        return {"ok": True, "tool": "projectflow", "action": "advance_project", "assignments": [], "skipped": "manual dispatch", "remote": True}
+    client = _client()
+    project = _kernel_project_view(client, project_id)
+    if project is None:
+        return _error("projectflow", "advance_project", "projectId must identify an existing project", code="project_not_found", status=404)
+    status = str(project.get("status") or "")
+    if status not in {"active", "running"}:
+        return _error("projectflow", "advance_project", "automatic dispatch requires an active, unpaused project", code="invalid_request", status=409)
+
+    listed = client.get("/api/v1/tasks", {"project_uid": project_id})
+    rows = listed.get("tasks") if isinstance(listed, dict) else None
+    rows = [t for t in (rows or []) if isinstance(t, dict)]
+    status_by_id = {str(t.get("id") or ""): str(t.get("status") or "") for t in rows}
+    row_by_id = {str(t.get("id") or ""): t for t in rows}
+    raw_plan = payload.get("tasks")
+    if isinstance(raw_plan, list) and raw_plan and all(isinstance(n, dict) for n in raw_plan):
+        nodes = []
+        seen = set()
+        for n in raw_plan:
+            task_id = str(n.get("taskId") or n.get("task_id") or "").strip()
+            if not task_id:
+                continue
+            seen.add(task_id)
+            row = row_by_id.get(task_id, {})
+            nodes.append({
+                "task_id": task_id,
+                "title": str(n.get("title") or task_id),
+                "depends_on": [str(d) for d in (n.get("dependsOn") or n.get("depends_on") or [])],
+                "status": status_by_id.get(task_id, str(n.get("status") or "planned")),
+                "assigned_to": str(n.get("assignedTo") or n.get("assigned_to") or row.get("assignee_id") or ""),
+                "spec": str(n.get("spec") or row.get("description") or ""),
+            })
+        for t in rows:
+            task_id = str(t.get("id") or "")
+            if task_id not in seen:
+                nodes.append({
+                    "task_id": task_id,
+                    "title": str(t.get("title") or task_id),
+                    "depends_on": [],
+                    "status": str(t.get("status") or "planned"),
+                    "assigned_to": str(t.get("assignee_id") or ""),
+                    "spec": str(t.get("description") or ""),
+                })
+    else:
+        nodes = [
+            {
+                "task_id": str(t.get("id") or ""),
+                "title": str(t.get("title") or t.get("id") or ""),
+                "depends_on": [],
+                "status": str(t.get("status") or "planned"),
+                "assigned_to": str(t.get("assignee_id") or ""),
+                "spec": str(t.get("description") or ""),
+            }
+            for t in rows
+        ]
+    assignments: list[dict[str, Any]] = []
+    for node in project_state._ready_nodes({"project_id": project_id, "status": status, "tasks": nodes}):
+        if node.get("status") != "planned":
+            continue
+        if not node.get("spec") or not node.get("assigned_to"):
+            return _error("projectflow", "advance_project", "automatic dispatch requires a persisted spec and assignee")
+        result = _taskflow_delegate({
+            "mainTaskId": "",
+            "projectId": project_id,
+            "taskId": node["task_id"],
+            "assignedTo": node["assigned_to"],
+            "roomId": room,
+            "spec": node["spec"],
+            "decisionClass": "r3",
+        }, "leader", room)
+        assignments.append(result)
+        if not result.get("ok"):
+            return {"ok": False, "tool": "projectflow", "action": "advance_project",
+                    "assignments": assignments, "retryable": bool(result.get("retryable")),
+                    "error": result.get("error"), "remote": True}
+    return {"ok": True, "tool": "projectflow", "action": "advance_project", "assignments": assignments, "remote": True}
+
+
+def _projectflow_replan(arguments: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any] | None:
+    """replan_project on the service intent-event route.
+
+    File mode has no Python dispatch branch for replan (durability.json
+    note: the native route performs the replan); the kernel maps it to
+    the service POST /projects/{uid}/replan, which records the
+    project.replan audit + outbox event without changing the lifecycle
+    state.  The new plan structure itself lands through plan_dag.
+    """
+    if _kernel_role(arguments) != "leader":
+        return _error("projectflow", "replan_project", "replan_project requires Leader role", code="invalid_role", status=403)
+    project_id = str(payload.get("projectId") or payload.get("project_id") or "").strip()
+    if not project_id:
+        return _error("projectflow", "replan_project", "projectId is required")
+    client = _client()
+    if _kernel_project_view(client, project_id) is None:
+        return _error("projectflow", "replan_project", "projectId must identify an existing project", code="project_not_found", status=404)
+    client.post(f"/api/v1/projects/{project_id}/replan", {"source": "teamharness"})
+    return {"ok": True, "tool": "projectflow", "action": "replan_project",
+            "project": _kernel_project_view(client, project_id), "remote": True}
+
+
+def _projectflow_create_quick(arguments: dict[str, Any], payload: dict[str, Any], room: str) -> dict[str, Any] | None:
+    """create_quick_project on the kernel project + task APIs.
+
+    Single-task quick project: the project row is created when missing,
+    the task row is created with the caller-chosen id (default
+    <projectId>-01, must carry the project prefix) and moved to
+    assigned so it can start immediately (file-mode quick tasks are
+    born assigned).  No new room: the quick task runs in the caller's
+    room.
+    """
+    if _kernel_role(arguments) != "leader":
+        return _error("projectflow", "create_quick_project", "create_quick_project requires Leader role", code="invalid_role", status=403)
+    project_id = str(payload.get("projectId") or payload.get("project_id") or "").strip()
+    if not project_id:
+        return _error("projectflow", "create_quick_project", "projectId is required")
+    assigned_to = str(payload.get("assignedTo") or payload.get("assigned_to") or "").strip()
+    if not assigned_to:
+        return _error("projectflow", "create_quick_project", "assignedTo is required")
+    room_id = str(payload.get("roomId") or payload.get("room_id") or room).strip()
+    if not room_id:
+        return _error("projectflow", "create_quick_project", "roomId is required")
+    spec = str(payload.get("spec") or "").strip()
+    if not spec:
+        return _error("projectflow", "create_quick_project", "spec is required")
+    task_id = str(payload.get("taskId") or payload.get("task_id") or f"{project_id}-01").strip()
+    if not task_id.startswith(f"{project_id}-"):
+        return _error("projectflow", "create_quick_project", "taskId must belong to projectId")
+    client = _client()
+    project = _kernel_project_view(client, project_id)
+    if project is None:
+        project = _kernel_create_project_row(client, project_id, payload)
+    try:
+        row = client.get(f"/api/v1/tasks/{task_id}")
+    except TaskForgeError as exc:
+        if exc.status != 404:
+            raise
+        row = None
+    if row is not None:
+        return _error("projectflow", "create_quick_project", f"task already exists: {task_id}", code="conflict", status=409)
+    client.post("/api/v1/tasks", {
+        "id": task_id,
+        "project_uid": project_id,
+        "title": str(payload.get("title") or project_id),
+        "description": spec,
+        "assignee_id": assigned_to,
+    })
+    client.post(f"/api/v1/tasks/{task_id}/assign", {})
+    task = client.get(f"/api/v1/tasks/{task_id}")
+    return {
+        "ok": True, "tool": "projectflow", "action": "create_quick_project",
+        "project": _kernel_project_view(client, project_id) or project,
+        "task": _task_view(task, room_id), "remote": True,
+    }
+
+
 def _projectflow_plan_dag(arguments: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
     from mcp.project import state as project_state
 
@@ -1215,12 +1573,18 @@ def _projectflow_unsupported_loop(action: str) -> dict[str, Any]:
 def projectflow(arguments: dict[str, Any], action: str, payload: dict[str, Any]) -> dict[str, Any] | None:
     if not enabled():
         return None
+    room = _room(arguments, payload)
     handlers = {
         "create_project": lambda: _project_create(arguments, payload),
         "accept_task_result": lambda: _project_accept(payload),
         "complete_project": lambda: _project_action("complete", payload),
         "pause_project": lambda: _project_action("pause", payload),
         "resume_project": lambda: _project_action("resume", payload),
+        "start_project": lambda: _projectflow_start(arguments, payload, room),
+        "advance_project": lambda: _projectflow_advance(arguments, payload, room),
+        "replan_project": lambda: _projectflow_replan(arguments, payload),
+        "list_events": lambda: _projectflow_list_events(payload),
+        "create_quick_project": lambda: _projectflow_create_quick(arguments, payload, room),
         "plan_dag": lambda: _projectflow_plan_dag(arguments, payload),
         "ready_nodes": lambda: _projectflow_ready_nodes(payload),
         "plan_loop": lambda: _projectflow_unsupported_loop("plan_loop"),
