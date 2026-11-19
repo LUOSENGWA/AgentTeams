@@ -63,6 +63,15 @@ class _Stub(BaseHTTPRequestHandler):
         self.server.created_tasks[tid] = task
         self.server.task_by_id.pop(tid, None)
 
+    def _sync_task_list(self, tid: str, task: dict[str, Any]) -> None:
+        # The task list is a view over the same store (one source of truth,
+        # like the real service): replace the matching row in place.
+        rows = self.server.task_list
+        for i, row in enumerate(rows):
+            if row.get("id") == tid:
+                rows[i] = dict(task)
+                return
+
     def do_GET(self) -> None:
         self._record()
         if self.path == "/api/v1/projects/p1":
@@ -86,6 +95,10 @@ class _Stub(BaseHTTPRequestHandler):
                 tid, {"task_id": tid, "items": [], "done": 0, "total": 0, "version": 1}
             )
             self._send(200, cl)
+            return
+        if self.path.startswith("/api/v1/tasks/") and self.path.endswith("/artifacts"):
+            tid = self.path.rsplit("/", 2)[-2]
+            self._send(200, {"artifacts": getattr(self.server, "artifacts", {}).get(tid, [])})
             return
         if self.path.startswith("/api/v1/tasks/"):
             single = getattr(self.server, "task_by_id", {}).get(self.path.rsplit("/", 1)[-1])
@@ -166,6 +179,28 @@ class _Stub(BaseHTTPRequestHandler):
                              "status": "in_progress", "recorded": True,
                              "progress": payload})
             return
+        if path.endswith("/submit"):
+            tid = path.split("/")[-2]
+            task = self._find_task(tid)
+            task["id"] = tid
+            task["status"] = "submitted"
+            task["submission_id"] = task.get("submission_id") or ("s-" + tid)
+            self._store_task(tid, task)
+            self._sync_task_list(tid, task)
+            self._send(200, task)
+            return
+        if path.endswith("/accept"):
+            payload = json.loads(body or b"{}")
+            tid = path.split("/")[-2]
+            task = self._find_task(tid)
+            task["id"] = tid
+            task["status"] = "completed"
+            if payload.get("result") is not None:
+                task["result"] = payload["result"]
+            self._store_task(tid, task)
+            self._sync_task_list(tid, task)
+            self._send(200, task)
+            return
         if path == "/api/v1/tasks/t1/submit":
             self._send(200, _task("submitted"))
             return
@@ -239,6 +274,7 @@ def stub(monkeypatch: pytest.MonkeyPatch):
     server.task_by_id = {}
     server.checklists: dict[str, dict[str, Any]] = {}
     server.last_project_action = None
+    server.artifacts: dict[str, list[dict[str, Any]]] = {}
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     monkeypatch.setenv("AGENTTEAMS_KERNEL_TASKFORGE", "1")
@@ -791,4 +827,189 @@ def test_taskflow_checkpoint_passes_through_in_kernel_mode(stub: Any) -> None:
     # service task module: the kernel adapter must let it fall through to
     # the file-backed path instead of failing with unsupported_remote_action.
     assert _taskflow("checkpoint_task", {"taskId": "t1", "team": "w1"}, role="worker") is None
+
+def _install_fake_roomflow(monkeypatch: pytest.MonkeyPatch) -> None:
+    from mcp.common import refs
+
+    def fake_roomflow(args: dict[str, Any]) -> dict[str, Any]:
+        return {"ok": True, "tool": "roomflow", "action": "create_task_room", "roomId": "!fake:matrix.local"}
+
+    monkeypatch.setattr(refs, "_current", None, raising=False)
+    monkeypatch.setitem(refs._defined, "_roomflow", fake_roomflow)
+
+
+def test_taskflow_start_creates_main_children_and_dispatches(stub: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    _install_fake_roomflow(monkeypatch)
+    out = _taskflow("start_task", {
+        "taskId": "m1", "projectId": "p1", "spec": "build X",
+        "roomId": "!src:matrix.local",
+        "tasks": [
+            {"taskId": "c1", "title": "A", "assignedTo": "@w1:matrix.local", "spec": "do A"},
+            {"taskId": "c2", "title": "B", "assignedTo": "@w2:matrix.local", "spec": "do B", "dependsOn": ["c1"]},
+        ],
+    }, role="leader")
+    assert out is not None and out["ok"] is True
+    assert out["roomId"] == "!fake:matrix.local" and out["reused"] is False
+    assert out["task"]["task_id"] == "m1" and len(out["task"]["tasks"]) == 2
+    assert out["dispatch"]["ok"] is True
+    # Only the dependency-free root node is dispatched on start.
+    assert [a["task"]["task_id"] for a in out["dispatch"]["assignments"]] == ["c1"]
+    posts = [c for c in stub.calls if c["method"] == "POST" and c["path"] == "/api/v1/tasks"]
+    assert len(posts) == 3
+    bodies = [json.loads(c["body"]) for c in posts]
+    assert bodies[0]["id"] == "m1" and bodies[0]["task_kind"] == "main" and bodies[0]["description"] == "build X"
+    assert bodies[1]["parent_task_id"] == "m1" and bodies[1]["main_task_id"] == "m1"
+    assert bodies[2]["assignee_id"] == "@w2:matrix.local"
+    assigned = [c["path"] for c in stub.calls if c["method"] == "POST" and c["path"].endswith("/assign")]
+    assert assigned == ["/api/v1/tasks/c1/assign"]
+
+
+def test_taskflow_start_requires_project_and_leader(stub: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    _install_fake_roomflow(monkeypatch)
+    no_project = _taskflow("start_task", {"taskId": "m1", "spec": "s", "tasks": [
+        {"taskId": "c1", "assignedTo": "@w1:matrix.local", "spec": "a"}]}, role="leader")
+    assert no_project is not None and no_project["ok"] is False and no_project["code"] == "invalid_request"
+    wrong_role = _taskflow("start_task", {"taskId": "m1", "projectId": "p1", "spec": "s", "tasks": [
+        {"taskId": "c1", "assignedTo": "@w1:matrix.local", "spec": "a"}]}, role="worker")
+    assert wrong_role is not None and wrong_role["ok"] is False and wrong_role["code"] == "invalid_role"
+    assert not [c for c in stub.calls if c["method"] == "POST" and c["path"] == "/api/v1/tasks"]
+
+
+
+
+def _seed_main(stub: Any, status: str = "in_progress", children: list[tuple[str, str, str]] | None = None) -> None:
+    stub.task_by_id["m1"] = {
+        "id": "m1", "project_uid": "p1", "title": "main", "status": status,
+        "task_kind": "main", "description": "build X",
+    }
+    stub.task_list = []
+    for cid, cstatus, assignee in children or []:
+        row = {
+            "id": cid, "project_uid": "p1", "title": cid, "status": cstatus,
+            "parent_task_id": "m1", "assignee_id": assignee, "description": "spec " + cid,
+        }
+        stub.created_tasks[cid] = row
+        stub.task_list.append(row)
+
+
+def test_taskflow_advance_dispatches_ready_planned_children(stub: Any) -> None:
+    _seed_main(stub, "in_progress", [
+        ("c1", "planned", "@w1:matrix.local"),
+        ("c2", "assigned", "@w2:matrix.local"),
+    ])
+    out = _taskflow("advance_task", {"mainTaskId": "m1"}, role="leader")
+    assert out is not None and out["ok"] is True and out["remote"] is True
+    assert [a["task"]["task_id"] for a in out["assignments"]] == ["c1"]
+    assigned = [c["path"] for c in stub.calls if c["method"] == "POST" and c["path"].endswith("/assign")]
+    assert assigned == ["/api/v1/tasks/c1/assign"]
+
+
+def test_taskflow_advance_inactive_main_refused(stub: Any) -> None:
+    _seed_main(stub, "completed", [])
+    out = _taskflow("advance_task", {"mainTaskId": "m1"}, role="leader")
+    assert out is not None and out["ok"] is False and out["status"] == 409
+
+
+def test_taskflow_advance_requires_leader(stub: Any) -> None:
+    _seed_main(stub, "in_progress", [])
+    out = _taskflow("advance_task", {"mainTaskId": "m1"}, role="worker")
+    assert out is not None and out["ok"] is False and out["code"] == "invalid_role"
+
+
+def test_taskflow_complete_submits_and_accepts_main(stub: Any) -> None:
+    _seed_main(stub, "in_progress", [
+        ("c1", "completed", "@w1:matrix.local"),
+        ("c2", "completed", "@w2:matrix.local"),
+    ])
+    stub.artifacts = {"c1": [{"id": "a1", "name": "result.md"}], "c2": [{"id": "a2", "name": "result.md"}]}
+    out = _taskflow("complete_task", {"taskId": "m1", "report": "final report"}, role="leader")
+    assert out is not None and out["ok"] is True
+    assert out["task"]["status"] == "completed" and out["task"]["task_id"] == "m1"
+    paths = [c["path"] for c in stub.calls if c["method"] == "POST" and (c["path"].endswith("/submit") or c["path"].endswith("/accept"))]
+    assert paths == ["/api/v1/tasks/m1/submit", "/api/v1/tasks/m1/accept"]
+    accept_body = json.loads([c for c in stub.calls if c["path"] == "/api/v1/tasks/m1/accept"][0]["body"])
+    assert accept_body["result_status"] == "SUCCESS" and accept_body["result"] == "final report"
+
+
+def test_taskflow_complete_unfinished_subtasks_refused(stub: Any) -> None:
+    _seed_main(stub, "in_progress", [
+        ("c1", "completed", "@w1:matrix.local"),
+        ("c2", "in_progress", "@w2:matrix.local"),
+    ])
+    stub.artifacts = {"c1": [{"id": "a1"}], "c2": [{"id": "a2"}]}
+    out = _taskflow("complete_task", {"taskId": "m1", "report": "final report"}, role="leader")
+    assert out is not None and out["ok"] is False and "c2" in out["error"]
+    assert not [c for c in stub.calls if c["path"] == "/api/v1/tasks/m1/accept"]
+
+
+def test_taskflow_complete_requires_registered_artifacts(stub: Any) -> None:
+    _seed_main(stub, "in_progress", [("c1", "completed", "@w1:matrix.local")])
+    stub.artifacts = {"c1": []}
+    out = _taskflow("complete_task", {"taskId": "m1", "report": "final report"}, role="leader")
+    assert out is not None and out["ok"] is False and "c1" in out["error"]
+
+
+def test_taskflow_complete_idempotent_when_completed(stub: Any) -> None:
+    _seed_main(stub, "completed", [("c1", "completed", "@w1:matrix.local")])
+    stub.task_by_id["m1"]["result"] = "final report"
+    stub.artifacts = {"c1": [{"id": "a1"}]}
+    ok = _taskflow("complete_task", {"taskId": "m1", "report": "final report"}, role="leader")
+    assert ok is not None and ok["ok"] is True and ok["idempotent"] is True
+    drifted = _taskflow("complete_task", {"taskId": "m1", "report": "OTHER report"}, role="leader")
+    assert drifted is not None and drifted["ok"] is False and drifted["status"] == 409
+
+
+
+
+def test_taskflow_accept_dispatches_newly_ready_subtask(stub: Any) -> None:
+    _seed_main(stub, "in_progress", [
+        ("c1", "submitted", "@w1:matrix.local"),
+        ("c2", "planned", "@w2:matrix.local"),
+    ])
+    out = _taskflow("accept_task_result", {
+        "taskId": "c1", "submissionId": "s-c1", "resultStatus": "SUCCESS",
+    }, role="leader")
+    assert out is not None and out["ok"] is True and out["accepted"] is True
+    assert out["mainTaskReady"] is False
+    assert out["dispatch"]["ok"] is True
+    assert [a["task"]["task_id"] for a in out["dispatch"]["assignments"]] == ["c2"]
+    assigned = [c["path"] for c in stub.calls if c["method"] == "POST" and c["path"].endswith("/assign")]
+    assert assigned == ["/api/v1/tasks/c2/assign"]
+
+
+def test_taskflow_accept_reports_main_ready(stub: Any) -> None:
+    _seed_main(stub, "in_progress", [("c1", "submitted", "@w1:matrix.local")])
+    out = _taskflow("accept_task_result", {
+        "taskId": "c1", "submissionId": "s-c1", "resultStatus": "SUCCESS",
+    }, role="leader")
+    assert out is not None and out["ok"] is True and out["accepted"] is True
+    assert out["mainTaskReady"] is True
+    assert out["nextAction"]["action"] == "complete_task"
+    assert out["nextAction"]["taskId"] == "m1"
+
+
+def test_taskflow_start_retry_preserves_original_request(stub: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    _install_fake_roomflow(monkeypatch)
+    stub.created_tasks["m1"] = {
+        "id": "m1", "project_uid": "p1", "title": "m1", "status": "planned",
+        "task_kind": "main", "description": "build X",
+    }
+    stub.created_tasks["c1"] = {
+        "id": "c1", "project_uid": "p1", "title": "A", "status": "planned",
+        "parent_task_id": "m1", "assignee_id": "@w1:matrix.local",
+    }
+    out = _taskflow("start_task", {
+        "taskId": "m1", "projectId": "p1", "spec": "build X", "roomId": "!src:matrix.local",
+        "tasks": [{"taskId": "c1", "title": "A", "assignedTo": "@w1:matrix.local", "spec": "do A"}],
+    }, role="leader")
+    assert out is not None and out["ok"] is True and out["reused"] is True
+    assert out["roomId"] == "!src:matrix.local"
+    posts = [c for c in stub.calls if c["method"] == "POST" and c["path"] == "/api/v1/tasks"]
+    assert posts == []  # no re-create on a consistent retry
+    drifted = _taskflow("start_task", {
+        "taskId": "m1", "projectId": "p1", "spec": "CHANGED request", "roomId": "!src:matrix.local",
+        "tasks": [{"taskId": "c1", "title": "A", "assignedTo": "@w1:matrix.local", "spec": "do A"}],
+    }, role="leader")
+    assert drifted is not None and drifted["ok"] is False and drifted["status"] == 409
+
 
