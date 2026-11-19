@@ -157,8 +157,12 @@ func (s *Store) importProjectWorkflow(ctx context.Context, projectUID string, le
 type WorkflowView struct {
 	InstanceID string
 	Status     string
-	Nodes      []WorkflowNode
-	Edges      []WorkflowEdge
+	// Version is the workflow_instances version counter, exposed so
+	// service-backed readers (U4-3) can anchor consistency checks the same
+	// way the legacy meta path anchors on the object ETag.
+	Version int64
+	Nodes   []WorkflowNode
+	Edges   []WorkflowEdge
 }
 
 // WorkflowNode is one workflow node row.
@@ -178,7 +182,7 @@ type WorkflowEdge struct {
 // GetProjectWorkflow reads the project workflow instance, nodes and edges.
 func (s *Store) GetProjectWorkflow(ctx context.Context, projectUID string) (*WorkflowView, error) {
 	view := &WorkflowView{}
-	err := s.DB.QueryRowContext(ctx, "SELECT instance_id, status FROM workflow_instances WHERE project_uid = ? AND scope = 'project' AND instance_key = 'default'", projectUID).Scan(&view.InstanceID, &view.Status)
+	err := s.DB.QueryRowContext(ctx, "SELECT instance_id, status, version FROM workflow_instances WHERE project_uid = ? AND scope = 'project' AND instance_key = 'default'", projectUID).Scan(&view.InstanceID, &view.Status, &view.Version)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
