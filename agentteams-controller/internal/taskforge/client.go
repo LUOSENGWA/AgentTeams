@@ -165,8 +165,11 @@ type DBWorkflowEdge struct {
 type DBWorkflow struct {
 	InstanceID string           `json:"instance_id"`
 	Status     string           `json:"status"`
-	Nodes      []DBWorkflowNode `json:"nodes"`
-	Edges      []DBWorkflowEdge `json:"edges"`
+	// Version is the service-side workflow_instances version counter (U4-3
+	// consistency anchor for the service-backed workflow read path).
+	Version int64              `json:"version"`
+	Nodes   []DBWorkflowNode   `json:"nodes"`
+	Edges   []DBWorkflowEdge   `json:"edges"`
 }
 
 // GetWorkflow reads the DB workflow projection for a project (W3).
@@ -194,3 +197,62 @@ func (c *Client) GetWorkflow(ctx context.Context, cl Claims, projectUID string) 
 	}
 	return &out, nil
 }
+
+// ErrNotFound signals that the resource does not exist in the service (HTTP
+// 404). U4-3 callers treat it like ErrUnavailable for fallback purposes
+// (serve the legacy meta object) but log it distinctly: "not in the service"
+// is an import-coverage signal, not an availability fault.
+var ErrNotFound = errors.New("taskforge: not found")
+
+// metaReadLimit bounds the passthrough bodies of the U4-3 service-backed
+// reads (project/task detail, project task list).
+const metaReadLimit = 8 << 20
+
+// readJSON is the thin U4-3 fetcher: fixed GET, bounded body, 404 mapped to
+// ErrNotFound, non-2xx mapped to a descriptive error.
+func (c *Client) readJSON(ctx context.Context, cl Claims, path string, query url.Values) ([]byte, error) {
+	resp, err := c.Do(ctx, cl, http.MethodGet, path, query, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return nil, ErrNotFound
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return nil, fmt.Errorf("taskforge: GET %s: HTTP %d: %s", path, resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	return io.ReadAll(io.LimitReader(resp.Body, metaReadLimit))
+}
+
+// GetProjectMeta reads the service project row (U4-3 detail cutover). The
+// raw JSON is returned so the controller can pass the service view through
+// unchanged; X-Workflow-Source: service is set by the handler.
+func (c *Client) GetProjectMeta(ctx context.Context, cl Claims, projectUID string) ([]byte, error) {
+	if strings.TrimSpace(projectUID) == "" {
+		return nil, fmt.Errorf("taskforge: get project meta requires a project uid")
+	}
+	return c.readJSON(ctx, cl, "/internal/v1/projects/"+url.PathEscape(projectUID), nil)
+}
+
+// GetTaskMeta reads the service task row (U4-3 detail cutover).
+func (c *Client) GetTaskMeta(ctx context.Context, cl Claims, taskID string) ([]byte, error) {
+	if strings.TrimSpace(taskID) == "" {
+		return nil, fmt.Errorf("taskforge: get task meta requires a task id")
+	}
+	return c.readJSON(ctx, cl, "/internal/v1/tasks/"+url.PathEscape(taskID), nil)
+}
+
+// ListProjectTasks reads the service task rows for one project (U4-3
+// workflow cutover: assignee enrichment and the includeTasks payload).
+func (c *Client) ListProjectTasks(ctx context.Context, cl Claims, projectUID string) ([]byte, error) {
+	if strings.TrimSpace(projectUID) == "" {
+		return nil, fmt.Errorf("taskforge: list project tasks requires a project uid")
+	}
+	q := url.Values{}
+	q.Set("project_uid", projectUID)
+	return c.readJSON(ctx, cl, "/internal/v1/tasks", q)
+}
+

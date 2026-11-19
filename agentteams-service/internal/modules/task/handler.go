@@ -662,7 +662,7 @@ func (h *Handler) getWorkflow(w http.ResponseWriter, r *http.Request) {
 		edges = append(edges, map[string]any{"from": e.From, "to": e.To})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"instance_id": view.InstanceID, "status": view.Status, "nodes": nodes, "edges": edges,
+		"instance_id": view.InstanceID, "status": view.Status, "version": view.Version, "nodes": nodes, "edges": edges,
 	})
 }
 
