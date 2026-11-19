@@ -92,6 +92,22 @@ class _Stub(BaseHTTPRequestHandler):
             self.server.last_events_query = self.path.split("?", 1)[1] if "?" in self.path else ""
             self._send(200, {"events": getattr(self.server, "events", [])})
             return
+        if self.path.startswith("/api/v1/loops/"):
+            # GetLoop resolves id OR name (service loops are addressed by
+            # their TeamHarness loop id stored as the service name).
+            key = self.path.rsplit("/", 1)[-1]
+            loops = getattr(self.server, "loops", {})
+            loop = loops.get(key)
+            if loop is None:
+                for row in loops.values():
+                    if row.get("name") == key:
+                        loop = row
+                        break
+            if loop is None:
+                self._send(404, {"error": {"code": "loop_not_found"}})
+                return
+            self._send(200, loop)
+            return
         if self.path.startswith("/api/v1/tasks?"):
             self._send(200, {"tasks": getattr(self.server, "task_list", [])})
             return
@@ -248,6 +264,29 @@ class _Stub(BaseHTTPRequestHandler):
             self.server.projects[uid] = project
             self._send(201, project)
             return
+        if path == "/api/v1/loops":
+            payload = json.loads(body or b"{}")
+            self.server.loop_seq += 1
+            loop = {
+                "id": f"loop-test-{self.server.loop_seq}",
+                "name": payload.get("name", ""),
+                "project_uid": payload.get("project_uid", ""),
+                "team_uid": payload.get("team_uid", ""),
+                "goal": payload.get("goal", ""),
+                "prompt": payload.get("prompt", ""),
+                "trigger": payload.get("trigger", {"kind": "manual"}),
+                "status": "active",
+                "pause_sources": [],
+                "max_iterations": payload.get("max_iterations", 0),
+                "current_iteration": 0,
+                "task_id": payload.get("task_id", ""),
+                "target_kind": payload.get("target_kind", ""),
+                "target_id": payload.get("target_id", ""),
+                "target_room_id": payload.get("target_room_id", ""),
+            }
+            self.server.loops[loop["id"]] = loop
+            self._send(201, loop)
+            return
         if path == "/api/v1/projects/p1/complete":
             self._send(200, {"project_uid": "p1", "status": "completed"})
             return
@@ -306,6 +345,8 @@ def stub(monkeypatch: pytest.MonkeyPatch):
     server.projects: dict[str, dict[str, Any]] = {}
     server.events: list[dict[str, Any]] = []
     server.last_events_query: str = ""
+    server.loops: dict[str, dict[str, Any]] = {}
+    server.loop_seq = 0
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     monkeypatch.setenv("AGENTTEAMS_KERNEL_TASKFORGE", "1")
@@ -632,22 +673,38 @@ def test_kernel_project_pause_gates_ready_nodes(stub: Any) -> None:
     assert out["readyNodes"] == []  # non-active project has no ready nodes
 
 
-@pytest.mark.parametrize("action", ["plan_loop", "ready_loop_nodes", "record_loop_iteration"])
-def test_loop_actions_fail_typed_without_remote_calls(stub: Any, action: str) -> None:
+@pytest.mark.parametrize("action, code, status, remote_calls", [
+    ("plan_loop", "invalid_request", None, 0),
+    ("ready_loop_nodes", "loop_not_found", 404, 1),
+    ("record_loop_iteration", "invalid_request", None, 0),
+])
+def test_loop_actions_fail_typed(stub: Any, action: str, code: str, status: int | None, remote_calls: int) -> None:
+    # U4-2c: the loop actions are implemented; the minimal payload still
+    # fails typed before any write (plan_loop validates first; the other
+    # two type the loop 404 after a single read).
     out = _projectflow(action, {"projectId": "p1"})
     assert out is not None and out["ok"] is False
-    assert out["code"] == "unsupported_remote_action"
-    assert "gap" in out["error"]
-    assert not stub.calls  # typed before any network touch
+    assert out["code"] == code
+    if status is None:
+        assert "status" not in out
+    else:
+        assert out["status"] == status
+    assert len(stub.calls) == remote_calls
 
 
-def test_loop_action_details_name_kernel_gaps(stub: Any) -> None:
+def test_loop_actions_documented_degradations(stub: Any) -> None:
+    # U4-2c: plan_loop requires the file-mode loop contract fields
+    # (stopCondition/iterationTemplate are validated even though the
+    # service has no stop_condition column); unknown loops type
+    # loop_not_found; iteration bounds are validated before the ledger.
     plan = _projectflow("plan_loop", {"projectId": "p1"})
-    assert plan is not None and "K3" in plan["error"]
+    assert plan is not None and "stopCondition" in plan["error"]
     ready = _projectflow("ready_loop_nodes", {"projectId": "p1"})
-    assert ready is not None and "K3" in ready["error"]
-    record = _projectflow("record_loop_iteration", {"projectId": "p1"})
-    assert record is not None and "K4" in record["error"]
+    assert ready is not None and ready["code"] == "loop_not_found"
+    record = _projectflow("record_loop_iteration", {"projectId": "p1", "iteration": 0, "decision": "continue"})
+    assert record is not None and "iteration" in record["error"]
+    bad = _projectflow("record_loop_iteration", {"projectId": "p1", "iteration": 1, "decision": "explore"})
+    assert bad is not None and "decision must be one of" in bad["error"]
 
 
 def test_project_pause_resume_tag_teamharness_source(stub: Any) -> None:
@@ -1194,3 +1251,132 @@ def test_projectflow_create_quick_project(stub: Any) -> None:
         bad = {k: v for k, v in payload.items() if k != missing}
         out = _projectflow("create_quick_project", bad)
         assert out is not None and out["ok"] is False
+
+
+# ---------------------------------------------------------------------------
+# U4-2c: loop actions (plan_loop / ready_loop_nodes / record_loop_iteration)
+
+
+def _loop_payload(project_id: str = "p1", **overrides: Any) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "projectId": project_id,
+        "loopId": f"{project_id}-loop",
+        "goal": "ship the thing",
+        "stopCondition": "human says done",
+        "iterationTemplate": "build and report",
+        "maxIterations": 3,
+        "tasks": [
+            {"taskId": "l1", "assignedTo": "@w1:matrix.local", "spec": "loop l1"},
+            {"taskId": "l2", "assignedTo": "@w2:matrix.local", "spec": "loop l2", "dependsOn": ["l1"]},
+        ],
+    }
+    payload.update(overrides)
+    return payload
+
+
+def test_projectflow_plan_loop_creates_loop_rows_and_anchor(stub: Any) -> None:
+    out = _projectflow("plan_loop", _loop_payload())
+    assert out is not None and out["ok"] is True
+    assert out["loopId"] == "p1-loop"
+    assert out["anchorTask"] == "l1"
+    assert out["reusedLoop"] is False
+    assert out["tasksCreated"] == ["l1", "l2"]
+    assert [n["task_id"] for n in out["readyLoopNodes"]] == ["l1"]  # l2 waits on l1
+    created = [c for c in stub.calls if c["method"] == "POST" and c["path"] == "/api/v1/loops"]
+    assert len(created) == 1
+    body = json.loads(created[0]["body"])
+    assert body["name"] == "p1-loop" and body["project_uid"] == "p1" and body["team_uid"] == "team-a"
+    assert body["prompt"] == "build and report" and body["max_iterations"] == 3
+    assert body["task_id"] == "l1" and body["target_kind"] == "task"
+    assert body["trigger"] == {"kind": "manual"}
+    assert "/api/v1/tasks/l1/assign" in [c["path"] for c in stub.calls if c["method"] == "POST"]
+    loop = stub.loops["loop-test-1"]
+    assert loop["status"] == "active" and loop["max_iterations"] == 3
+
+
+def test_projectflow_plan_loop_requires_leader_and_fields(stub: Any) -> None:
+    payload = _loop_payload()
+    out = _projectflow("plan_loop", payload, role="worker")
+    assert out is not None and out["ok"] is False and out["status"] == 403
+    for missing in ("stopCondition", "iterationTemplate"):
+        bad = {k: v for k, v in payload.items() if k != missing}
+        out = _projectflow("plan_loop", bad)
+        assert out is not None and out["ok"] is False and missing in out["error"]
+    out = _projectflow("plan_loop", {**payload, "maxIterations": 0})
+    assert out is not None and out["ok"] is False and "maxIterations" in out["error"]
+    out = _projectflow("plan_loop", {**payload, "currentIteration": 4})
+    assert out is not None and out["ok"] is False and "currentIteration" in out["error"]
+    out = _projectflow("plan_loop", {**payload, "projectId": "missing"})
+    assert out is not None and out["ok"] is False and out["status"] == 404
+    stub.project = {"project_uid": "p1", "name": "P1", "status": "paused", "owner_team_id": "team-a"}
+    out = _projectflow("plan_loop", payload)
+    assert out is not None and out["ok"] is False and out["status"] == 409
+    assert "active" in out["error"]
+
+
+def test_projectflow_plan_loop_replan_preserves_row(stub: Any) -> None:
+    out = _projectflow("plan_loop", _loop_payload())
+    assert out is not None and out["ok"] is True and out["reusedLoop"] is False
+    loop_id = out["loop"]["id"]
+    out2 = _projectflow("plan_loop", _loop_payload())
+    assert out2 is not None and out2["ok"] is True and out2["reusedLoop"] is True
+    assert out2["loop"]["id"] == loop_id
+    assert out2["tasksCreated"] == []
+    assert len(stub.loops) == 1
+    assert len([c for c in stub.calls if c["method"] == "POST" and c["path"] == "/api/v1/loops"]) == 1
+
+
+def test_projectflow_ready_loop_nodes(stub: Any) -> None:
+    out = _projectflow("ready_loop_nodes", _loop_payload())
+    assert out is not None and out["ok"] is False and out["status"] == 404
+    assert out["code"] == "loop_not_found"
+    _projectflow("plan_loop", _loop_payload())
+    out = _projectflow("ready_loop_nodes", _loop_payload())
+    assert out is not None and out["ok"] is True
+    assert [n["task_id"] for n in out["readyLoopNodes"]] == ["l1"]
+    assert out["paused"] is False and out["pauseSources"] == []
+    stub.loops["loop-test-1"]["pause_sources"] = ["manager"]
+    out = _projectflow("ready_loop_nodes", _loop_payload())
+    assert out is not None and out["ok"] is True
+    assert out["readyLoopNodes"] == [] and out["paused"] is True
+    assert out["pauseSources"] == ["manager"]
+
+
+def test_projectflow_record_loop_iteration(stub: Any) -> None:
+    out = _projectflow("record_loop_iteration", {"projectId": "p1", "iteration": 1, "decision": "continue"})
+    assert out is not None and out["ok"] is False and out["status"] == 404
+    _projectflow("plan_loop", _loop_payload())
+    out = _projectflow("record_loop_iteration", {
+        "projectId": "p1", "iteration": 1, "decision": "continue",
+        "summary": "built the thing", "nextAction": "verify",
+    })
+    assert out is not None and out["ok"] is True
+    assert out["iteration"] == 1 and out["decision"] == "continue"
+    assert out["anchorTask"] == "l1"
+    call = next(c for c in stub.calls if c["method"] == "POST" and c["path"] == "/api/v1/tasks/l1/progress")
+    body = json.loads(call["body"])
+    assert body["status"] == "continue"
+    notes = json.loads(body["notes"])
+    assert notes == {"iteration": 1, "decision": "continue", "summary": "built the thing", "next_action": "verify"}
+    out = _projectflow("record_loop_iteration", {"projectId": "p1", "iteration": 4, "decision": "stop_success"})
+    assert out is not None and out["ok"] is False and "maxIterations" in out["error"]
+    out = _projectflow("record_loop_iteration", {"projectId": "p1", "iteration": 1, "decision": "explore"})
+    assert out is not None and out["ok"] is False and "decision" in out["error"]
+    out = _projectflow("record_loop_iteration", {"projectId": "p1", "iteration": 1, "decision": "continue"}, role="worker")
+    assert out is not None and out["ok"] is False and out["status"] == 403
+
+
+def test_projectflow_record_loop_iteration_anchor_gate(stub: Any) -> None:
+    _projectflow("plan_loop", _loop_payload())
+    row = stub.loops["loop-test-1"]
+    assert row["task_id"] == "l1"
+    stub.created_tasks["l1"]["status"] = "planned"
+    out = _projectflow("record_loop_iteration", {"projectId": "p1", "iteration": 1, "decision": "continue"})
+    assert out is not None and out["ok"] is False and out["status"] == 409
+    assert "assigned or in progress" in out["error"]
+    stub.loops["loop-orphan"] = {
+        "id": "loop-orphan", "name": "orphan-loop", "project_uid": "p1",
+        "status": "active", "max_iterations": 2, "task_id": "",
+    }
+    out = _projectflow("record_loop_iteration", {"projectId": "p1", "loopId": "orphan-loop", "iteration": 1, "decision": "continue"})
+    assert out is not None and out["ok"] is False and "anchor" in out["error"]

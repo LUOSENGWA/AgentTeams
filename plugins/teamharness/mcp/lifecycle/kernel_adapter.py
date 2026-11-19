@@ -18,6 +18,7 @@ local meta writes.
 """
 from __future__ import annotations
 
+import json
 import os
 import uuid
 from typing import Any
@@ -1543,31 +1544,331 @@ def _projectflow_ready_nodes(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-# Loop actions have no kernel mapping at all (K3/K4 gaps, FACTS/DAG-LOOP.md):
-# the kernel loop is scheduler-driven (occurrence -> iteration, scheduler is
-# the only iteration writer, no stop_condition/iteration_template/task_id
-# fields, no client write path, no public loop endpoints on the gateway).
-_LOOP_UNAVAILABLE_DETAIL = {
-    "plan_loop": (
-        "kernel has no loop creation endpoint with TeamHarness loop semantics "
-        "(K3 gap: no public POST /loops, no stop_condition/iteration_"
-        "template/task_id fields; the kernel loop is scheduler-driven with a "
-        "different status vocabulary)"
-    ),
-    "ready_loop_nodes": (
-        "no TeamHarness loop can exist in the kernel (K3 gap), so there is "
-        "nothing to compute readiness for remotely"
-    ),
-    "record_loop_iteration": (
-        "kernel iterations are written exclusively by its scheduler; there is "
-        "no client iteration write path with TeamHarness idempotent "
-        "re-decision semantics (K4 gap)"
-    ),
-}
+# ---------------------------------------------------------------------------
+# U4-2c: loop actions on the service loop + task APIs.
+#
+# The service loop row (0012_loops.sql) stores loop identity, goal,
+# trigger, max_iterations, current_iteration, pause sources and the
+# dispatch target (task_id / target_kind / target_room_id).  The external
+# create body accepts no id and no stop_condition (stop_condition_json is
+# an unwired column) and there is no loop update route, so the kernel
+# addresses loops by their TeamHarness loop id stored as the service name
+# (GetLoop resolves id OR name) and a re-plan preserves the existing row.
+# The iteration ledger has no loop endpoint (the taskforge engine is
+# scheduler-driven in its own binary), so iteration decisions are
+# persisted as append-only task.progress events on the loop's anchor task
+# (POST /api/v1/tasks/{id}/progress), which meets the sync durability
+# level.  The service timeline/feed views expose no event payload, so an
+# exact duplicate cannot be detected remotely: records always append and
+# the newest event per iteration is the decision (documented degradation
+# of the file-mode idempotent re-decision contract).
+_LOOP_DECISIONS = {"continue", "replan", "ask_user", "stop_success", "stop_blocked"}
 
 
-def _projectflow_unsupported_loop(action: str) -> dict[str, Any]:
-    return _error("projectflow", action, _LOOP_UNAVAILABLE_DETAIL[action], code="unsupported_remote_action")
+def _kernel_loop_id(payload: dict[str, Any], project_id: str) -> str:
+    return str(payload.get("loopId") or payload.get("loop_id") or "").strip() or f"{project_id}-loop"
+
+
+def _kernel_get_loop(client: Any, loop_id: str) -> dict[str, Any] | None:
+    try:
+        return client.get(f"/api/v1/loops/{loop_id}")
+    except TaskForgeError as exc:
+        if exc.status == 404:
+            return None
+        raise
+
+
+def _kernel_loop_project_rows(client: Any, project_id: str) -> list[dict[str, Any]]:
+    listed = client.get("/api/v1/tasks", {"project_uid": project_id})
+    rows = listed.get("tasks") if isinstance(listed, dict) else None
+    return [t for t in (rows or []) if isinstance(t, dict)]
+
+
+def _kernel_loop_ready(project: dict[str, Any], loop: dict[str, Any], rows: list[dict[str, Any]], payload: dict[str, Any]) -> tuple[list[dict[str, Any]], bool, list[str], str]:
+    """Assemble the file-mode loop view and compute the ready loop nodes.
+
+    Returns (ready_nodes, paused, pause_sources, loop_status).  The
+    service loop row only ever carries active/paused (there is no
+    terminal-status route), so the file-mode completed/blocked/
+    waiting_user gates never fire in kernel mode: the leader ends the
+    loop by stopping the loop flow (documented degradation).
+    """
+    from mcp.project import state as project_state
+
+    pause_sources = {str(s).strip().lower() for s in (loop.get("pause_sources") or []) if str(s).strip()}
+    if str(project.get("status") or "") == "paused":
+        pause_sources.add("project")
+    paused = bool(pause_sources)
+    row_by_id = {str(t.get("id") or ""): t for t in rows}
+    raw_plan = payload.get("tasks")
+    if isinstance(raw_plan, list) and raw_plan and all(isinstance(n, dict) for n in raw_plan):
+        nodes: list[dict[str, Any]] = []
+        for n in raw_plan:
+            task_id = str(n.get("taskId") or n.get("task_id") or "").strip()
+            if not task_id:
+                continue
+            row = row_by_id.get(task_id, {})
+            nodes.append({
+                "task_id": task_id,
+                "parent_task_id": str(n.get("parentTaskId") or n.get("parent_task_id") or row.get("parent_task_id") or ""),
+                "depends_on": [str(d) for d in (n.get("dependsOn") or n.get("depends_on") or [])],
+                "status": str(row.get("status") or n.get("status") or "planned"),
+            })
+    else:
+        nodes = [
+            {
+                "task_id": str(t.get("id") or ""),
+                "parent_task_id": str(t.get("parent_task_id") or ""),
+                "depends_on": [],
+                "status": str(t.get("status") or "planned"),
+            }
+            for t in rows
+        ]
+    view = {
+        "project_id": str(project.get("project_uid") or project.get("project_id") or ""),
+        "status": str(project.get("status") or "active"),
+        "loop": {
+            "status": str(loop.get("status") or "active"),
+            "pause_sources": sorted(pause_sources),
+            "tasks": nodes,
+        },
+    }
+    return project_state._ready_loop_nodes(view), paused, sorted(pause_sources), str(loop.get("status") or "active")
+
+
+def _projectflow_plan_loop(arguments: dict[str, Any], payload: dict[str, Any], room: str) -> dict[str, Any] | None:
+    """plan_loop on the service loop + task APIs.
+
+    The loop row is addressed by its TeamHarness loop id stored as the
+    service name (the external create body accepts no id; GetLoop
+    resolves id OR name).  A re-plan of an existing loop preserves the
+    service row (no update route) and only ensures the task rows.
+    iterationTemplate maps to the service prompt field; stopCondition and
+    currentIteration have no service column/route and are not persisted.
+    The anchor task is delegated (assigned) so iteration records can be
+    written to it as task.progress events.
+    """
+    if _kernel_role(arguments) != "leader":
+        return _error("projectflow", "plan_loop", "plan_loop requires Leader role", code="invalid_role", status=403)
+    from mcp.project import state as project_state
+
+    project_id = str(payload.get("projectId") or payload.get("project_id") or "").strip()
+    if not project_id:
+        return _error("projectflow", "plan_loop", "projectId is required")
+    if not str(payload.get("stopCondition") or payload.get("stop_condition") or "").strip():
+        return _error("projectflow", "plan_loop", "stopCondition is required")
+    if not str(payload.get("iterationTemplate") or payload.get("iteration_template") or "").strip():
+        return _error("projectflow", "plan_loop", "iterationTemplate is required")
+    raw_tasks = payload.get("tasks")
+    if not isinstance(raw_tasks, list) or not raw_tasks:
+        return _error("projectflow", "plan_loop", "plan_loop requires a nonempty tasks plan")
+    max_iterations = payload.get("maxIterations") or payload.get("max_iterations")
+    if not isinstance(max_iterations, int) or isinstance(max_iterations, bool) or max_iterations <= 0:
+        return _error("projectflow", "plan_loop", "maxIterations must be a positive integer")
+    current_iteration = payload.get("currentIteration") or payload.get("current_iteration") or 0
+    if not isinstance(current_iteration, int) or isinstance(current_iteration, bool) or current_iteration < 0:
+        return _error("projectflow", "plan_loop", "currentIteration must be a non-negative integer")
+    if current_iteration > max_iterations:
+        return _error("projectflow", "plan_loop", "currentIteration cannot exceed maxIterations")
+    try:
+        tasks = project_state._normalize_tasks(raw_tasks, {})
+        project_state._validate_task_graph(tasks)
+    except ValueError as exc:
+        return _error("projectflow", "plan_loop", str(exc))
+
+    client = _client()
+    project = _kernel_project_view(client, project_id)
+    if project is None:
+        return _error("projectflow", "plan_loop", "projectId must identify an existing project", code="project_not_found", status=404)
+    if str(project.get("status") or "") not in {"active", "running"}:
+        return _error("projectflow", "plan_loop", "loop planning requires an active, unpaused project", code="invalid_request", status=409)
+    team_uid = str(project.get("owner_team_id") or payload.get("teamId") or payload.get("team_id") or "").strip()
+    if not team_uid:
+        return _error("projectflow", "plan_loop", "loop planning requires a team-scoped project (owner_team_id) or teamId in the payload")
+
+    loop_id = _kernel_loop_id(payload, project_id)
+    loop_row = _kernel_get_loop(client, loop_id)
+    reused_loop = loop_row is not None
+    parents = {t["parent_task_id"] for t in tasks if t.get("parent_task_id")}
+    anchor = str(payload.get("taskId") or payload.get("task_id") or "").strip()
+    if not anchor:
+        for t in tasks:
+            if t["task_id"] not in parents:
+                anchor = t["task_id"]
+                break
+    if anchor and anchor in parents:
+        return _error("projectflow", "plan_loop", "loop anchor task must be an execution task, not a coordinating parent")
+
+    if loop_row is None:
+        trigger = payload.get("trigger")
+        if not isinstance(trigger, dict) or not trigger:
+            trigger = {"kind": "manual"}
+        body: dict[str, Any] = {
+            "name": loop_id,
+            "project_uid": project_id,
+            "team_uid": team_uid,
+            "goal": str(payload.get("goal") or "").strip(),
+            "prompt": str(payload.get("iterationTemplate") or payload.get("iteration_template") or "").strip(),
+            "trigger": trigger,
+            "max_iterations": max_iterations,
+        }
+        if anchor:
+            body["task_id"] = anchor
+            body["target_kind"] = "task"
+            body["target_id"] = anchor
+            if room:
+                body["target_room_id"] = room
+        loop_row = client.post("/api/v1/loops", body)
+
+    created: list[str] = []
+    for node in tasks:
+        try:
+            client.get(f"/api/v1/tasks/{node['task_id']}")
+        except TaskForgeError as exc:
+            if exc.status != 404:
+                raise
+            client.post("/api/v1/tasks", {
+                "id": node["task_id"],
+                "project_uid": project_id,
+                "title": str(node.get("title") or node["task_id"]),
+                "description": str(node.get("spec") or "").strip(),
+                "parent_task_id": str(node.get("parent_task_id") or ""),
+                "assignee_id": str(node.get("assigned_to") or ""),
+                "decision_class": str(node.get("decision_class") or ""),
+            })
+            created.append(node["task_id"])
+
+    anchor_dispatch = None
+    if anchor:
+        anchor_node = next((t for t in tasks if t["task_id"] == anchor), None)
+        if anchor_node is not None and anchor_node.get("assigned_to"):
+            anchor_dispatch = _taskflow_delegate({
+                "mainTaskId": "",
+                "projectId": project_id,
+                "taskId": anchor,
+                "assignedTo": anchor_node["assigned_to"],
+                "roomId": room,
+                "spec": str(anchor_node.get("spec") or payload.get("iterationTemplate") or ""),
+                "decisionClass": str(anchor_node.get("decision_class") or "r3"),
+            }, "leader", room)
+            if not anchor_dispatch.get("ok"):
+                return {
+                    "ok": False, "tool": "projectflow", "action": "plan_loop",
+                    "loop": loop_row, "project": _kernel_project_view(client, project_id) or project,
+                    "anchorTask": anchor, "anchorDispatch": anchor_dispatch,
+                    "retryable": bool(anchor_dispatch.get("retryable")),
+                    "error": anchor_dispatch.get("error"), "remote": True,
+                }
+
+    rows = _kernel_loop_project_rows(client, project_id)
+    ready, paused, pause_sources, loop_status = _kernel_loop_ready(project, loop_row, rows, payload)
+    return {
+        "ok": True, "tool": "projectflow", "action": "plan_loop",
+        "project": _kernel_project_view(client, project_id) or project,
+        "loop": loop_row, "loopId": loop_id, "reusedLoop": reused_loop,
+        "anchorTask": anchor or None, "anchorDispatch": anchor_dispatch,
+        "tasksCreated": created, "loopStatus": loop_status,
+        "readyLoopNodes": ready, "paused": paused, "pauseSources": pause_sources,
+        "remote": True,
+    }
+
+
+def _projectflow_ready_loop_nodes(payload: dict[str, Any]) -> dict[str, Any] | None:
+    """ready_loop_nodes on the service loop + task rows.
+
+    DAG edges come from the payload when supplied (the kernel does not
+    store the loop's task graph), same as advance_project.  The service
+    loop row has only active/paused, so the file-mode terminal-status
+    gates never fire (documented).
+    """
+    project_id = str(payload.get("projectId") or payload.get("project_id") or "").strip()
+    if not project_id:
+        return _error("projectflow", "ready_loop_nodes", "projectId is required")
+    client = _client()
+    loop = _kernel_get_loop(client, _kernel_loop_id(payload, project_id))
+    if loop is None:
+        return _error("projectflow", "ready_loop_nodes", "loop not found", code="loop_not_found", status=404)
+    project = _kernel_project_view(client, project_id)
+    if project is None:
+        return _error("projectflow", "ready_loop_nodes", "projectId must identify an existing project", code="project_not_found", status=404)
+    rows = _kernel_loop_project_rows(client, project_id)
+    ready, paused, pause_sources, loop_status = _kernel_loop_ready(project, loop, rows, payload)
+    return {
+        "ok": True, "tool": "projectflow", "action": "ready_loop_nodes",
+        "project": project, "loop": loop, "loopStatus": loop_status,
+        "readyLoopNodes": ready, "paused": paused, "pauseSources": pause_sources,
+        "remote": True,
+    }
+
+
+def _projectflow_record_loop_iteration(arguments: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any] | None:
+    """record_loop_iteration on the anchor task's progress ledger.
+
+    The service has no loop iteration endpoint, so the decision is
+    persisted as an append-only task.progress event on the loop's anchor
+    task (POST /api/v1/tasks/{id}/progress): the sync durability level is
+    met because the event is committed before the result.  The service
+    timeline/feed views expose no event payload, so an exact duplicate
+    cannot be detected remotely and every call appends; the newest event
+    per iteration is the decision (documented degradation of the
+    file-mode idempotent re-decision contract).
+    """
+    if _kernel_role(arguments) != "leader":
+        return _error("projectflow", "record_loop_iteration", "record_loop_iteration requires Leader role", code="invalid_role", status=403)
+    project_id = str(payload.get("projectId") or payload.get("project_id") or "").strip()
+    if not project_id:
+        return _error("projectflow", "record_loop_iteration", "projectId is required")
+    iteration = payload.get("iteration")
+    if not isinstance(iteration, int) or isinstance(iteration, bool) or iteration < 1:
+        return _error("projectflow", "record_loop_iteration", "iteration must be a positive integer")
+    decision = str(payload.get("decision") or "").strip()
+    if decision not in _LOOP_DECISIONS:
+        return _error("projectflow", "record_loop_iteration", "decision must be one of: continue, replan, ask_user, stop_success, stop_blocked")
+    summary = str(payload.get("summary") or "").strip()
+    next_action = str(payload.get("nextAction") or payload.get("next_action") or "").strip()
+
+    client = _client()
+    loop = _kernel_get_loop(client, _kernel_loop_id(payload, project_id))
+    if loop is None:
+        return _error("projectflow", "record_loop_iteration", "loop not found", code="loop_not_found", status=404)
+    if str(loop.get("project_uid") or "") != project_id:
+        return _error("projectflow", "record_loop_iteration", "loop does not belong to projectId", code="invalid_request", status=409)
+    max_iterations = loop.get("max_iterations")
+    if isinstance(max_iterations, int) and max_iterations > 0 and iteration > max_iterations:
+        return _error("projectflow", "record_loop_iteration", "iteration cannot exceed maxIterations")
+    anchor = str(loop.get("task_id") or "")
+    if not anchor:
+        return _error("projectflow", "record_loop_iteration", "loop has no anchor task; re-run plan_loop with a taskId anchor")
+    try:
+        task = client.get(f"/api/v1/tasks/{anchor}")
+    except TaskForgeError as exc:
+        if exc.status == 404:
+            return _error("projectflow", "record_loop_iteration", "loop anchor task row is missing", code="task_not_found", status=404)
+        raise
+    if str(task.get("status") or "") not in {"assigned", "in_progress"}:
+        return _error("projectflow", "record_loop_iteration",
+                      "loop anchor task must be assigned or in progress to accept iteration records (status: "
+                      + str(task.get("status") or "") + ")", code="invalid_request", status=409)
+
+    notes = json.dumps(
+        {"iteration": iteration, "decision": decision, "summary": summary, "next_action": next_action},
+        ensure_ascii=False, sort_keys=True,
+    )
+    if len(notes) > 4000:
+        return _error("projectflow", "record_loop_iteration", "summary/nextAction too long for the service progress ledger (4000 characters)")
+    client.post(f"/api/v1/tasks/{anchor}/progress", {"status": decision, "notes": notes})
+
+    project = _kernel_project_view(client, project_id) or {}
+    rows = _kernel_loop_project_rows(client, project_id)
+    ready, paused, pause_sources, loop_status = _kernel_loop_ready(project, loop, rows, payload)
+    return {
+        "ok": True, "tool": "projectflow", "action": "record_loop_iteration",
+        "iteration": iteration, "decision": decision, "summary": summary, "nextAction": next_action,
+        "anchorTask": anchor, "loop": loop, "project": project,
+        "readyLoopNodes": ready, "paused": paused, "pauseSources": pause_sources,
+        "loopStatus": loop_status, "remote": True,
+    }
+
 
 
 def projectflow(arguments: dict[str, Any], action: str, payload: dict[str, Any]) -> dict[str, Any] | None:
@@ -1587,9 +1888,9 @@ def projectflow(arguments: dict[str, Any], action: str, payload: dict[str, Any])
         "create_quick_project": lambda: _projectflow_create_quick(arguments, payload, room),
         "plan_dag": lambda: _projectflow_plan_dag(arguments, payload),
         "ready_nodes": lambda: _projectflow_ready_nodes(payload),
-        "plan_loop": lambda: _projectflow_unsupported_loop("plan_loop"),
-        "ready_loop_nodes": lambda: _projectflow_unsupported_loop("ready_loop_nodes"),
-        "record_loop_iteration": lambda: _projectflow_unsupported_loop("record_loop_iteration"),
+        "plan_loop": lambda: _projectflow_plan_loop(arguments, payload, room),
+        "ready_loop_nodes": lambda: _projectflow_ready_loop_nodes(payload),
+        "record_loop_iteration": lambda: _projectflow_record_loop_iteration(arguments, payload),
     }
     handler = handlers.get(action)
     if handler is None:
