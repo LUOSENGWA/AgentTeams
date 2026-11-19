@@ -721,14 +721,6 @@ func (a *App) initHTTPServer(_ context.Context) error {
 	if a.cfg.TaskForgeMetaCutover && taskForgeClient != nil {
 		taskForgeMetaReader = &appTaskForgeMetaReader{client: taskForgeClient, audience: a.cfg.TaskForgeClaimsAudience}
 	}
-	var workflowSync server.WorkflowSyncFunc
-	if a.cfg.TaskForgeDualWrite && taskForgeClient != nil {
-		audience := a.cfg.TaskForgeClaimsAudience
-		workflowSync = func(ctx context.Context, projectUID string, meta []byte) error {
-			cl := taskforge.Claims{ActorType: taskforge.ActorSystem, ActorID: "controller-dualwrite", Audience: audience, IssuedAt: time.Now().Unix()}
-			return taskForgeClient.SyncWorkflow(ctx, cl, projectUID, meta)
-		}
-	}
 	// B5 signal outbox mirror: controller-emitted signal events are also
 	// published into the task module's transactional outbox when dual write
 	// is on (the OSS signal file stays the legacy source of truth).
@@ -743,18 +735,14 @@ func (a *App) initHTTPServer(_ context.Context) error {
 			})
 		}
 	}
-	// T4b task dual write: mirror the committed project/task projection into
-	// the task module so the DB copy learns task ids and parent links, and
-	// expose the dry-run reconciliation (slice B).
-	var taskSync server.TaskSyncFunc
+	// T4b dry-run reconciliation (slice B): read-only meta vs task-module
+	// comparison served by GET /projects/{id}/meta:reconcile. The T4b mirror
+	// write was removed in U4-4 — the task module is the write authority.
 	var taskReconcile server.TaskReconcileFunc
-	if a.cfg.TaskForgeDualWrite && taskForgeClient != nil {
+	if taskForgeClient != nil {
 		audience := a.cfg.TaskForgeClaimsAudience
 		claims := func() taskforge.Claims {
-			return taskforge.Claims{ActorType: taskforge.ActorSystem, ActorID: "controller-dualwrite", Audience: audience, IssuedAt: time.Now().Unix()}
-		}
-		taskSync = func(ctx context.Context, snap server.TaskSyncSnapshot) error {
-			return taskForgeClient.SyncProjectTasks(ctx, claims(), toProjectSnapshot(snap))
+			return taskforge.Claims{ActorType: taskforge.ActorSystem, ActorID: "controller-reconcile", Audience: audience, IssuedAt: time.Now().Unix()}
 		}
 		taskReconcile = func(ctx context.Context, snap server.TaskSyncSnapshot) (server.TaskReconcileReport, error) {
 			report, err := taskForgeClient.ReconcileProjectTasks(ctx, claims(), toProjectSnapshot(snap))
@@ -801,15 +789,11 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		TaskForgeGateway:           taskForgeGateway,
 		TaskForgeTaskListCutover:   a.cfg.TaskForgeTaskListCutover,
 		TaskForgeClaimsAudience:    a.cfg.TaskForgeClaimsAudience,
-		WorkflowSync:               workflowSync,
-		TaskSync:                   taskSync,
 		TaskReconcile:              taskReconcile,
 		TaskForgeMetaReader:        taskForgeMetaReader,
 		SignalOutbox:               signalOutbox,
 		WorkflowRead:               workflowRead,
 		TaskForgeRoutesCutover:     a.cfg.TaskForgeRoutesCutover,
-		TaskForgeDualWriteRequired: a.cfg.TaskForgeDualWriteRequired,
-		TaskForgeStopMetaWrites:    a.cfg.TaskForgeStopMetaWrites,
 		WorkerEnvBuilder:           a.envBuilder,
 		GatewayURL:                 a.cfg.WorkerEnv.AIGatewayURL,
 		DefaultWorkerRuntime:       a.cfg.DefaultWorkerRuntime,

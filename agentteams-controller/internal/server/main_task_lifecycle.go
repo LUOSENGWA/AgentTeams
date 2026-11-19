@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"os"
 	"path"
 	"time"
 
@@ -60,94 +58,4 @@ func (h *CoordinationHandler) registerHandoffTasks(ctx context.Context, e coordi
 		}
 	}
 	return nil
-}
-
-// Only a durable child assignment/ACK advances the parent's execution phase.
-// Workers keep writing their own task; the Controller owns this parent update.
-func (h *ProjectHandler) advanceMainTaskExecution(ctx context.Context, childKey string, body []byte) error {
-	var child map[string]any
-	if err := json.Unmarshal(body, &child); err != nil {
-		return err
-	}
-	id := coordinationString(child, "main_task_id")
-	status := coordinationString(child, "status")
-	if id == "" || (status != "assigned" && status != "in_progress") {
-		return nil
-	}
-	if !isSafeTaskID(id) {
-		return fmt.Errorf("invalid parent task")
-	}
-	key := path.Join(path.Dir(path.Dir(childKey)), id, "meta.json")
-	for attempt := 0; attempt < 3; attempt++ {
-		raw, err := h.oss.GetObject(ctx, key)
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		} // Legacy tasks may lack a coordinating record.
-		if err != nil {
-			return err
-		}
-		var main map[string]any
-		if err := json.Unmarshal(raw, &main); err != nil {
-			return err
-		}
-		current := coordinationString(main, "status")
-		managedPlan := main["task_plan"] != nil
-		if main["task_kind"] != "main" || (current != "planned" && current != "assigned" && !(managedPlan && current == "in_progress")) || (!managedPlan && current == status) {
-			return nil
-		}
-		nodes, _ := main["tasks"].([]any)
-		matched := false
-		nodeChanged := false
-		for _, item := range nodes {
-			node, _ := item.(map[string]any)
-			if node["task_id"] == child["task_id"] && node["assigned_to"] == child["assigned_to"] {
-				matched = true
-				if managedPlan {
-					nodeStatus := coordinationString(node, "status")
-					if nodeStatus != "planned" && nodeStatus != "assigned" && nodeStatus != "in_progress" {
-						return fmt.Errorf("execution node is no longer active")
-					}
-					if nodeStatus != status && !(nodeStatus == "in_progress" && status == "assigned") {
-						node["status"], nodeChanged = status, true
-					}
-				}
-				break
-			}
-		}
-		if !matched {
-			return fmt.Errorf("execution task does not match its main plan")
-		}
-		nextStatus := status
-		if managedPlan && current == "in_progress" {
-			nextStatus = current
-		}
-		if current == nextStatus && !nodeChanged {
-			return nil
-		}
-		if current != nextStatus {
-			main["status"] = nextStatus
-			history, _ := main["history"].([]any)
-			seq, _ := main["history_seq"].(float64)
-			if seq < float64(len(history)) {
-				seq = float64(len(history))
-			}
-			seq++
-			main["history_seq"] = seq
-			main["history"] = append(history, map[string]any{"seq": seq, "from": current, "to": nextStatus,
-				"action": "execution_" + nextStatus, "actor": "controller", "ts": time.Now().UTC().Format(time.RFC3339)})
-		}
-		updated, _ := json.Marshal(main)
-		strict, ok := h.oss.(conditionalWriter)
-		if !ok {
-			return oss.ErrConditionalUnsupported
-		}
-		err = strict.PutObjectIfMatchStrict(ctx, key, updated, contentETag(raw))
-		if err == nil {
-			return nil
-		}
-		if !errors.Is(err, oss.ErrPreconditionFailed) {
-			return err
-		}
-	}
-	return oss.ErrPreconditionFailed
 }
