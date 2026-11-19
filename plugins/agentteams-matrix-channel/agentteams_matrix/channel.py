@@ -416,6 +416,7 @@ class AgentTeamsMatrixChannel(BaseChannel):
     uses_manager_queue: bool = True
     _session_receipts = None
     _task_execution = None
+    _coordination_boot_ts_ms = None
     _managed_sync = None
     _task_recovery_loop = None
 
@@ -3707,6 +3708,23 @@ class AgentTeamsMatrixChannel(BaseChannel):
         if (getattr(event, "source", {}) or {}).get("content", {}).get("org.agentteams.progress_only") is True:
             return
         content = (getattr(event, "source", {}) or {}).get("content", {})
+        if "org.agentteams.coordination" in content:
+            # After a worker re-creation the Matrix initial sync re-delivers
+            # recent history; coordination packets that predate this channel
+            # incarnation are stale re-deliveries, not new work. Genuine
+            # in-flight task redelivery is owned by the controller-backed
+            # recovery loop, so dropping them here is safe. The 60 s grace
+            # absorbs clock skew between the homeserver and the worker.
+            if self._coordination_boot_ts_ms is None:
+                self._coordination_boot_ts_ms = int(time.time() * 1000)
+            origin_ms = int(getattr(event, "server_timestamp", 0) or 0)
+            if origin_ms and origin_ms < self._coordination_boot_ts_ms - 60_000:
+                logger.info(
+                    "Ignoring coordination re-delivery predating this incarnation: "
+                    "origin_ms=%s boot_ms=%s room=%s",
+                    origin_ms, self._coordination_boot_ts_ms, room.room_id,
+                )
+                return
         if self._task_execution and "org.agentteams.coordination" in content:
             from task_coordination import notification, IgnoredNotification
             try:
