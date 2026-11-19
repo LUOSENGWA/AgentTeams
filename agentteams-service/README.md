@@ -3,34 +3,40 @@
 The AgentTeams data-plane service kernel plus the R1 `resources` slice
 (workers create / list / get, transparent PUT/DELETE proxy, status
 writeback). Independent Go module, binary and release channel inside the
-AgentTeams repository (58 / D58).
+AgentTeams repository.
 
-Contract source: [58 · R1-1 create/list workers](<../../方案与设计/AgentTeams/1.2.6-1.2.8/01-架构与决策/58-R1-1-create-list-workers契约冻结-20261112.md>)
-(only source; §11 lists the 2026-11-13 implementation corrections).
-Placement: [54](<../../方案与设计/AgentTeams/1.2.6-1.2.8/01-架构与决策/54-R1-0-service-placement-and-contract-20261111.md>).
-Module install/update: [55](<../../方案与设计/AgentTeams/1.2.6-1.2.8/01-架构与决策/55-R1-1-module-install-update-20261111.md>).
+The API surface and boot contract are documented in this directory; the
+runbook is [docs/OPERATIONS.md](docs/OPERATIONS.md). The unified migration
+line and the module contract (D42/D81) are documented in
+[docs/design/migration-and-module-contract.md](../docs/design/migration-and-module-contract.md).
 
 ## Layout
 
 ```
 cmd/agentteams-service/     process entrypoint (boot order, exit codes, graceful shutdown)
+cmd/taskforge/            task module binary (UDS-only listener, kernel-supervised)
 internal/kernel/
   config/     flag > env > default; dual DSN; no credentials in code
   log/        log/slog JSON
-  db/         res + ops pools; forward-only migration runner with ops.upgrade_leases
+  db/         five-schema pools (res/ops/work/cfg/mem); forward-only migration runner
+              (per-schema bookkeeping + boot-time checksum verification, ops.upgrade_leases)
   module/     kernel module lifecycle (Init → Start, reverse Stop, worst-of health)
   httpapi/    /healthz, /readyz, kernel middleware, route mount, internal-token auth
   uds/        unix-socket health face (0600, stale-socket cleanup)
   identity/   CallerIdentity + token-review cache (60s) + auth middleware
-  adapter/    service → controller internal client (58 §5)
+  adapter/    service → controller internal client
   outbox/     ops.outbox enqueue + dispatcher (retry/backoff/dead-letter)
   audit/      ops.audit_events writer (same tx as the business row)
   idem/       ops.idempotency_keys (24h, byte-exact replay)
   httputil/   {code,message} envelope + spec-view ETag
 internal/modules/resources/ R1 slice: types, store, spec_hash, handlers, views, authz, validate, proxy
 internal/modules/knowledge/ W4 Knowledge API: 6 frozen /api/v1/knowledge routes (read-only; projection backend not wired yet)
+internal/modules/task/      task module (TaskForge): /internal/v1 task API; owns the work schema (D81)
 migrations/res                  forward-only DDL (0001 frozen; 0002+ R2 additions)
-migrations/ops                  forward-only DDL (0001-0004 frozen)
+migrations/ops                  forward-only DDL (0001-0005, 0024-0029)
+migrations/work                 forward-only DDL (0001-0055; task module line, incl. folded workflow DDL)
+migrations/cfg                  forward-only DDL (0001-0012; config models namespace)
+migrations/mem                  forward-only DDL (0001; PowerContext anchor registry)
 operations/workers.json          operation manifest (CLI/Skill generator input)
 deploy/higress/routes.yaml       five-route split (never public: /internal/v1)
 test/integration                 real-DB tests (build tag integration)
@@ -40,11 +46,11 @@ test/e2e                         real binary + fake controller (build tag e2e)
 ## Configuration
 
 Precedence: command-line flag > environment variable > default. There is no
-YAML file (54 §3). No DSN default and no sample credential exists in code.
+YAML file. No DSN default and no sample credential exists in code.
 
 | Env (`AGENTTEAMS_SERVICE_` prefix) | Default | Notes |
 |---|---|---|
-| `ENABLED` | `false` | G1 dual mode: false = boot nothing, exit 0 (58 §6) |
+| `ENABLED` | `false` | G1 dual mode: false = boot nothing, exit 0 |
 | `LISTEN_ADDR` | `:8080` | public HTTP face |
 | `UDS` | empty | unix-socket health face, 0600 |
 | `RES_DSN` / `OPS_DSN` | required when enabled | MySQL 8 / OceanBase / seekdb 5.7 |
@@ -60,7 +66,7 @@ YAML file (54 §3). No DSN default and no sample credential exists in code.
 > **Deployment prerequisite**: the store runs `workers` + `ops.outbox` +
 > `ops.audit_events` in **one** transaction on the res pool (a `*sql.Tx` is
 > bound to one connection). The ResDSN account therefore needs
-> INSERT/SELECT on the `ops` schema as well (58 §11 I3).
+> INSERT/SELECT on the `ops` schema as well.
 
 ## Build / run / test
 
@@ -73,32 +79,36 @@ make test-e2e           # same DSNs; runs the binary against a fake controller
 make image IMAGE=agentteams-service:dev   # multi-stage, non-root, static binary
 ```
 
-Integration tests run against MySQL 8 **and** standalone seekdb
-(5.7.25-OceanBase); both are green as of 2026-11-13. Without the DSNs the
+Integration tests run against **standalone seekdb** and **OceanBase 4.4.2**
+— the v1 deployment/acceptance engines (design 63) — with MySQL 8 kept as a
+SQL-dialect pre-check only (not a deployment target). Without the DSNs the
 tests skip, so `go test ./...` stays green on a bare machine.
+
+## Idempotency-Key is scoped to the authenticated principal and bound to the
+canonical create request; reusing a key with a different body returns 409
+`idempotency_conflict` (migration 0024).
 
 ## R1 scope and known gaps
 
 - Native: `POST /api/v1/workers`, `GET /api/v1/workers`,
-  `GET /api/v1/workers/{name}`. Proxy (D110): `PUT`/`DELETE` forward to
+  `GET /api/v1/workers/{name}`. Proxy: `PUT`/`DELETE` forward to
   the controller byte-for-byte; the service refreshes its row from the PUT
   response (write-through) and soft-deletes on 204/404.
 - Status writeback: `POST /internal/v1/workers/status`
   (shared bearer + `X-AT-Timestamp` ±5 min + `X-AT-Request-Id`).
 - `team`/`role`/`exposedPorts`: R1 returns `team=team_slug` (no writer yet),
   `role=""` and omits `exposedPorts` — the DB has no role or observed-port
-  column (58 §11 I7/I14).
-- get-by-name refreshes observed state and soft-deletes on controller 404
-  (58 §1.3); spec freshness beyond that still depends on the controller
+  column.
+- get-by-name refreshes observed state and soft-deletes on controller 404;
+  spec freshness beyond that still depends on the controller
   writeback because the two spec-hash algorithms differ.
 - The transparent PUT write-through emits a generation-only sync event, not
   a full-spec update, so fields the service cannot read back are never
-  reverted (58 §11 I16).
-- R1-2e adds the controller `/internal/v1` receiver + status pusher (a
-  separate PR, branch `feat/agentteams-controller-internal-r1`). With both
+  reverted.
+- The controller's `/internal/v1` receiver + status pusher lands in a
+  separate PR (branch `feat/agentteams-controller-internal-r1`). With both
   branches the cross-process e2e (controller test tag `service_e2e`) and
-  the G1 dual-mode parity test run green on MySQL 8 and seekdb (58 §11
-  I8/I13).
+  the G1 dual-mode parity test run green on MySQL 8 and seekdb.
 - The outbox dispatcher assumes a single service instance (no
   `SKIP LOCKED`, which seekdb 5.7 lacks); multi-instance claiming lands in
   R2.
