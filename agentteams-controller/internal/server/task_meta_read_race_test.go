@@ -66,10 +66,22 @@ func TestGetTaskMetaETagMatchesBodyDuringConcurrentWrite(t *testing.T) {
 			if err := json.Unmarshal(rec.Body.Bytes(), &edit); err != nil {
 				t.Fatal(err)
 			}
-			edit["title"] = "user edit"
-			put := putTaskMetaRequest(t, h, "t1", rec.Header().Get("ETag"), taskMetaBody(edit), caller)
-			if put.Code != http.StatusConflict {
-				t.Errorf("stale PUT: got %d, want 409: %s", put.Code, put.Body.String())
+			if edit["progress"] != "before" {
+				t.Fatalf("first read: %v", edit["progress"])
+			}
+			// U4-4: the controller no longer commits task meta, so the stale
+			// CAS that used to land here is gone; the read surface must track
+			// the store after the concurrent worker write instead.
+			req2 := httptest.NewRequest(http.MethodGet, "/api/v1/tasks/t1/meta", nil)
+			req2.SetPathValue("id", "t1")
+			rec2 := httptest.NewRecorder()
+			h.GetTaskMeta(rec2, withCaller(req2, caller))
+			if rec2.Code != http.StatusOK {
+				t.Fatalf("GET after write: %d %s", rec2.Code, rec2.Body.String())
+			}
+			var after map[string]any
+			if err := json.Unmarshal(rec2.Body.Bytes(), &after); err != nil {
+				t.Fatal(err)
 			}
 			persisted, err := store.GetObject(t.Context(), taskMetaKey)
 			if err != nil {
@@ -77,6 +89,9 @@ func TestGetTaskMetaETagMatchesBodyDuringConcurrentWrite(t *testing.T) {
 			}
 			if string(persisted) != concurrent {
 				t.Errorf("concurrent write overwritten: %s", persisted)
+			}
+			if after["progress"] != "concurrent" {
+				t.Errorf("read surface stale: %v", after["progress"])
 			}
 		})
 	}
