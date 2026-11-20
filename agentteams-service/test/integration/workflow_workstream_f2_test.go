@@ -95,8 +95,14 @@ func TestWorkstreamLifecycle(t *testing.T) {
 	// 4. U6 lazy generation: the first A1 task for a second dispatch team
 	// creates that team's workstream in the same transaction.
 	second := task.NewID()
-	if _, err := s.Create(ctx, &task.Task{ID: second, ProjectUID: proj, TeamID: "f2-team2", Title: "second team task"}, actor); err != nil {
+	created2, err := s.Create(ctx, &task.Task{ID: second, ProjectUID: proj, TeamID: "f2-team2", Title: "second team task"}, actor)
+	if err != nil {
 		t.Fatalf("create team2 task: %v", err)
+	}
+	// A1 (16 section 4.9): the task row carries the back-link to its
+	// workstream node, set in the same transaction as the lazy creation.
+	if created2.WorkflowInstanceID == "" || created2.WorkflowNodeKey != second {
+		t.Fatalf("create link = (%q, %q), want (non-empty, %s)", created2.WorkflowInstanceID, created2.WorkflowNodeKey, second)
 	}
 	ownerList, err := s.ListProjectWorkstreams(ctx, proj, "f2-team")
 	if err != nil {
@@ -130,11 +136,14 @@ func TestWorkstreamLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("team2 workstream: %v", err)
 	}
-	execNode := func(key, status string) {
-		if _, err := s.DB.ExecContext(ctx, "INSERT INTO workflow_nodes (instance_id, node_key, node_type, title, status, task_id, updated_at, version) VALUES (?, ?, 'task', ?, ?, ?, NOW(), 1) ON DUPLICATE KEY UPDATE status = VALUES(status)",
-			ws2.InstanceID, key, key, status, key); err != nil {
-			t.Fatalf("node %s: %v", key, err)
-		}
+	// A1: the lazy task from step 4 is the workstream's real node, joined
+	// by (instance_id, node_key) with no FK (16 L426).
+	var nodeStatus, nodeType, nodeTaskID string
+	if err := s.DB.QueryRowContext(ctx, "SELECT status, node_type, task_id FROM workflow_nodes WHERE instance_id = ? AND node_key = ?", ws2.InstanceID, second).Scan(&nodeStatus, &nodeType, &nodeTaskID); err != nil {
+		t.Fatalf("task node row: %v", err)
+	}
+	if nodeStatus != "planned" || nodeType != "task" || nodeTaskID != second {
+		t.Fatalf("task node = (%q, %q, %q), want (planned, task, %s)", nodeStatus, nodeType, nodeTaskID, second)
 	}
 	subStatus := func() string {
 		v, err := s.GetProjectWorkflow(ctx, proj)
@@ -150,19 +159,38 @@ func TestWorkstreamLifecycle(t *testing.T) {
 		return ""
 	}
 	if got := subStatus(); got != "pending" {
-		t.Fatalf("empty child -> %q, want pending", got)
+		t.Fatalf("planned task -> %q, want pending", got)
 	}
-	execNode("w2-1", "in_progress")
+	// Real task transitions drive the node status (16 section 10 L578:
+	// node state and task state update in the same transaction) and the
+	// derived subworkflow status.
+	if _, err := s.Transition(ctx, second, task.ActionStart, actor, task.TransitionOpts{}); err != nil {
+		t.Fatalf("start: %v", err)
+	}
 	if got := subStatus(); got != "in_progress" {
-		t.Fatalf("in-flight child -> %q, want in_progress", got)
+		t.Fatalf("started task -> %q, want in_progress", got)
 	}
-	execNode("w2-1", "completed")
+	if _, err := s.Transition(ctx, second, task.ActionSubmit, actor, task.TransitionOpts{SubmissionID: "sub-f2-1"}); err != nil {
+		t.Fatalf("submit: %v", err)
+	}
+	if got := subStatus(); got != "in_progress" {
+		t.Fatalf("submitted task -> %q, want in_progress", got)
+	}
+	if _, err := s.Transition(ctx, second, task.ActionAccept, actor, task.TransitionOpts{}); err != nil {
+		t.Fatalf("accept: %v", err)
+	}
 	if got := subStatus(); got != "completed" {
-		t.Fatalf("all-completed child -> %q, want completed", got)
+		t.Fatalf("accepted task -> %q, want completed", got)
 	}
-	execNode("w2-2", "blocked")
+	third := task.NewID()
+	if _, err := s.Create(ctx, &task.Task{ID: third, ProjectUID: proj, TeamID: "f2-team2", Title: "second team task 2"}, actor); err != nil {
+		t.Fatalf("create team2 task 2: %v", err)
+	}
+	if _, err := s.Transition(ctx, third, task.ActionCancel, actor, task.TransitionOpts{Reason: "e2e cancellation"}); err != nil {
+		t.Fatalf("cancel: %v", err)
+	}
 	if got := subStatus(); got != "blocked" {
-		t.Fatalf("blocked child -> %q, want blocked", got)
+		t.Fatalf("cancelled task -> %q, want blocked", got)
 	}
 	// The five-tuple next is still task-only (no subworkflow candidates).
 	v, err := s.GetProjectWorkflow(ctx, proj)

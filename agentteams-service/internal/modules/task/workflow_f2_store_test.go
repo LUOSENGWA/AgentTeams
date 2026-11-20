@@ -309,8 +309,16 @@ func TestCreateLazyWorkstream(t *testing.T) {
 		WillReturnResult(sqlmock.NewResult(2, 1))
 	mock.ExpectExec("INSERT INTO workflow_events.*'workstream_created'").
 		WillReturnResult(sqlmock.NewResult(3, 1))
-	mock.ExpectExec("INSERT INTO workflow_nodes.*ON DUPLICATE KEY UPDATE").
+	mock.ExpectExec("INSERT INTO workflow_nodes.*child_instance_id.*ON DUPLICATE KEY UPDATE").
 		WillReturnResult(sqlmock.NewResult(4, 1))
+	// A1 (16 §4.9): the task's node in the workstream instance, then the
+	// back-link on the task row (same transaction).
+	mock.ExpectExec("INSERT INTO workflow_nodes \\(instance_id, node_key, node_type, title, status, task_id").
+		WithArgs(sqlmock.AnyArg(), "t1", "first team task", "planned", "t1", sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(7, 1))
+	mock.ExpectExec("UPDATE tasks SET workflow_instance_id").
+		WithArgs(sqlmock.AnyArg(), "t1", "t1").
+		WillReturnResult(sqlmock.NewResult(8, 1))
 	// The task event and the audit record.
 	mock.ExpectQuery("SELECT COALESCE\\(MAX\\(seq\\), 0\\) \\+ 1 FROM task_events").
 		WillReturnRows(sqlmock.NewRows([]string{"seq"}).AddRow(1))
@@ -318,10 +326,123 @@ func TestCreateLazyWorkstream(t *testing.T) {
 	mock.ExpectExec("INSERT INTO .*audit_events").WillReturnResult(sqlmock.NewResult(6, 1))
 	mock.ExpectCommit()
 	tk := &Task{ID: "t1", ProjectUID: "p1", TeamID: "team-a", Title: "first team task"}
-	if _, err := s.Create(context.Background(), tk, Actor{ID: "u1"}); err != nil {
+	created, err := s.Create(context.Background(), tk, Actor{ID: "u1"})
+	if err != nil {
 		t.Fatalf("Create: %v", err)
+	}
+	// The back-link points at the freshly created WORKSTREAM instance (a new
+	// ULID, not the project instance pi1) with node_key = task id.
+	if created.WorkflowInstanceID == "" || created.WorkflowNodeKey != "t1" {
+		t.Fatalf("link = (%q, %q), want (non-empty workstream id, t1)", created.WorkflowInstanceID, created.WorkflowNodeKey)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("expectations: %v", err)
 	}
 }
+// linkedTaskRow is taskRow (restore_planner_test.go) with the A1 workflow
+// link populated, for the Transition node-sync tests.
+func linkedTaskRow(status string, version int64, wfInstance, wfNodeKey string) *sqlmock.Rows {
+	return sqlmock.NewRows([]string{
+		"id", "project_uid", "parent_task_id", "executing_team_id", "title", "description", "status", "priority",
+		"assignee_type", "assignee_id", "creator_type", "creator_id", "blocked_reason", "submission_id", "attempt", "version",
+		"decision_class", "submitted_by_type", "submitted_by_id", "submitted_at", "result_status", "result_json",
+		"result_digest", "cancel_reason", "replacement_task_id", "cancelled_at", "decision_status", "created_at",
+		"updated_at", "lease_id", "lease_holder_type", "lease_holder_id", "lease_until",
+		"checklist_json", "checklist_done", "checklist_total",
+		"task_kind", "team_id", "main_task_id", "scope_type", "scope_id",
+		"reviewers_json", "max_review_rounds", "review_status", "review_round",
+		"workflow_instance_id", "workflow_node_key",
+	}).AddRow(
+		"task-1", "proj-1", nil, nil, "live title", "live desc", status, 2,
+		nil, nil, nil, nil, nil, nil, 1, version,
+		"", "", "", nil, "", []byte("null"), "", "dup", "task-2", plannerNow, "", plannerNow, plannerNow,
+		nil, nil, nil, nil, nil, 0, 0,
+		"main", "team-1", "", "team", "team-1",
+		[]byte("[]"), 3, "none", 0,
+		wfInstance, wfNodeKey,
+	)
+}
+
+// TestTransitionSyncsWorkflowNode (16 section 10 L578: node state and task
+// state update in the same transaction): a linked task's transition updates
+// the workflow node status inside the same tx; an unlinked task does not
+// touch workflow_nodes at all.
+func TestTransitionSyncsWorkflowNode(t *testing.T) {
+	t.Run("linked", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		if err != nil {
+			t.Fatalf("sqlmock.New: %v", err)
+		}
+		t.Cleanup(func() { db.Close() })
+		s := &Store{DB: db}
+		mock.ExpectBegin()
+		mock.ExpectQuery("SELECT .* FROM tasks WHERE id = \\? FOR UPDATE").
+			WithArgs("task-1").
+			WillReturnRows(linkedTaskRow("assigned", 5, "wi1", "task-1"))
+		mock.ExpectQuery("SELECT COUNT\\(\\*\\), COALESCE\\(SUM\\(CASE WHEN status").
+			WithArgs("task-1").
+			WillReturnRows(sqlmock.NewRows([]string{"total", "unfinished"}).AddRow(0, 0))
+		mock.ExpectExec("UPDATE tasks SET status = \\?, version = version \\+ 1").
+			WillReturnResult(sqlmock.NewResult(1, 1))
+		mock.ExpectExec("UPDATE workflow_nodes SET status = \\?, updated_at = \\?, version = version \\+ 1 WHERE instance_id = \\? AND node_key = \\?").
+			WithArgs("in_progress", sqlmock.AnyArg(), "wi1", "task-1").
+			WillReturnResult(sqlmock.NewResult(1, 1))
+		mock.ExpectQuery("SELECT COALESCE\\(MAX\\(seq\\), 0\\) \\+ 1 FROM task_events").
+			WillReturnRows(sqlmock.NewRows([]string{"seq"}).AddRow(1))
+		mock.ExpectExec("INSERT INTO task_events").WillReturnResult(sqlmock.NewResult(2, 1))
+		mock.ExpectExec("INSERT INTO .*audit_events").WillReturnResult(sqlmock.NewResult(3, 1))
+		mock.ExpectExec("INSERT INTO task_outbox").WillReturnResult(sqlmock.NewResult(4, 1))
+		mock.ExpectQuery("SELECT COALESCE\\(MAX\\(seq\\), 0\\) \\+ 1 FROM task_checkpoints").
+			WillReturnRows(sqlmock.NewRows([]string{"seq"}).AddRow(1))
+		mock.ExpectExec("INSERT INTO task_checkpoints").WillReturnResult(sqlmock.NewResult(5, 1))
+		mock.ExpectQuery("SELECT checkpoint_id FROM task_checkpoints WHERE task_id").
+			WillReturnRows(sqlmock.NewRows([]string{"checkpoint_id"}))
+		mock.ExpectCommit()
+		got, err := s.Transition(context.Background(), "task-1", ActionStart, Actor{ID: "u1"}, TransitionOpts{})
+		if err != nil {
+			t.Fatalf("Transition: %v", err)
+		}
+		if got.Status != StateInProgress {
+			t.Fatalf("status = %q, want in_progress", got.Status)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("expectations: %v", err)
+		}
+	})
+	t.Run("unlinked", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		if err != nil {
+			t.Fatalf("sqlmock.New: %v", err)
+		}
+		t.Cleanup(func() { db.Close() })
+		s := &Store{DB: db}
+		mock.ExpectBegin()
+		mock.ExpectQuery("SELECT .* FROM tasks WHERE id = \\? FOR UPDATE").
+			WithArgs("task-1").
+			WillReturnRows(linkedTaskRow("assigned", 5, "", ""))
+		mock.ExpectQuery("SELECT COUNT\\(\\*\\), COALESCE\\(SUM\\(CASE WHEN status").
+			WithArgs("task-1").
+			WillReturnRows(sqlmock.NewRows([]string{"total", "unfinished"}).AddRow(0, 0))
+		mock.ExpectExec("UPDATE tasks SET status = \\?, version = version \\+ 1").
+			WillReturnResult(sqlmock.NewResult(1, 1))
+		// No workflow_nodes expectation: the unlinked task must not touch it.
+		mock.ExpectQuery("SELECT COALESCE\\(MAX\\(seq\\), 0\\) \\+ 1 FROM task_events").
+			WillReturnRows(sqlmock.NewRows([]string{"seq"}).AddRow(1))
+		mock.ExpectExec("INSERT INTO task_events").WillReturnResult(sqlmock.NewResult(2, 1))
+		mock.ExpectExec("INSERT INTO .*audit_events").WillReturnResult(sqlmock.NewResult(3, 1))
+		mock.ExpectExec("INSERT INTO task_outbox").WillReturnResult(sqlmock.NewResult(4, 1))
+		mock.ExpectQuery("SELECT COALESCE\\(MAX\\(seq\\), 0\\) \\+ 1 FROM task_checkpoints").
+			WillReturnRows(sqlmock.NewRows([]string{"seq"}).AddRow(1))
+		mock.ExpectExec("INSERT INTO task_checkpoints").WillReturnResult(sqlmock.NewResult(5, 1))
+		mock.ExpectQuery("SELECT checkpoint_id FROM task_checkpoints WHERE task_id").
+			WillReturnRows(sqlmock.NewRows([]string{"checkpoint_id"}))
+		mock.ExpectCommit()
+		if _, err := s.Transition(context.Background(), "task-1", ActionStart, Actor{ID: "u1"}, TransitionOpts{}); err != nil {
+			t.Fatalf("Transition: %v", err)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("expectations: %v", err)
+		}
+	})
+}
+
