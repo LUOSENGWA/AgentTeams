@@ -3,8 +3,10 @@
 package task
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -213,8 +215,8 @@ func TestInstantiateProjectWorkflow(t *testing.T) {
 		mock.ExpectQuery("SELECT instance_id, template_id, template_version, version FROM workflow_instances").
 			WithArgs("p1").
 			WillReturnRows(sqlmock.NewRows([]string{"instance_id", "template_id", "template_version", "version"}).AddRow("inst-1", "t1", 1, int64(1)))
-		mock.ExpectQuery("SELECT node_key, node_type, title FROM workflow_nodes").
-			WillReturnRows(sqlmock.NewRows([]string{"node_key", "node_type", "title"}).AddRow("a", "task", "A"))
+		mock.ExpectQuery("SELECT node_key, node_type, title, config_json FROM workflow_nodes").
+			WillReturnRows(sqlmock.NewRows([]string{"node_key", "node_type", "title", "config_json"}).AddRow("a", "task", "A", "{}"))
 		mock.ExpectQuery("SELECT from_node, to_node FROM workflow_edges").
 			WillReturnRows(sqlmock.NewRows([]string{"from_node", "to_node"}))
 		mock.ExpectQuery("COUNT\\(\\*\\) FROM workflow_nodes").
@@ -228,6 +230,64 @@ func TestInstantiateProjectWorkflow(t *testing.T) {
 		}
 		if rep.Changed || rep.InstanceVersion != 1 {
 			t.Fatalf("report = %+v, want no-op at version 1", rep)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet: %v", err)
+		}
+	})
+
+	t.Run("config-only template change is detected", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		if err != nil {
+			t.Fatalf("sqlmock.New: %v", err)
+		}
+		t.Cleanup(func() { db.Close() })
+		s := &Store{DB: db}
+		// Same graph shape, but the approval node's config gained a
+		// quorum: the digest must change even though key/type/title/edges
+		// are identical (C5: config-only upgrades are not no-ops), and the
+		// rewritten node must carry the normalized config.
+		def := "{\"nodes\":[{\"node_key\":\"a\",\"title\":\"A\",\"kind\":\"approval\",\"config\":{\"quorum\":2}}],\"edges\":[]}"
+		mock.ExpectBegin()
+		mock.ExpectQuery("SELECT 1 FROM projects WHERE project_uid").
+			WithArgs("p1").
+			WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
+		mock.ExpectQuery("SELECT current_version FROM workflow_templates").
+			WithArgs("t1").
+			WillReturnRows(sqlmock.NewRows([]string{"current_version"}).AddRow(1))
+		mock.ExpectQuery("SELECT template_id, template_key, name, scope, current_version FROM workflow_templates").
+			WithArgs("t1").
+			WillReturnRows(sqlmock.NewRows([]string{"template_id", "template_key", "name", "scope", "current_version"}).AddRow("t1", "k", "T", "global", 1))
+		mock.ExpectQuery("FROM workflow_template_versions").
+			WithArgs("t1", 1).
+			WillReturnRows(sqlmock.NewRows([]string{"definition_json"}).AddRow(def))
+		mock.ExpectQuery("SELECT instance_id, template_id, template_version, version FROM workflow_instances").
+			WithArgs("p1").
+			WillReturnRows(sqlmock.NewRows([]string{"instance_id", "template_id", "template_version", "version"}).AddRow("inst-1", "t1", 1, int64(1)))
+		mock.ExpectQuery("SELECT node_key, node_type, title, config_json FROM workflow_nodes").
+			WillReturnRows(sqlmock.NewRows([]string{"node_key", "node_type", "title", "config_json"}).AddRow("a", "approval", "A", "{}"))
+		mock.ExpectQuery("SELECT from_node, to_node FROM workflow_edges").
+			WillReturnRows(sqlmock.NewRows([]string{"from_node", "to_node"}))
+		mock.ExpectExec("UPDATE workflow_instances SET template_id").WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec("DELETE FROM workflow_nodes WHERE instance_id").WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec("INSERT INTO workflow_nodes").
+			WithArgs(sqlmock.AnyArg(), "a", "approval", "A", []byte("{\"quorum\":2}"), sqlmock.AnyArg()).
+			WillReturnResult(sqlmock.NewResult(1, 1))
+		mock.ExpectExec("DELETE FROM workflow_edges WHERE instance_id").WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectQuery("COALESCE\\(MAX\\(seq\\), 0\\) FROM workflow_events").
+			WillReturnRows(sqlmock.NewRows([]string{"seq"}).AddRow(int64(0)))
+		mock.ExpectExec("INSERT INTO workflow_events").WillReturnResult(sqlmock.NewResult(1, 1))
+		mock.ExpectQuery("COUNT\\(\\*\\) FROM workflow_nodes").
+			WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(1))
+		mock.ExpectQuery("COUNT\\(\\*\\) FROM workflow_edges").
+			WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))
+		mock.ExpectCommit()
+		rep, err := s.InstantiateProjectWorkflow(context.Background(), "p1", "t1", 1, Actor{})
+		if err != nil {
+			t.Fatalf("instantiate: %v", err)
+		}
+		if !rep.Changed || rep.InstanceVersion != 2 || rep.Nodes != 1 || rep.DefinitionHash == "" {
+			t.Fatalf("report = %+v, want changed rewrite at version 2", rep)
 		}
 		if err := mock.ExpectationsWereMet(); err != nil {
 			t.Fatalf("unmet: %v", err)
@@ -253,6 +313,52 @@ func TestUpgradeProjectWorkflowTemplate(t *testing.T) {
 		}
 		if err := mock.ExpectationsWereMet(); err != nil {
 			t.Fatalf("unmet: %v", err)
+		}
+	})
+}
+
+// C5 (16 §4.7): node config is part of the graph digest. Empty/null
+// configs normalize to {}, formatting jitter (whitespace, key order,
+// MySQL JSON re-rendering) must not change the digest, but a semantic
+// config change must.
+func TestNormalizeNodeConfigAndDigest(t *testing.T) {
+	t.Run("empty-ish configs normalize to {}", func(t *testing.T) {
+		for _, in := range [][]byte{nil, {}, []byte(""), []byte("  \n\t"), []byte("null")} {
+			if got := normalizeNodeConfig(in); string(got) != "{}" {
+				t.Fatalf("normalizeNodeConfig(%q) = %s, want {}", in, got)
+			}
+		}
+	})
+
+	t.Run("format jitter ignored, semantics kept", func(t *testing.T) {
+		equal := [][2][]byte{
+			{[]byte("{\"quorum\":2}"), []byte("{\"quorum\": 2}")},
+			{[]byte("{\"b\":2,\"a\":1}"), []byte("{\"a\":1,\"b\":2}")},
+			{[]byte("{\"roles\":[\"owner\",\"admin\"]}"), []byte("  { \"roles\" : [ \"owner\" , \"admin\" ] }  ")},
+			{[]byte("{\"quorum\":1,\"roles\":[\"owner\"]}"), []byte("{\"roles\":[\"owner\"],\"quorum\":1}")},
+		}
+		for _, p := range equal {
+			if !bytes.Equal(normalizeNodeConfig(p[0]), normalizeNodeConfig(p[1])) {
+				t.Fatalf("normalize(%s) != normalize(%s)", p[0], p[1])
+			}
+		}
+		if bytes.Equal(normalizeNodeConfig([]byte("{\"quorum\":2}")), normalizeNodeConfig([]byte("{\"quorum\":3}"))) {
+			t.Fatalf("different quorums must not normalize equal")
+		}
+	})
+
+	t.Run("digest: format jitter stable, config change detected", func(t *testing.T) {
+		mk := func(cfg json.RawMessage) string {
+			return graphDigest([]nodeFact{{Key: "a", Type: "approval", Title: "A", Config: normalizeNodeConfig(cfg)}}, nil)
+		}
+		if mk([]byte("{\"quorum\":2}")) != mk([]byte("{\"quorum\": 2}")) {
+			t.Fatalf("format jitter changed the digest")
+		}
+		if mk(nil) != mk([]byte("{}")) {
+			t.Fatalf("absent config must digest like empty object")
+		}
+		if mk([]byte("{\"quorum\":2}")) == mk([]byte("{\"quorum\":3}")) {
+			t.Fatalf("config-only change was not detected by the digest")
 		}
 	})
 }

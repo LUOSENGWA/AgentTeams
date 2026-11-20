@@ -98,5 +98,14 @@ func TestTaskCheckpointOutboxAndRestore(t *testing.T) {
 	if pre != 1 {
 		t.Fatalf("pre_restore checkpoints = %d, want 1", pre)
 	}
+	// L585 (16 section 10): restore must not delete history - the rollback
+	// target survives, pinned so GC cannot prune it.
+	var pinned int
+	if err := s.DB.QueryRowContext(ctx, "SELECT pinned FROM task_checkpoints WHERE task_id = ? AND checkpoint_id = ?", id, cp1).Scan(&pinned); err != nil {
+		t.Fatalf("restore deleted the target checkpoint: %v", err)
+	}
+	if pinned != 1 {
+		t.Fatalf("target pinned = %d, want 1", pinned)
+	}
 	_ = task.ErrCheckpointNotFound
 }
