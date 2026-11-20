@@ -169,6 +169,9 @@ func (g *Gateway) Handler() http.Handler {
 	// B27: MFGraph read surface (artifacts: project tree / file list / file
 	// content). The path remainder is the MFGraph backend API path (opaque);
 	// the service-side module proxy applies the MFGraph authz end to end.
+	// B28: module event history (artifacts discovery; exact path beats the
+	// {rest...} wildcard in Go mux ranking).
+	mux.HandleFunc("GET /api/v1/mfgraph/events", g.mfgraphEvents)
 	mux.HandleFunc("GET /api/v1/mfgraph/{rest...}", g.mfgraph)
 	mux.HandleFunc("GET /api/v1/runner-modules/taskforge/status", g.status)
 	mux.HandleFunc("POST /api/v1/runner-modules/taskforge/update", g.forward("POST", "/internal/v1/self/update"))
@@ -284,6 +287,25 @@ func (g *Gateway) mfgraph(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	g.proxyWithQuery(w, r, http.MethodGet, internalPath, extra)
+}
+
+// mfgraphEvents forwards the MFGraph module event history (B28) — the
+// artifacts discovery surface. The module has no list endpoints, so the
+// workbench reconstructs a project's workspaces + head snapshots from the
+// module's outbox events. The service-side handler scopes the query to the
+// caller's verified project claim; the limit/before pagination parameters
+// are already in the shared taskforge query whitelist.
+func (g *Gateway) mfgraphEvents(w http.ResponseWriter, r *http.Request) {
+	claims, ok := ClaimsFromContext(r.Context())
+	if !ok {
+		writeGatewayError(w, http.StatusUnauthorized, "unauthenticated", "missing caller claims")
+		return
+	}
+	if claims.ProjectUID == "" {
+		writeGatewayError(w, http.StatusBadRequest, "invalid_request", "project context required (?project_uid)")
+		return
+	}
+	g.proxy(w, r, http.MethodGet, "/internal/v1/modules/mfgraph/events")
 }
 
 func (g *Gateway) loopOccurrenceStatus(w http.ResponseWriter, r *http.Request) {

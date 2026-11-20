@@ -582,6 +582,10 @@ func run(args []string) int {
 			internalMux.HandleFunc("GET /internal/v1/modules", modulesSup.StatusHandler())
 			modulesStatusMounted = true
 		}
+		if mfgraphRuntime != nil && pools.Ops != nil {
+			internalMux.HandleFunc("GET /internal/v1/modules/mfgraph/events", (&mfgraphEventsHandler{db: pools.Ops}).ServeHTTP)
+			lg.Info("mfgraph module events endpoint mounted", "path", "GET /internal/v1/modules/mfgraph/events")
+		}
 		if pools.Cfg != nil {
 			cfgHandler := &cfgmod.Handler{Store: cfgmod.NewStore(pools.Cfg)}
 			cfgHandler.RegisterAt(internalMux, "/internal/v1/config")
