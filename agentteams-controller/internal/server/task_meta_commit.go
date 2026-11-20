@@ -383,6 +383,19 @@ func (h *ProjectHandler) PutTaskMeta(w http.ResponseWriter, r *http.Request) {
 			`If-None-Match must be the literal "*" (create-if-absent); a specific ETag is not supported`)
 		return
 	}
+	// W5 stop window (U4-1): once the meta write cutover is on, the task's
+	// meta.json is no longer the write authority — the task module owns task
+	// state. Refuse every commit — create-if-absent and If-Match update
+	// alike — with the same 409/meta_writes_stopped body the project meta
+	// commit returns (PutProjectMeta), before the body is read, so nothing
+	// below can change the answer while the window is open.
+	if h.stopMetaWrites {
+		httputil.WriteJSON(w, http.StatusConflict, struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		}{Code: "meta_writes_stopped", Message: "task meta is read-only after the W5 write cutover; the task module is the write authority"})
+		return
+	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, taskMetaCommitMaxBytes))
 	if err != nil {
 		var tooLarge *http.MaxBytesError
@@ -520,7 +533,7 @@ func (h *ProjectHandler) PutTaskMeta(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !validateMainTaskAuthority(w, current, body, authpkg.CallerFromContext(r.Context())) {
+	if !h.validateMainTaskAuthority(w, r, team, current, body, authpkg.CallerFromContext(r.Context())) {
 		return
 	}
 
@@ -641,7 +654,7 @@ func (h *ProjectHandler) putTaskMetaCreateIfAbsent(
 		return
 	}
 
-	if !validateMainTaskAuthority(w, nil, body, caller) {
+	if !h.validateMainTaskAuthority(w, r, team, nil, body, caller) {
 		return
 	}
 
@@ -1550,16 +1563,42 @@ func (h *ProjectHandler) validateW2DecisionAuthority(
 	return true
 }
 
-// A subtask's plan membership is immutable; only a decision authority may
-// write the coordinating main Task. Worker execution never mutates its parent.
-func validateMainTaskAuthority(w http.ResponseWriter, before, after []byte, caller *authpkg.CallerIdentity) bool {
+// A subtask's plan membership is immutable once established; only a decision
+// authority may write the coordinating main Task. Worker execution never
+// mutates its parent.
+//
+// The one exception is the FIRST binding of a child whose meta was created
+// outside the delegate_task flow — the Controller's DAG expansion creates the
+// child task record without seeding meta.json, so the child's meta can come
+// into existence (create-if-absent) with no main_task_id at all, and no later
+// commit may ever add the field. That dead-ends acceptance and completion for
+// every controller-created subtask (the xstack F6 layer-4 deadlock), so a
+// first-time binding (empty -> value) is permitted when the caller owns the
+// referenced coordinating main task — or is a decider. Reassigning an
+// established binding (value -> different value) stays 403 for everyone.
+func (h *ProjectHandler) validateMainTaskAuthority(w http.ResponseWriter, r *http.Request, team string, before, after []byte, caller *authpkg.CallerIdentity) bool {
 	var old, next map[string]any
 	_ = json.Unmarshal(before, &old)
 	_ = json.Unmarshal(after, &next)
 	if old != nil {
-		for _, key := range []string{"main_task_id", "task_kind"} {
-			if coordinationString(old, key) != coordinationString(next, key) {
-				writeError(w, 403, "task plan membership is immutable")
+		if coordinationString(old, "task_kind") != coordinationString(next, "task_kind") {
+			writeError(w, 403, "task plan membership is immutable")
+			return false
+		}
+		oldMain, nextMain := coordinationString(old, "main_task_id"), coordinationString(next, "main_task_id")
+		switch {
+		case oldMain == nextMain:
+		case oldMain != "":
+			writeError(w, 403, "task plan membership is immutable")
+			return false
+		case nextMain == "":
+			// empty -> empty was handled by the equal case; empty -> missing
+			// would drop a field the runtimes rely on, so refuse it too.
+			writeError(w, 403, "task plan membership is immutable")
+			return false
+		default: // first-time binding of an unbound child
+			if !h.mainTaskBindingAllowed(r, team, nextMain, caller) {
+				writeError(w, 403, "only the coordinating main task's owner or a decision authority may bind a subtask's plan membership")
 				return false
 			}
 		}
@@ -1569,4 +1608,31 @@ func validateMainTaskAuthority(w http.ResponseWriter, before, after []byte, call
 		return false
 	}
 	return true
+}
+
+// mainTaskBindingAllowed decides whether caller may bind a subtask to the
+// main task named by mainID. Deciders (manager/admin/leader/human) may
+// always; a worker may only when it owns that main task. An unreadable main
+// meta fails closed — a binding to a task nobody can prove exists must not
+// pass.
+func (h *ProjectHandler) mainTaskBindingAllowed(r *http.Request, team, mainID string, caller *authpkg.CallerIdentity) bool {
+	if classifyCommitActor(caller) == actorDecider {
+		return true
+	}
+	if caller == nil || mainID == "" || !coordinationSafeID.MatchString(mainID) {
+		return false
+	}
+	prefix := "teams/" + team + "/shared/tasks/"
+	mainMeta, err := h.oss.GetObject(r.Context(), prefix+mainID+"/meta.json")
+	if err != nil {
+		return false
+	}
+	var meta map[string]any
+	if json.Unmarshal(mainMeta, &meta) != nil {
+		return false
+	}
+	if coordinationString(meta, "task_kind") != "main" {
+		return false
+	}
+	return canonicalAccount(coordinationString(meta, "assigned_to")) == canonicalAccount(caller.Username)
 }
