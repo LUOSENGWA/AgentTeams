@@ -37,6 +37,7 @@ func taskRow(status string, version int64) *sqlmock.Rows {
 		"checklist_json", "checklist_done", "checklist_total",
 		"task_kind", "team_id", "main_task_id", "scope_type", "scope_id",
 		"reviewers_json", "max_review_rounds", "review_status", "review_round",
+		"workflow_instance_id", "workflow_node_key",
 	}).AddRow(
 		"task-1", "proj-1", nil, nil, "live title", "live desc", status, 2,
 		nil, nil, nil, nil, nil, nil, 1, version,
@@ -44,6 +45,7 @@ func taskRow(status string, version int64) *sqlmock.Rows {
 		nil, nil, nil, nil, nil, 0, 0,
 		"main", "team-1", "", "team", "team-1",
 		[]byte("[]"), 3, "none", 0,
+		"", "",
 	)
 }
 

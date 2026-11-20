@@ -53,6 +53,12 @@ type Task struct {
 	MaxReviewRounds   int
 	ReviewStatus      string
 	ReviewRound       int
+	// A1 (16 §4.9, B9 follow-up): the workflow node this task belongs to —
+	// its workstream instance for team-scoped tasks. Set by the Create hook
+	// in the same transaction (U6) and kept in lockstep by Transition
+	// (16 §10 L578: node state and task state update in the same tx).
+	WorkflowInstanceID string
+	WorkflowNodeKey    string
 	Title             string
 	Description       string
 	Status            State
@@ -171,7 +177,7 @@ func (s *Store) now() time.Time {
 	return time.Now().UTC()
 }
 
-const taskColumns = "id, project_uid, parent_task_id, executing_team_id, title, description, status, priority, assignee_type, assignee_id, creator_type, creator_id, blocked_reason, submission_id, attempt, version, COALESCE(decision_class,''), COALESCE(submitted_by_type,''), COALESCE(submitted_by_id,''), submitted_at, COALESCE(result_status,''), COALESCE(result_json,'null'), COALESCE(result_digest,''), COALESCE(cancel_reason,''), COALESCE(replacement_task_id,''), cancelled_at, COALESCE(decision_status,''), created_at, updated_at, lease_id, lease_holder_type, lease_holder_id, lease_until, checklist_json, checklist_done, checklist_total, COALESCE(task_kind,'main'), COALESCE(team_id,''), COALESCE(main_task_id,''), COALESCE(scope_type,'team'), COALESCE(scope_id,''), COALESCE(reviewers_json,'[]'), max_review_rounds, COALESCE(review_status,'none'), review_round"
+const taskColumns = "id, project_uid, parent_task_id, executing_team_id, title, description, status, priority, assignee_type, assignee_id, creator_type, creator_id, blocked_reason, submission_id, attempt, version, COALESCE(decision_class,''), COALESCE(submitted_by_type,''), COALESCE(submitted_by_id,''), submitted_at, COALESCE(result_status,''), COALESCE(result_json,'null'), COALESCE(result_digest,''), COALESCE(cancel_reason,''), COALESCE(replacement_task_id,''), cancelled_at, COALESCE(decision_status,''), created_at, updated_at, lease_id, lease_holder_type, lease_holder_id, lease_until, checklist_json, checklist_done, checklist_total, COALESCE(task_kind,'main'), COALESCE(team_id,''), COALESCE(main_task_id,''), COALESCE(scope_type,'team'), COALESCE(scope_id,''), COALESCE(reviewers_json,'[]'), max_review_rounds, COALESCE(review_status,'none'), review_round, COALESCE(workflow_instance_id,''), COALESCE(workflow_node_key,'')"
 
 // Create inserts a planned task and its first event in one transaction.
 func (s *Store) Create(ctx context.Context, t *Task, a Actor) (*Task, error) {
@@ -231,9 +237,11 @@ func (s *Store) Create(ctx context.Context, t *Task, a Actor) (*Task, error) {
 		// dispatch team gets its workstream instance in the same
 		// transaction (C9: the partition key is the A1 team_id field).
 		if t.ProjectUID != "" && t.TeamID != "" {
-			if _, err := ensureWorkstreamInstanceTx(ctx, tx, t.ProjectUID, t.TeamID, a, now); err != nil {
+			instID, nodeKey, err := linkTaskToWorkstreamTx(ctx, tx, t.ProjectUID, t.TeamID, t.ID, t.Title, string(t.Status), a, now)
+			if err != nil {
 				return fmt.Errorf("task: create %q: %w", t.ID, err)
 			}
+			t.WorkflowInstanceID, t.WorkflowNodeKey = instID, nodeKey
 		}
 		if err := insertEvent(ctx, tx, t, "", t.Status, "task.created", Action("create"), a, "", now); err != nil {
 			return err
@@ -496,6 +504,14 @@ func (s *Store) Transition(ctx context.Context, id string, action Action, a Acto
 		if o.Reason != "" {
 			t.BlockedReason = o.Reason
 		}
+		// A1 (16 §10 L578): the linked workflow node mirrors the task status
+		// in the same transaction. Unlinked tasks (no workstream) are
+		// untouched; a sync failure rolls the transition back (fail-closed).
+		if t.WorkflowInstanceID != "" && t.WorkflowNodeKey != "" {
+			if _, err := tx.ExecContext(ctx, "UPDATE workflow_nodes SET status = ?, updated_at = ?, version = version + 1 WHERE instance_id = ? AND node_key = ?", string(next), now, t.WorkflowInstanceID, t.WorkflowNodeKey); err != nil {
+				return fmt.Errorf("task: transition %q node sync: %w", id, err)
+			}
+		}
 		if err := insertEvent(ctx, tx, t, before, next, "task."+string(action), action, a, o.IdempotencyKey, now); err != nil {
 			return err
 		}
@@ -644,12 +660,13 @@ func scanTask(r rowScanner) (*Task, error) {
 	var cancelReason, replacementTaskID, decisionStatus sql.NullString
 	var cancelledAt sql.NullTime
 	var taskKind, teamID, mainTaskID, scopeType, scopeID sql.NullString
+	var wfInstance, wfNodeKey sql.NullString
 	var checklistJSON []byte
 	var reviewersJSON []byte
 	var maxRounds, reviewRound int
 	var reviewStatus string
 	var status string
-	err := r.Scan(&t.ID, &projectUID, &parentID, &execTeam, &t.Title, &desc, &status, &t.Priority, &at, &aid, &ct, &cid, &blocked, &submission, &t.Attempt, &t.Version, &decisionClass, &submittedByType, &submittedByID, &submittedAt, &resultStatus, &resultJSON, &resultDigest, &cancelReason, &replacementTaskID, &cancelledAt, &decisionStatus, &t.CreatedAt, &t.UpdatedAt, &leaseID, &leaseHT, &leaseHI, &leaseUntil, &checklistJSON, &t.ChecklistDone, &t.ChecklistTotal, &taskKind, &teamID, &mainTaskID, &scopeType, &scopeID, &reviewersJSON, &maxRounds, &reviewStatus, &reviewRound)
+	err := r.Scan(&t.ID, &projectUID, &parentID, &execTeam, &t.Title, &desc, &status, &t.Priority, &at, &aid, &ct, &cid, &blocked, &submission, &t.Attempt, &t.Version, &decisionClass, &submittedByType, &submittedByID, &submittedAt, &resultStatus, &resultJSON, &resultDigest, &cancelReason, &replacementTaskID, &cancelledAt, &decisionStatus, &t.CreatedAt, &t.UpdatedAt, &leaseID, &leaseHT, &leaseHI, &leaseUntil, &checklistJSON, &t.ChecklistDone, &t.ChecklistTotal, &taskKind, &teamID, &mainTaskID, &scopeType, &scopeID, &reviewersJSON, &maxRounds, &reviewStatus, &reviewRound, &wfInstance, &wfNodeKey)
 	if err != nil {
 		return nil, err
 	}
@@ -679,6 +696,7 @@ func scanTask(r rowScanner) (*Task, error) {
 		t.SubmittedAt = submittedAt.Time
 	}
 	t.TaskKind, t.TeamID, t.MainTaskID, t.ScopeType, t.ScopeID = taskKind.String, teamID.String, mainTaskID.String, scopeType.String, scopeID.String
+	t.WorkflowInstanceID, t.WorkflowNodeKey = wfInstance.String, wfNodeKey.String
 	if t.TaskKind == "" {
 		t.TaskKind = "main"
 	}

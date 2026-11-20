@@ -149,6 +149,28 @@ func ensureWorkstreamInstanceTx(ctx context.Context, tx *sql.Tx, projectUID, tea
 	return rep, nil
 }
 
+// linkTaskToWorkstreamTx is the A1 task-side of the U6 lazy hook (16 §4.9
+// wiring, L414-426): it ensures the team's workstream instance (creating it
+// lazily when the task is the first team-scoped work), upserts the task's
+// node in that instance, and records the back-link on the task row — all in
+// the caller's transaction, so the task, its node, and the link commit or
+// roll back together. Idempotent per (instance, node_key): re-creating the
+// same task uid refreshes the node instead of duplicating it.
+func linkTaskToWorkstreamTx(ctx context.Context, tx *sql.Tx, projectUID, teamID, taskID, title, status string, a Actor, now time.Time) (string, string, error) {
+	rep, err := ensureWorkstreamInstanceTx(ctx, tx, projectUID, teamID, a, now)
+	if err != nil {
+		return "", "", err
+	}
+	if _, err := tx.ExecContext(ctx, "INSERT INTO workflow_nodes (instance_id, node_key, node_type, title, status, task_id, updated_at, version) VALUES (?, ?, 'task', ?, ?, ?, ?, 1) ON DUPLICATE KEY UPDATE title = VALUES(title), status = VALUES(status), task_id = VALUES(task_id), updated_at = VALUES(updated_at)",
+		rep.InstanceID, taskID, title, status, taskID, now); err != nil {
+		return "", "", fmt.Errorf("task: workstream task node: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE tasks SET workflow_instance_id = ?, workflow_node_key = ? WHERE id = ?", rep.InstanceID, taskID, taskID); err != nil {
+		return "", "", fmt.Errorf("task: workflow link: %w", err)
+	}
+	return rep.InstanceID, taskID, nil
+}
+
 // workstreamEventPayload marshals one workflow_events payload_json.
 func workstreamEventPayload(v any) string {
 	b, err := json.Marshal(v)
