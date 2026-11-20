@@ -54,6 +54,7 @@ func (h *Handler) RegisterAt(m *http.ServeMux, prefix string) {
 	add("POST "+prefix+"/workflows/{uid}/checkpoints", h.createCheckpoint)
 	add("GET "+prefix+"/workflows/{uid}/checkpoints", h.listCheckpoints)
 	add("GET "+prefix+"/workflows/{uid}", h.getWorkflow)
+	add("GET "+prefix+"/workflows/{uid}/events", h.getWorkflowEvents)
 	add("POST "+prefix+"/workflows/{uid}/sync", h.syncWorkflow)
 	add("POST "+prefix+"/tasks/{id}/approvals", h.requestRestore)
 	add("POST "+prefix+"/approvals/{id}/decide", h.decideApprovalHTTP)
@@ -649,7 +650,15 @@ func writeTaskError(w http.ResponseWriter, err error) {
 }
 
 func (h *Handler) getWorkflow(w http.ResponseWriter, r *http.Request) {
-	view, err := h.Store.GetProjectWorkflow(r.Context(), r.PathValue("uid"))
+	// ?team_uid= applies the team partition (16 section 6: cross-team read
+	// is a 404). Absent = the controller's unscoped read.
+	var view *WorkflowView
+	var err error
+	if team := r.URL.Query().Get("team_uid"); team != "" {
+		view, err = h.Store.GetProjectWorkflowForTeam(r.Context(), r.PathValue("uid"), team)
+	} else {
+		view, err = h.Store.GetProjectWorkflow(r.Context(), r.PathValue("uid"))
+	}
 	if err != nil {
 		writeTaskError(w, err)
 		return
@@ -662,9 +671,66 @@ func (h *Handler) getWorkflow(w http.ResponseWriter, r *http.Request) {
 	for _, e := range view.Edges {
 		edges = append(edges, map[string]any{"from": e.From, "to": e.To})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	out := map[string]any{
 		"instance_id": view.InstanceID, "status": view.Status, "version": view.Version, "nodes": nodes, "edges": edges,
-	})
+	}
+	if view.Values != nil {
+		// F1: the project-level fields plus the five-tuple exactly as the
+		// file-mode renderer emits it (LangGraph-aligned; the freshness
+		// fields stay file-mode only). The controller's W3 read cutover
+		// lifts out["wf"] wholesale.
+		out["project_id"] = view.ProjectID
+		out["title"] = view.Title
+		out["project_status"] = view.ProjectStatus
+		out["plan_type"] = view.PlanType
+		out["team_id"] = view.TeamID
+		out["mode"] = view.Mode
+		out["pause_reason"] = view.PauseReason
+		out["source"] = view.Source
+		out["wf"] = map[string]any{
+			"nodes":      view.WfNodes,
+			"edges":      view.WfEdges,
+			"next":       view.Next,
+			"interrupts": view.Interrupts,
+			"values":     view.Values,
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// getWorkflowEvents serves the workflow event timeline (16 section 6):
+// GET /workflows/{uid}/events?cursor=<seq>&limit=<n>&team_uid=<team>. Keyset
+// pagination on the instance seq; next_cursor is the last row's seq.
+func (h *Handler) getWorkflowEvents(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	cursor := int64(0)
+	if v := q.Get("cursor"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n < 0 {
+			writeTaskError(w, invalidRequest("cursor must be a non-negative integer seq"))
+			return
+		}
+		cursor = n
+	}
+	limit := defaultWorkflowEventLimit
+	if v := q.Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 {
+			writeTaskError(w, invalidRequest("limit must be a positive integer"))
+			return
+		}
+		limit = n
+	}
+	events, err := h.Store.ListWorkflowEvents(r.Context(), r.PathValue("uid"), q.Get("team_uid"), cursor, limit)
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	out := map[string]any{"events": events}
+	if len(events) > 0 {
+		out["next_cursor"] = events[len(events)-1].Seq
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (h *Handler) syncWorkflow(w http.ResponseWriter, r *http.Request) {

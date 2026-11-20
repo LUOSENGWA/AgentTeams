@@ -83,6 +83,7 @@ Regenerate with: go run ./cmd/gen-operations -module task
 | `workflow.approval.list` | GET | `/api/v1/workflows/{uid}/approvals` | list/workflow_approval | no | List workflow node approvals |
 | `workflow.checkpoint.create` | POST | `/api/v1/workflows/{uid}/checkpoints` | create/workflow_checkpoint | yes | Create a workflow checkpoint |
 | `workflow.checkpoint.list` | GET | `/api/v1/workflows/{uid}/checkpoints` | list/workflow_checkpoint | no | List workflow checkpoints |
+| `workflow.events.list` | GET | `/api/v1/workflows/{uid}/events` | list/workflow | no | List the workflow event timeline (keyset pagination on instance seq) |
 | `workflow.get` | GET | `/api/v1/workflows/{uid}` | get/workflow | no | Get one workflow instance |
 | `workflow.sync` | POST | `/api/v1/workflows/{uid}/sync` | sync/workflow | yes | Sync a workflow instance from legacy project metadata |
 | `workflow.template.create` | POST | `/api/v1/workflows/templates` | create/workflow | yes | Create a workflow template |
@@ -344,6 +345,13 @@ Regenerate with: go run ./cmd/gen-operations -module task
 ### workflow.checkpoint.list
 
 - `uid` (path) (required) — Workflow project uid
+
+### workflow.events.list
+
+- `uid` (path) (required) — Workflow project uid
+- `cursor` (query) — Last seq already read; events after it are returned
+- `limit` (query) — Page size (default 50, max 200)
+- `team_uid` (query) — Team partition; a project owned by another team is a 404
 
 ### workflow.get
 
