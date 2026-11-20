@@ -166,6 +166,10 @@ func (g *Gateway) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/tasks/{id}/review-gate/decide", g.forward("POST", "/internal/v1/tasks/%s/review-gate/decide"))
 	mux.HandleFunc("GET /api/v1/tasks/{id}/review-gate", g.forward("GET", "/internal/v1/tasks/%s/review-gate"))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/reopen", g.forward("POST", "/internal/v1/tasks/%s/reopen"))
+	// B27: MFGraph read surface (artifacts: project tree / file list / file
+	// content). The path remainder is the MFGraph backend API path (opaque);
+	// the service-side module proxy applies the MFGraph authz end to end.
+	mux.HandleFunc("GET /api/v1/mfgraph/{rest...}", g.mfgraph)
 	mux.HandleFunc("GET /api/v1/runner-modules/taskforge/status", g.status)
 	mux.HandleFunc("POST /api/v1/runner-modules/taskforge/update", g.forward("POST", "/internal/v1/self/update"))
 	mux.HandleFunc("GET /api/v1/runner-modules/{name}/modules", g.runnerModules)
@@ -236,6 +240,21 @@ func (g *Gateway) templateVersion(w http.ResponseWriter, r *http.Request) {
 // loopOccurrenceStatus forwards the occurrence status update. The loop name
 // precedes the occurrence id in the path, which breaks forward's fixed
 // id-then-name order, hence the dedicated handler.
+// mfgraph forwards the MFGraph read surface (artifacts: project tree,
+// file list, file content) to the service module proxy. The path
+// remainder is the MFGraph backend API path and is opaque to the
+// controller; the service-side module proxy applies the MFGraph authz
+// end to end, so the controller gate stays team-level project read
+// (outer reg) — same shape as the B26 workflow surface.
+func (g *Gateway) mfgraph(w http.ResponseWriter, r *http.Request) {
+	rest := r.PathValue("rest")
+	internalPath := "/internal/v1/mfgraph/api/v1"
+	if rest != "" {
+		internalPath += "/" + rest
+	}
+	g.proxy(w, r, http.MethodGet, internalPath)
+}
+
 func (g *Gateway) loopOccurrenceStatus(w http.ResponseWriter, r *http.Request) {
 	name, oid := r.PathValue("name"), r.PathValue("oid")
 	if !resourceID.MatchString(name) || !resourceID.MatchString(oid) {
