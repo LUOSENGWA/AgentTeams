@@ -244,6 +244,10 @@ func (h *Handler) upsertRuntimeSurface(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", err)
 		return
 	}
+	if m["definition"] == nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", errors.New("config: definition is required"))
+		return
+	}
 	def, _ := json.Marshal(m["definition"])
 	v, err := h.Store.UpsertRuntimeSurface(r.Context(), strVal(m, "runtime"), strVal(m, "name"), def)
 	if err != nil {
@@ -270,6 +274,10 @@ func (h *Handler) upsertRuntimeDefault(w http.ResponseWriter, r *http.Request) {
 	m, err := bodyMap(r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err)
+		return
+	}
+	if m["value"] == nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", errors.New("config: value is required"))
 		return
 	}
 	val, _ := json.Marshal(m["value"])
@@ -300,6 +308,10 @@ func (h *Handler) upsertPolicy(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", err)
 		return
 	}
+	if m["definition"] == nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", errors.New("config: definition is required"))
+		return
+	}
 	def, _ := json.Marshal(m["definition"])
 	p, err := h.Store.UpsertPolicy(r.Context(), strVal(m, "policy_id"), strVal(m, "kind"), strVal(m, "scope"), def)
 	if err != nil {
@@ -326,6 +338,10 @@ func (h *Handler) upsertChannel(w http.ResponseWriter, r *http.Request) {
 	m, err := bodyMap(r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err)
+		return
+	}
+	if m["definition"] == nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", errors.New("config: definition is required"))
 		return
 	}
 	def, _ := json.Marshal(m["definition"])
