@@ -248,6 +248,25 @@ func (g *Gateway) templateVersion(w http.ResponseWriter, r *http.Request) {
 // (outer reg) — same shape as the B26 workflow surface.
 func (g *Gateway) mfgraph(w http.ResponseWriter, r *http.Request) {
 	rest := r.PathValue("rest")
+	claims, ok := ClaimsFromContext(r.Context())
+	if !ok {
+		writeGatewayError(w, http.StatusUnauthorized, "unauthenticated", "missing caller claims")
+		return
+	}
+	// The MFGraph module is project-scoped: every request must carry the
+	// project context (X-Atf-Project, set from the claim by the client).
+	// The artifacts surface addresses the project in the path
+	// (projects/{uid}/tree), so when the caller did not pass an explicit
+	// context (?project_uid / X-Atf-Project), derive it from the first path
+	// segment. Non-project paths (workspaces/…, snapshots/…) require the
+	// caller to pass the context explicitly.
+	if claims.ProjectUID == "" {
+		segments := strings.Split(rest, "/")
+		if len(segments) >= 2 && segments[0] == "projects" && segments[1] != "" {
+			claims.ProjectUID = segments[1]
+			r = r.WithContext(WithClaims(r.Context(), claims))
+		}
+	}
 	internalPath := "/internal/v1/mfgraph/api/v1"
 	if rest != "" {
 		internalPath += "/" + rest
