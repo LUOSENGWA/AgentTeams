@@ -275,7 +275,15 @@ func (g *Gateway) mfgraph(w http.ResponseWriter, r *http.Request) {
 	if rest != "" {
 		internalPath += "/" + rest
 	}
-	g.proxy(w, r, http.MethodGet, internalPath)
+	// Module-specific query parameters (file tree / file content / diff /
+	// pagination) that the shared taskforge whitelist does not cover.
+	extra := url.Values{}
+	for _, k := range []string{"path", "base", "cursor"} {
+		if v := r.URL.Query()[k]; len(v) > 0 {
+			extra[k] = v
+		}
+	}
+	g.proxyWithQuery(w, r, http.MethodGet, internalPath, extra)
 }
 
 func (g *Gateway) loopOccurrenceStatus(w http.ResponseWriter, r *http.Request) {
