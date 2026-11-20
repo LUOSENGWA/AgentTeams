@@ -119,6 +119,53 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 		reg("POST /api/v1/tasks/{id}/assign", authpkg.ActionUpdate, "task", id)
 		reg("POST /api/v1/tasks/{id}/start", authpkg.ActionUpdate, "task", id)
 		reg("POST /api/v1/tasks/{id}/reassign", authpkg.ActionUpdate, "task", id)
+		// B26: workflow/workstream surface (89-op catalog parity). The service
+		// enforces the project ACL and team partition end to end; the
+		// controller gate stays team-level (no controller-side resource lookup
+		// for service-owned uids).
+		reg("GET /api/v1/workflows/{id}", authpkg.ActionGet, "project", nil)
+		reg("GET /api/v1/workflows/{id}/events", authpkg.ActionGet, "project", nil)
+		reg("GET /api/v1/workflows/{id}/workstreams", authpkg.ActionGet, "project", nil)
+		reg("GET /api/v1/workflows/{id}/workstreams/{name}", authpkg.ActionGet, "project", nil)
+		reg("GET /api/v1/workstreams/{id}/{name}/events", authpkg.ActionGet, "project", nil)
+		reg("GET /api/v1/workflows/{id}/approvals", authpkg.ActionGet, "project", nil)
+		reg("POST /api/v1/workflows/{id}/approvals", authpkg.ActionUpdate, "project", nil)
+		reg("GET /api/v1/workflows/{id}/checkpoints", authpkg.ActionGet, "project", nil)
+		reg("POST /api/v1/workflows/{id}/checkpoints", authpkg.ActionUpdate, "project", nil)
+		reg("POST /api/v1/workflows/{id}/sync", authpkg.ActionUpdate, "project", nil)
+		reg("POST /api/v1/workflows/{id}/instantiate", authpkg.ActionUpdate, "project", nil)
+		reg("POST /api/v1/workflows/{id}/upgrade-template", authpkg.ActionUpdate, "project", nil)
+		reg("GET /api/v1/workflows/templates", authpkg.ActionList, "project", nil)
+		reg("POST /api/v1/workflows/templates", authpkg.ActionUpdate, "project", nil)
+		reg("GET /api/v1/workflows/templates/{id}/versions/{name}", authpkg.ActionGet, "project", nil)
+		reg("POST /api/v1/workflows/templates/{id}/publish", authpkg.ActionUpdate, "project", nil)
+		// B26: loop write surface + occurrences (B25 CreateLoop parity).
+		// pause/resume replace the legacy loop control plane (http.go) under
+		// cutover: the service loop row is the authoritative store.
+		reg("POST /api/v1/loops/{name}/pause", authpkg.ActionUpdate, "loop", name)
+		reg("POST /api/v1/loops/{name}/resume", authpkg.ActionUpdate, "loop", name)
+		reg("POST /api/v1/loops", authpkg.ActionCreate, "loop", nil)
+		reg("POST /api/v1/loops/{name}/trigger", authpkg.ActionUpdate, "loop", name)
+		reg("GET /api/v1/loops/{name}/occurrences", authpkg.ActionList, "loop", name)
+		reg("POST /api/v1/loops/{name}/occurrences/{oid}/status", authpkg.ActionUpdate, "loop", name)
+		reg("GET /api/v1/loops/{name}/iterations", authpkg.ActionList, "loop", name)
+		reg("GET /api/v1/occurrences/{oid}", authpkg.ActionGet, "loop", nil)
+		// B26: event publish + legacy import surface.
+		reg("POST /api/v1/events", authpkg.ActionUpdate, "task", nil)
+		reg("POST /api/v1/imports/legacy", authpkg.ActionCreate, "project", nil)
+		reg("GET /api/v1/imports", authpkg.ActionList, "project", nil)
+		reg("GET /api/v1/imports/{id}", authpkg.ActionGet, "project", id)
+		reg("POST /api/v1/imports/{id}/rollback", authpkg.ActionDelete, "project", id)
+		reg("GET /api/v1/imports/{id}/conflicts", authpkg.ActionGet, "project", id)
+		// B26: task checklist + review-gate + reopen (W2/W3 parity).
+		reg("POST /api/v1/tasks/{id}/checklist", authpkg.ActionUpdate, "task", id)
+		reg("GET /api/v1/tasks/{id}/checklist", authpkg.ActionGet, "task", id)
+		reg("PUT /api/v1/tasks/{id}/review-gate", authpkg.ActionUpdate, "task", id)
+		reg("POST /api/v1/tasks/{id}/review-gate/start", authpkg.ActionUpdate, "task", id)
+		reg("POST /api/v1/tasks/{id}/review-gate/votes", authpkg.ActionUpdate, "task", id)
+		reg("POST /api/v1/tasks/{id}/review-gate/decide", authpkg.ActionUpdate, "task", id)
+		reg("GET /api/v1/tasks/{id}/review-gate", authpkg.ActionGet, "task", id)
+		reg("POST /api/v1/tasks/{id}/reopen", authpkg.ActionUpdate, "task", id)
 	}
 	reg("POST /api/v1/approvals/{id}", authpkg.ActionUpdate, "task", id)
 	reg("GET /api/v1/runner-modules/taskforge/status", authpkg.ActionGet, "runner-module", nil)
