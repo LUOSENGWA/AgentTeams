@@ -267,7 +267,11 @@ func (g *Gateway) mfgraph(w http.ResponseWriter, r *http.Request) {
 			r = r.WithContext(WithClaims(r.Context(), claims))
 		}
 	}
-	internalPath := "/internal/v1/mfgraph/api/v1"
+	// Module mode (M1.0a): business routes mount directly under the
+	// /internal/v1/mfgraph prefix (the prefix replaces the standalone
+	// /api/v1 prefix — MFGraph 对接备忘 §1.5 / 05-API 回补 W8), so no
+	// /api/v1 sub-path is added.
+	internalPath := "/internal/v1/mfgraph"
 	if rest != "" {
 		internalPath += "/" + rest
 	}
