@@ -6,7 +6,9 @@ package task
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -48,6 +50,12 @@ func (s *Store) ListWorkflowEvents(ctx context.Context, projectUID, teamUID stri
 	if err != nil {
 		return nil, err
 	}
+	return s.listInstanceEvents(ctx, instanceID, cursorSeq, limit)
+}
+
+// listInstanceEvents is the shared keyset reader for one workflow instance's
+// append-only event log (project default or workstream instance).
+func (s *Store) listInstanceEvents(ctx context.Context, instanceID string, cursorSeq int64, limit int) ([]WorkflowEvent, error) {
 	rows, err := s.DB.QueryContext(ctx,
 		"SELECT event_id, seq, event_type, COALESCE(node_key, ''), COALESCE(from_status, ''), COALESCE(to_status, ''), COALESCE(actor_type, ''), COALESCE(actor_id, ''), task_event_id, COALESCE(payload_json, ''), COALESCE(source, ''), created_at FROM workflow_events WHERE instance_id = ? AND seq > ? ORDER BY seq LIMIT ?",
 		instanceID, cursorSeq, limit)
@@ -68,4 +76,42 @@ func (s *Store) ListWorkflowEvents(ctx context.Context, projectUID, teamUID stri
 		out = append(out, ev)
 	}
 	return out, rows.Err()
+}
+
+// workstreamInstanceForRead resolves one workstream instance with the
+// team-partition ACL of GetWorkstreamInstance (16 section 10: cross-team
+// reads are 404, hiding existence): the caller must be the workstream's own
+// team or the project owner team; an empty caller is fail-closed.
+func (s *Store) workstreamInstanceForRead(ctx context.Context, projectUID, teamID, callerTeamID string) (string, error) {
+	var instanceID, ownerTeam string
+	err := s.DB.QueryRowContext(ctx,
+		"SELECT wi.instance_id, COALESCE(p.owner_team_id, '') FROM workflow_instances wi JOIN projects p ON p.project_uid = wi.project_uid WHERE wi.project_uid = ? AND wi.scope = ? AND wi.team_uid = ? AND wi.instance_key = ?",
+		projectUID, workstreamScope, teamID, workstreamInstanceKey(teamID)).Scan(&instanceID, &ownerTeam)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("task: resolve workstream instance: %w", err)
+	}
+	if callerTeamID == "" || (callerTeamID != teamID && callerTeamID != ownerTeam) {
+		return "", ErrNotFound
+	}
+	return instanceID, nil
+}
+
+// ListWorkstreamEvents returns one workstream instance's event timeline,
+// keyset-paginated like ListWorkflowEvents (16 section 6), with the same
+// team-partition ACL as GetWorkstreamInstance (16 section 10).
+func (s *Store) ListWorkstreamEvents(ctx context.Context, projectUID, teamID, callerTeamID string, cursorSeq int64, limit int) ([]WorkflowEvent, error) {
+	if limit <= 0 {
+		limit = defaultWorkflowEventLimit
+	}
+	if limit > maxWorkflowEventLimit {
+		limit = maxWorkflowEventLimit
+	}
+	instanceID, err := s.workstreamInstanceForRead(ctx, projectUID, teamID, callerTeamID)
+	if err != nil {
+		return nil, err
+	}
+	return s.listInstanceEvents(ctx, instanceID, cursorSeq, limit)
 }

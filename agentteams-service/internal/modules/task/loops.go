@@ -38,12 +38,16 @@ type Loop struct {
 	SenderType   string
 	SenderID     string
 	Prompt       string
+	// B25 (16 §4.9): workflow linkage — the project main instance and the
+	// node the loop attaches to (node_key of the task node, task_id fallback).
+	WorkflowInstanceID string
+	WorkflowNodeKey    string
 }
 
 // ErrLoopNotFound marks a missing loop.
 var ErrLoopNotFound = errors.New("task: loop not found")
 
-const loopColumns = "id, COALESCE(team_uid,''), COALESCE(project_uid,''), name, goal, trigger_json, status, pause_sources_json, max_iterations, current_iteration, max_human_touch, human_touch_used, min_interval_seconds, max_interval_seconds, version, created_at, updated_at, COALESCE(task_id,''), COALESCE(owner_type,''), COALESCE(owner_id,''), COALESCE(target_kind,''), COALESCE(target_id,''), COALESCE(target_room_id,''), COALESCE(sender_type,''), COALESCE(sender_id,''), COALESCE(prompt,'')"
+const loopColumns = "id, COALESCE(team_uid,''), COALESCE(project_uid,''), name, goal, trigger_json, status, pause_sources_json, max_iterations, current_iteration, max_human_touch, human_touch_used, min_interval_seconds, max_interval_seconds, version, created_at, updated_at, COALESCE(task_id,''), COALESCE(owner_type,''), COALESCE(owner_id,''), COALESCE(target_kind,''), COALESCE(target_id,''), COALESCE(target_room_id,''), COALESCE(sender_type,''), COALESCE(sender_id,''), COALESCE(prompt,''), COALESCE(workflow_instance_id,''), COALESCE(workflow_node_key,'')"
 
 // ListLoops lists loops by project/team/status. When callerTeam/callerID are
 // both non-empty the list is scoped A1-style (13/30 section 4.5): the caller
@@ -105,7 +109,7 @@ func scanLoop(r rowScanner) (*Loop, error) {
 	var goal sql.NullString
 	var trigger, pause []byte
 	var maxIter, maxHuman, minI, maxI sql.NullInt64
-	err := r.Scan(&l.ID, &l.TeamUID, &l.ProjectUID, &l.Name, &goal, &trigger, &l.Status, &pause, &maxIter, &l.CurrentIteration, &maxHuman, &l.HumanTouchUsed, &minI, &maxI, &l.Version, &l.CreatedAt, &l.UpdatedAt, &l.TaskID, &l.OwnerType, &l.OwnerID, &l.TargetKind, &l.TargetID, &l.TargetRoomID, &l.SenderType, &l.SenderID, &l.Prompt)
+	err := r.Scan(&l.ID, &l.TeamUID, &l.ProjectUID, &l.Name, &goal, &trigger, &l.Status, &pause, &maxIter, &l.CurrentIteration, &maxHuman, &l.HumanTouchUsed, &minI, &maxI, &l.Version, &l.CreatedAt, &l.UpdatedAt, &l.TaskID, &l.OwnerType, &l.OwnerID, &l.TargetKind, &l.TargetID, &l.TargetRoomID, &l.SenderType, &l.SenderID, &l.Prompt, &l.WorkflowInstanceID, &l.WorkflowNodeKey)
 	if err != nil {
 		return nil, err
 	}

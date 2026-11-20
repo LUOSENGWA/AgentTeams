@@ -318,7 +318,7 @@ func (s *Store) ImportLegacyProject(ctx context.Context, req LegacyImportRequest
 	if err := s.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM tasks WHERE project_uid = ?", converged).Scan(&beforeTasks); err != nil {
 		return nil, fmt.Errorf("task: import legacy pre-count: %w", err)
 	}
-	tk, err := s.importProjectTasks(ctx, converged, req.Meta, a, batchID, false)
+	tk, err := s.importProjectTasks(ctx, converged, req.Meta, a, batchID, false, wf.InstanceID)
 	if err != nil {
 		_ = finish("failed", map[string]any{"error": err.Error()})
 		return nil, err

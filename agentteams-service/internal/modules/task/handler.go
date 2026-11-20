@@ -55,6 +55,14 @@ func (h *Handler) RegisterAt(m *http.ServeMux, prefix string) {
 	add("POST "+prefix+"/workflows/{uid}/upgrade-template", h.upgradeTemplate)
 	add("GET "+prefix+"/workflows/{uid}/workstreams", h.listWorkstreams)
 	add("GET "+prefix+"/workflows/{uid}/workstreams/{team}", h.getWorkstream)
+	// B25: the workstream event timeline. It cannot live under
+	// /workflows/{uid}/workstreams/{team}/events: any fourth-segment pattern
+	// there has wildcard positions that cross GET
+	// /workflows/templates/{tid}/versions/{v} (neither more specific, so
+	// ServeMux registration panics). The top-level literal prefix keeps it
+	// disjoint from every existing pattern; it is the same resource as the
+	// /workflows/{uid}/workstreams/{team} read route, just the event side.
+	add("GET "+prefix+"/workstreams/{uid}/{team}/events", h.getWorkstreamEvents)
 	add("POST "+prefix+"/workflows/{uid}/approvals", h.decideApproval)
 	add("GET "+prefix+"/workflows/{uid}/approvals", h.listApprovals)
 	add("POST "+prefix+"/workflows/{uid}/checkpoints", h.createCheckpoint)
@@ -915,6 +923,41 @@ func (h *Handler) getWorkstream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, v)
+}
+
+// getWorkstreamEvents reads one workstream instance's event timeline, keyset
+// paginated like getWorkflowEvents (16 section 6) and team-partitioned like
+// getWorkstream (16 section 10: cross-team reads are 404).
+func (h *Handler) getWorkstreamEvents(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	cursor := int64(0)
+	if v := q.Get("cursor"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n < 0 {
+			writeTaskError(w, invalidRequest("cursor must be a non-negative integer seq"))
+			return
+		}
+		cursor = n
+	}
+	limit := defaultWorkflowEventLimit
+	if v := q.Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 {
+			writeTaskError(w, invalidRequest("limit must be a positive integer"))
+			return
+		}
+		limit = n
+	}
+	events, err := h.Store.ListWorkstreamEvents(r.Context(), r.PathValue("uid"), r.PathValue("team"), q.Get("caller_team_uid"), cursor, limit)
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	out := map[string]any{"events": events}
+	if len(events) > 0 {
+		out["next_cursor"] = events[len(events)-1].Seq
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (h *Handler) workflowInstance(w http.ResponseWriter, r *http.Request) (string, bool) {

@@ -102,6 +102,10 @@ func (s *Store) importProjectWorkflow(ctx context.Context, projectUID string, le
 		}
 		rep.InstanceID = instanceID
 
+		if err := linkProjectWorkflowInstance(ctx, tx, uid, instanceID); err != nil {
+			return err
+		}
+
 		if err := s.syncLegacyProjectFields(ctx, tx, uid, legacy, now); err != nil {
 			return err
 		}
