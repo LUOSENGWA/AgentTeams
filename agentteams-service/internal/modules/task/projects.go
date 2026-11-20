@@ -211,6 +211,14 @@ func (s *Store) ProjectAction(ctx context.Context, uid, action, source string, e
 		if n, _ := res.RowsAffected(); n == 0 {
 			return ErrVersionConflict
 		}
+		// 16 section 10 L579/L580: the project lifecycle cascades onto the
+		// workflow instances (project + per-team workstream) in the same
+		// transaction; replan bumps the project instance version without a
+		// lifecycle change; every action leaves a workflow_events row on
+		// the project instance so the B8 timeline stays traceable.
+		if err := s.projectActionWorkflowCascade(ctx, tx, uid, action, status, sources, source, a, now); err != nil {
+			return err
+		}
 		if err := recordProjectAudit(ctx, tx, uid, a, "project."+action, now); err != nil {
 			return err
 		}
@@ -232,6 +240,71 @@ func (s *Store) ProjectAction(ctx context.Context, uid, action, source string, e
 		return nil, err
 	}
 	return out, nil
+}
+
+// projectActionWorkflowCascade applies the 16 section 10 L579/L580
+// instance effects of a project action inside the caller's transaction:
+// pause cascades to every project instance (project + workstream) while
+// active; resume releases only its own source, so instances un-pause only
+// when the last source leaves; complete/cancel settle the instances;
+// replan bumps the project instance version (the U4-3 consistency anchor)
+// without a lifecycle change. A team pause source never cascades upward:
+// no writer exists that turns a workstream pause into a project pause.
+// Projects without a workflow instance have no cascade target; the audit
+// and outbox rows remain the trace.
+func (s *Store) projectActionWorkflowCascade(ctx context.Context, tx *sql.Tx, projectUID, action, newStatus string, sources []string, source string, a Actor, now time.Time) error {
+	var instanceID string
+	err := tx.QueryRowContext(ctx, "SELECT instance_id FROM workflow_instances WHERE project_uid = ? AND scope = 'project'", projectUID).Scan(&instanceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("task: project action instance read: %w", err)
+	}
+	eventType := ""
+	switch action {
+	case "pause":
+		eventType = "project_paused"
+		if _, err := tx.ExecContext(ctx, "UPDATE workflow_instances SET status = 'paused', version = version + 1, updated_at = ? WHERE project_uid = ? AND status = 'active'", now, projectUID); err != nil {
+			return fmt.Errorf("task: project action cascade: %w", err)
+		}
+	case "resume":
+		if len(sources) > 0 {
+			return nil // other sources still hold the pause; nothing cascades
+		}
+		eventType = "project_resumed"
+		if _, err := tx.ExecContext(ctx, "UPDATE workflow_instances SET status = 'active', version = version + 1, updated_at = ? WHERE project_uid = ? AND status = 'paused'", now, projectUID); err != nil {
+			return fmt.Errorf("task: project action cascade: %w", err)
+		}
+	case "complete":
+		eventType = "project_completed"
+		if _, err := tx.ExecContext(ctx, "UPDATE workflow_instances SET status = 'completed', version = version + 1, updated_at = ? WHERE project_uid = ? AND status IN ('active','paused')", now, projectUID); err != nil {
+			return fmt.Errorf("task: project action cascade: %w", err)
+		}
+	case "cancel":
+		eventType = "project_cancelled"
+		if _, err := tx.ExecContext(ctx, "UPDATE workflow_instances SET status = 'cancelled', version = version + 1, updated_at = ? WHERE project_uid = ? AND status IN ('active','paused')", now, projectUID); err != nil {
+			return fmt.Errorf("task: project action cascade: %w", err)
+		}
+	case "replan":
+		eventType = "project_replanned"
+		if _, err := tx.ExecContext(ctx, "UPDATE workflow_instances SET version = version + 1, updated_at = ? WHERE project_uid = ? AND scope = 'project'", now, projectUID); err != nil {
+			return fmt.Errorf("task: project action instance version: %w", err)
+		}
+	}
+	if eventType == "" {
+		return nil
+	}
+	var seq int64
+	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(seq), 0) + 1 FROM workflow_events WHERE instance_id = ?", instanceID).Scan(&seq); err != nil {
+		return fmt.Errorf("task: project action event seq: %w", err)
+	}
+	payload, _ := json.Marshal(map[string]any{"action": action, "status": newStatus, "sources": sources, "source": source})
+	if _, err := tx.ExecContext(ctx, "INSERT INTO workflow_events (event_id, project_uid, instance_id, seq, event_type, actor_type, actor_id, payload_json, source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'live', ?)",
+		NewID(), projectUID, instanceID, seq, eventType, nullStr(a.Type), nullStr(a.ID), string(payload), now); err != nil {
+		return fmt.Errorf("task: project action event: %w", err)
+	}
+	return nil
 }
 
 // ReassignTask updates the assignee with version CAS; the state does not change.
