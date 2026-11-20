@@ -24,8 +24,8 @@ func TestGetProjectWorkflowExposesVersion(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"instance_id", "status", "version"}).AddRow("inst-1", "active", int64(7)))
 	mock.ExpectQuery("FROM workflow_nodes").
 		WithArgs("inst-1").
-		WillReturnRows(sqlmock.NewRows([]string{"node_key", "title", "status", "task_id", "config_json"}).
-			AddRow("n1", "node one", "in_progress", "t1", `{"legacy_status":"in_progress","position":0}`))
+		WillReturnRows(sqlmock.NewRows([]string{"node_key", "title", "status", "task_id", "config_json", "node_type", "child_instance_id"}).
+			AddRow("n1", "node one", "in_progress", "t1", `{"legacy_status":"in_progress","position":0}`, "task", ""))
 	mock.ExpectQuery("FROM workflow_edges").
 		WithArgs("inst-1").
 		WillReturnRows(sqlmock.NewRows([]string{"from_node", "to_node"}))

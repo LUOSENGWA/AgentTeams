@@ -79,6 +79,8 @@ var Routes = []Route{
 	{Method: "POST", Pattern: "/internal/v1/workflows/templates/{tid}/publish"},
 	{Method: "POST", Pattern: "/internal/v1/workflows/{uid}/instantiate"},
 	{Method: "POST", Pattern: "/internal/v1/workflows/{uid}/upgrade-template"},
+	{Method: "GET", Pattern: "/internal/v1/workflows/{uid}/workstreams"},
+	{Method: "GET", Pattern: "/internal/v1/workflows/{uid}/workstreams/{team}"},
 	{Method: "GET", Pattern: "/internal/v1/workflows/{uid}"},
 	{Method: "GET", Pattern: "/internal/v1/workflows/{uid}/events"},
 	{Method: "POST", Pattern: "/internal/v1/workflows/{uid}/sync"},

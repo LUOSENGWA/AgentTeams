@@ -53,6 +53,8 @@ func (h *Handler) RegisterAt(m *http.ServeMux, prefix string) {
 	add("POST "+prefix+"/workflows/templates/{tid}/publish", h.publishTemplate)
 	add("POST "+prefix+"/workflows/{uid}/instantiate", h.instantiateWorkflow)
 	add("POST "+prefix+"/workflows/{uid}/upgrade-template", h.upgradeTemplate)
+	add("GET "+prefix+"/workflows/{uid}/workstreams", h.listWorkstreams)
+	add("GET "+prefix+"/workflows/{uid}/workstreams/{team}", h.getWorkstream)
 	add("POST "+prefix+"/workflows/{uid}/approvals", h.decideApproval)
 	add("GET "+prefix+"/workflows/{uid}/approvals", h.listApprovals)
 	add("POST "+prefix+"/workflows/{uid}/checkpoints", h.createCheckpoint)
@@ -886,6 +888,29 @@ func (h *Handler) upgradeTemplate(w http.ResponseWriter, r *http.Request) {
 		"template_version": rep.TemplateVersion,
 		"changed":          rep.Changed,
 	})
+}
+
+// listWorkstreams lists the project's workstream instances, team-partitioned
+// by the caller_team_uid query (16 section 10: the owner team sees all,
+// a member team sees only its own).
+func (h *Handler) listWorkstreams(w http.ResponseWriter, r *http.Request) {
+	out, err := h.Store.ListProjectWorkstreams(r.Context(), r.PathValue("uid"), r.URL.Query().Get("caller_team_uid"))
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// getWorkstream reads one workstream instance, team-partitioned by the
+// caller_team_uid query (16 section 10: cross-team reads are 404).
+func (h *Handler) getWorkstream(w http.ResponseWriter, r *http.Request) {
+	v, err := h.Store.GetWorkstreamInstance(r.Context(), r.PathValue("uid"), r.PathValue("team"), r.URL.Query().Get("caller_team_uid"))
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, v)
 }
 
 func (h *Handler) workflowInstance(w http.ResponseWriter, r *http.Request) (string, bool) {
