@@ -1449,6 +1449,42 @@
       ]
     },
     {
+      "name": "workflow.events.list",
+      "group": "workflows",
+      "method": "GET",
+      "path": "/api/v1/workflows/{uid}/events",
+      "action": "list",
+      "kind": "workflow",
+      "audit": false,
+      "description": "List the workflow event timeline (keyset pagination on instance seq)",
+      "params": [
+        {
+          "name": "uid",
+          "in": "path",
+          "required": true,
+          "description": "Workflow project uid"
+        },
+        {
+          "name": "cursor",
+          "in": "query",
+          "required": false,
+          "description": "Last seq already read; events after it are returned"
+        },
+        {
+          "name": "limit",
+          "in": "query",
+          "required": false,
+          "description": "Page size (default 50, max 200)"
+        },
+        {
+          "name": "team_uid",
+          "in": "query",
+          "required": false,
+          "description": "Team partition; a project owned by another team is a 404"
+        }
+      ]
+    },
+    {
       "name": "workflow.sync",
       "group": "workflows",
       "method": "POST",
