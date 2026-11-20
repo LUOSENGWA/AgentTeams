@@ -396,6 +396,7 @@ func actorOf(r *http.Request) Actor {
 		Type: r.Header.Get("X-Atf-Actor-Type"), ID: r.Header.Get("X-Atf-Actor"),
 		OnBehalfOfType: r.Header.Get("X-Atf-On-Behalf-Of-Type"), OnBehalfOfID: r.Header.Get("X-Atf-On-Behalf-Of"),
 		RequestID: r.Header.Get("X-Request-Id"), TokenJTI: r.Header.Get("X-Atf-Token-Jti"), Client: r.UserAgent(),
+		Human: r.Header.Get("X-Atf-Human") == "1",
 	}
 }
 

@@ -62,6 +62,7 @@ func newStubTaskForge(t *testing.T) (*stubTaskForge, *httptest.Server) {
 			TraceID:    r.Header.Get("X-Trace-Id"),
 			TokenJTI:   r.Header.Get("X-Atf-Token-Jti"),
 			IssuedAt:   issued,
+			Human:      r.Header.Get("X-Atf-Human") == "1",
 		}
 		sigOK := taskforge.Sign(e2eClaimsSecret, cl) == r.Header.Get("X-Atf-Signature")
 		s.mu.Lock()
@@ -433,5 +434,61 @@ func TestTaskForgeGatewayE2E_ProjectACL(t *testing.T) {
 	stub.mu.Unlock()
 	if path != "/internal/v1/projects/p1/acl" {
 		t.Fatalf("put acl path = %q", path)
+	}
+}
+
+// TestTaskForgeGatewayE2E_HumanL1Claims pins the privileged-human attestation:
+// a Human CR permissionLevel 1 caller is RoleAdmin in the controller, so its
+// claim stays ActorSystem for authorization, but carries the signed Human
+// flag (v2 canonical) that the service uses for its human-gated writes
+// (attention resolve). A raw admin token (HumanPermissionLevel 0) must NOT
+// carry the flag.
+func TestTaskForgeGatewayE2E_HumanL1Claims(t *testing.T) {
+	stub, up := newStubTaskForge(t)
+	client, err := taskforge.NewClient(up.URL, e2eClaimsSecret)
+	if err != nil {
+		t.Fatalf("client: %v", err)
+	}
+	client.Token = "tf-token"
+	gw := taskforge.NewGateway(client)
+	k8s := fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).Build()
+	for _, tc := range []struct {
+		name    string
+		id      *authpkg.CallerIdentity
+		wantH   bool
+	}{
+		{"human-l1", &authpkg.CallerIdentity{MatrixUserID: "@stg-admin:matrix.local", Username: "stg-admin", Role: authpkg.RoleAdmin, HumanPermissionLevel: 1, Teams: []string{"stg-t1"}, Team: "stg-t1"}, true},
+		{"raw-admin", &authpkg.CallerIdentity{Username: "admin", Role: authpkg.RoleAdmin}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mw := authpkg.NewMiddleware(&internalStaticAuth{token: "public-token", id: tc.id}, nil, authpkg.NewAuthorizer(), k8s, "default")
+			srv := NewHTTPServer(":0", ServerDeps{
+				Client: k8s, Namespace: "default", KubeMode: "embedded",
+				AuthMw: mw, TaskForgeGateway: gw, TaskForgeTaskListCutover: true,
+				TaskForgeRoutesCutover:  true,
+				TaskForgeClaimsAudience: "agentteams-service",
+			})
+			ts := httptest.NewServer(srv.Mux)
+			defer ts.Close()
+			resp, body := e2eDo(t, ts, http.MethodGet, "/api/v1/tasks/t1/attention", nil, map[string]string{"token": "1"})
+			if resp.StatusCode != http.StatusCreated {
+				t.Fatalf("status = %d body=%s", resp.StatusCode, body)
+			}
+			stub.mu.Lock()
+			hdr, sigOK, path := stub.headers.Clone(), stub.sigOK, stub.path
+			stub.mu.Unlock()
+			if path != "/internal/v1/tasks/t1/attention" {
+				t.Fatalf("upstream path = %q", path)
+			}
+			if got := hdr.Get("X-Atf-Actor-Type"); got != string(taskforge.ActorSystem) {
+				t.Fatalf("actor type = %q, want system", got)
+			}
+			if got := hdr.Get("X-Atf-Human"); (got == "1") != tc.wantH {
+				t.Fatalf("X-Atf-Human = %q, want present=%v", got, tc.wantH)
+			}
+			if !sigOK {
+				t.Fatalf("claims signature not verified (stub rebuilt canonical from headers)")
+			}
+		})
 	}
 }

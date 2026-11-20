@@ -81,6 +81,9 @@ func (c *Client) DoWithHeaders(ctx context.Context, cl Claims, method, path stri
 	req.Header.Set("X-Atf-Actor", cl.ActorID)
 	req.Header.Set("X-Atf-On-Behalf-Of", cl.OnBehalfOf)
 	req.Header.Set("X-Atf-Team", cl.TeamID)
+	if cl.Human {
+		req.Header.Set("X-Atf-Human", "1")
+	}
 	req.Header.Set("X-Request-Id", cl.RequestID)
 	req.Header.Set("X-Trace-Id", cl.TraceID)
 	req.Header.Set("X-Atf-Token-Jti", cl.TokenJTI)

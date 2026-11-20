@@ -33,6 +33,12 @@ type Claims struct {
 	TraceID   string
 	TokenJTI  string
 	IssuedAt  int64
+	// Human marks a privileged human caller (Human CR permissionLevel 1,
+	// surfaced to the controller as RoleAdmin). Signed in the v2 canonical
+	// so downstream human-gated writes (attention resolve) can trust the
+	// controller's human-identity attestation. False keeps the legacy
+	// canonical byte-identical, so mixed-version rollouts keep validating.
+	Human bool
 }
 
 var (
@@ -47,8 +53,16 @@ func (c Claims) IsV1() bool { return c.Audience != "" }
 
 func (c Claims) Canonical() string {
 	if c.IsV1() {
+		if c.Human {
+			return fmt.Sprintf("v2\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%d\ntrue",
+				c.Audience, c.ActorType, c.ActorID, c.OnBehalfOf, c.TeamID, c.ProjectUID, c.RequestID, c.TraceID, c.TokenJTI, c.IssuedAt)
+		}
 		return fmt.Sprintf("v1\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%d",
 			c.Audience, c.ActorType, c.ActorID, c.OnBehalfOf, c.TeamID, c.ProjectUID, c.RequestID, c.TraceID, c.TokenJTI, c.IssuedAt)
+	}
+	if c.Human {
+		return fmt.Sprintf("v2\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%d\ntrue",
+			c.ActorType, c.ActorID, c.OnBehalfOf, c.TeamID, c.RequestID, c.TraceID, c.TokenJTI, c.IssuedAt)
 	}
 	return fmt.Sprintf("v1\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%d",
 		c.ActorType, c.ActorID, c.OnBehalfOf, c.TeamID, c.RequestID, c.TraceID, c.TokenJTI, c.IssuedAt)

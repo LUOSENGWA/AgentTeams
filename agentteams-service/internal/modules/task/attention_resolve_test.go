@@ -39,6 +39,17 @@ func TestResolveAttentionValidationBeforeWrites(t *testing.T) {
 	if _, err := store.ResolveAttention(ctx, "t1", ResolveAttentionRequest{Resolution: "a"}, Actor{Type: "worker", ID: "w1"}); !errors.Is(err, ErrAttentionResolveRequiresHuman) {
 		t.Fatalf("worker caller: err=%v, want ErrAttentionResolveRequiresHuman", err)
 	}
+	// Privileged human (Human CR permissionLevel 1): the controller issues
+	// Type=="system" for its RoleAdmin mapping, but the signed Human
+	// attestation must pass the gate. An empty resolution proves the call
+	// got PAST the gate into validation.
+	if _, err := store.ResolveAttention(ctx, "t1", ResolveAttentionRequest{}, Actor{Type: "system", ID: "stg-admin", Human: true}); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("system+human caller: err=%v, want ErrInvalidRequest (past the human gate)", err)
+	}
+	// Plain system/admin without the attestation stays rejected.
+	if _, err := store.ResolveAttention(ctx, "t1", ResolveAttentionRequest{Resolution: "a"}, Actor{Type: "system", ID: "admin"}); !errors.Is(err, ErrAttentionResolveRequiresHuman) {
+		t.Fatalf("system caller: err=%v, want ErrAttentionResolveRequiresHuman", err)
+	}
 }
 
 // attentionHasOption is the structured-answer validation set.
