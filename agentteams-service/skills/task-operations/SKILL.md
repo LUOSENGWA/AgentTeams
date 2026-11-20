@@ -85,9 +85,13 @@ Regenerate with: go run ./cmd/gen-operations -module task
 | `workflow.checkpoint.list` | GET | `/api/v1/workflows/{uid}/checkpoints` | list/workflow_checkpoint | no | List workflow checkpoints |
 | `workflow.events.list` | GET | `/api/v1/workflows/{uid}/events` | list/workflow | no | List the workflow event timeline (keyset pagination on instance seq) |
 | `workflow.get` | GET | `/api/v1/workflows/{uid}` | get/workflow | no | Get one workflow instance |
+| `workflow.instantiate` | POST | `/api/v1/workflows/{uid}/instantiate` | instantiate/workflow | yes | Instantiate the project workflow instance from a pinned template version |
 | `workflow.sync` | POST | `/api/v1/workflows/{uid}/sync` | sync/workflow | yes | Sync a workflow instance from legacy project metadata |
 | `workflow.template.create` | POST | `/api/v1/workflows/templates` | create/workflow | yes | Create a workflow template |
-| `workflow.template.list` | GET | `/api/v1/workflows/templates` | list/workflow | no | List workflow templates |
+| `workflow.template.list` | GET | `/api/v1/workflows/templates` | list/workflow | no | List workflow templates visible to the caller (scope/team/project filters) |
+| `workflow.template.publish` | POST | `/api/v1/workflows/templates/{tid}/publish` | publish/workflow | yes | Publish a template version (direct publish; definition bytes immutable) |
+| `workflow.template.upgrade` | POST | `/api/v1/workflows/{uid}/upgrade-template` | upgrade/workflow | yes | Explicitly re-pin the project instance to a new published template version |
+| `workflow.template.version.get` | GET | `/api/v1/workflows/templates/{tid}/versions/{v}` | get/workflow | no | Read one immutable template version definition (v=0 = current) |
 
 ## Parameters
 
@@ -357,7 +361,30 @@ Regenerate with: go run ./cmd/gen-operations -module task
 
 - `uid` (path) (required) — Workflow project uid
 
+### workflow.instantiate
+
+- `uid` (path) (required) — Project uid
+
 ### workflow.sync
 
 - `uid` (path) (required) — Workflow project uid
+
+### workflow.template.list
+
+- `scope` (query) — Template scope filter (global/team/project)
+- `team_uid` (query) — Caller team uid; makes team-scoped templates visible
+- `project_uid` (query) — Caller project uid; makes project-scoped templates visible
+
+### workflow.template.publish
+
+- `tid` (path) (required) — Template id
+
+### workflow.template.upgrade
+
+- `uid` (path) (required) — Project uid
+
+### workflow.template.version.get
+
+- `tid` (path) (required) — Template id
+- `v` (path) (required) — Version number (0 = current)
 

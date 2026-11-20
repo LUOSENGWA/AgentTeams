@@ -49,6 +49,10 @@ func (h *Handler) RegisterAt(m *http.ServeMux, prefix string) {
 	})
 	add("POST "+prefix+"/workflows/templates", h.upsertTemplate)
 	add("GET "+prefix+"/workflows/templates", h.listTemplates)
+	add("GET "+prefix+"/workflows/templates/{tid}/versions/{v}", h.getTemplateVersion)
+	add("POST "+prefix+"/workflows/templates/{tid}/publish", h.publishTemplate)
+	add("POST "+prefix+"/workflows/{uid}/instantiate", h.instantiateWorkflow)
+	add("POST "+prefix+"/workflows/{uid}/upgrade-template", h.upgradeTemplate)
 	add("POST "+prefix+"/workflows/{uid}/approvals", h.decideApproval)
 	add("GET "+prefix+"/workflows/{uid}/approvals", h.listApprovals)
 	add("POST "+prefix+"/workflows/{uid}/checkpoints", h.createCheckpoint)
@@ -785,7 +789,8 @@ func (h *Handler) upsertTemplate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) listTemplates(w http.ResponseWriter, r *http.Request) {
-	list, err := h.Store.ListWorkflowTemplates(r.Context())
+	q := r.URL.Query()
+	list, err := h.Store.ListWorkflowTemplatesVisible(r.Context(), q.Get("scope"), q.Get("team_uid"), q.Get("project_uid"))
 	if err != nil {
 		writeTaskError(w, err)
 		return
@@ -795,6 +800,92 @@ func (h *Handler) listTemplates(w http.ResponseWriter, r *http.Request) {
 		out = append(out, map[string]any{"template_id": t.ID, "key": t.Key, "name": t.Name, "scope": t.Scope, "version": t.Version})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"templates": out})
+}
+
+func (h *Handler) getTemplateVersion(w http.ResponseWriter, r *http.Request) {
+	tid := r.PathValue("tid")
+	v := 0
+	if s := r.PathValue("v"); s != "" {
+		n, err := strconv.Atoi(s)
+		if err != nil || n < 0 {
+			writeTaskError(w, invalidRequest("task: template version must be a non-negative integer"))
+			return
+		}
+		v = n
+	}
+	t, err := h.Store.GetWorkflowTemplate(r.Context(), tid, v)
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"template_id": t.ID, "key": t.Key, "name": t.Name, "scope": t.Scope, "version": t.Version, "definition": t.Definition})
+}
+
+func (h *Handler) publishTemplate(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Version int `json:"version"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	t, err := h.Store.PublishWorkflowTemplate(r.Context(), r.PathValue("tid"), body.Version, actorOf(r))
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"template_id": t.ID, "version": t.Version, "status": "published"})
+}
+
+func (h *Handler) instantiateWorkflow(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		TemplateID string `json:"template_id"`
+		Version    int    `json:"version"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	rep, err := h.Store.InstantiateProjectWorkflow(r.Context(), r.PathValue("uid"), body.TemplateID, body.Version, actorOf(r))
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"project_uid":      rep.ProjectUID,
+		"instance_id":      rep.InstanceID,
+		"version":          rep.InstanceVersion,
+		"template_id":      rep.TemplateID,
+		"template_version": rep.TemplateVersion,
+		"definition_hash":  rep.DefinitionHash,
+		"nodes":            rep.Nodes,
+		"edges":            rep.Edges,
+		"changed":          rep.Changed,
+	})
+}
+
+func (h *Handler) upgradeTemplate(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		TemplateID string `json:"template_id"`
+		Version    int    `json:"version"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	rep, err := h.Store.UpgradeProjectWorkflowTemplate(r.Context(), r.PathValue("uid"), body.TemplateID, body.Version, actorOf(r))
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"project_uid":      rep.ProjectUID,
+		"instance_id":      rep.InstanceID,
+		"version":          rep.InstanceVersion,
+		"template_id":      rep.TemplateID,
+		"template_version": rep.TemplateVersion,
+		"changed":          rep.Changed,
+	})
 }
 
 func (h *Handler) workflowInstance(w http.ResponseWriter, r *http.Request) (string, bool) {

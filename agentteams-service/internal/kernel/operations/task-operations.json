@@ -1427,8 +1427,105 @@
       "action": "list",
       "kind": "workflow",
       "audit": false,
-      "description": "List workflow templates",
-      "params": []
+      "description": "List workflow templates visible to the caller (scope/team/project filters)",
+      "params": [
+        {
+          "name": "scope",
+          "in": "query",
+          "required": false,
+          "description": "Template scope filter (global/team/project)"
+        },
+        {
+          "name": "team_uid",
+          "in": "query",
+          "required": false,
+          "description": "Caller team uid; makes team-scoped templates visible"
+        },
+        {
+          "name": "project_uid",
+          "in": "query",
+          "required": false,
+          "description": "Caller project uid; makes project-scoped templates visible"
+        }
+      ]
+    },
+    {
+      "name": "workflow.template.version.get",
+      "group": "workflows",
+      "method": "GET",
+      "path": "/api/v1/workflows/templates/{tid}/versions/{v}",
+      "action": "get",
+      "kind": "workflow",
+      "audit": false,
+      "description": "Read one immutable template version definition (v=0 = current)",
+      "params": [
+        {
+          "name": "tid",
+          "in": "path",
+          "required": true,
+          "description": "Template id"
+        },
+        {
+          "name": "v",
+          "in": "path",
+          "required": true,
+          "description": "Version number (0 = current)"
+        }
+      ]
+    },
+    {
+      "name": "workflow.template.publish",
+      "group": "workflows",
+      "method": "POST",
+      "path": "/api/v1/workflows/templates/{tid}/publish",
+      "action": "publish",
+      "kind": "workflow",
+      "audit": true,
+      "description": "Publish a template version (direct publish; definition bytes immutable)",
+      "params": [
+        {
+          "name": "tid",
+          "in": "path",
+          "required": true,
+          "description": "Template id"
+        }
+      ]
+    },
+    {
+      "name": "workflow.instantiate",
+      "group": "workflows",
+      "method": "POST",
+      "path": "/api/v1/workflows/{uid}/instantiate",
+      "action": "instantiate",
+      "kind": "workflow",
+      "audit": true,
+      "description": "Instantiate the project workflow instance from a pinned template version",
+      "params": [
+        {
+          "name": "uid",
+          "in": "path",
+          "required": true,
+          "description": "Project uid"
+        }
+      ]
+    },
+    {
+      "name": "workflow.template.upgrade",
+      "group": "workflows",
+      "method": "POST",
+      "path": "/api/v1/workflows/{uid}/upgrade-template",
+      "action": "upgrade",
+      "kind": "workflow",
+      "audit": true,
+      "description": "Explicitly re-pin the project instance to a new published template version",
+      "params": [
+        {
+          "name": "uid",
+          "in": "path",
+          "required": true,
+          "description": "Project uid"
+        }
+      ]
     },
     {
       "name": "workflow.get",
