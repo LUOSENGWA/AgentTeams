@@ -124,6 +124,48 @@ func (g *Gateway) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/tasks/{id}/assign", g.forward("POST", "/internal/v1/tasks/%s/assign"))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/start", g.forward("POST", "/internal/v1/tasks/%s/start"))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/reassign", g.forward("POST", "/internal/v1/tasks/%s/reassign"))
+	// B26: workflow/workstream surface (89-op catalog parity). The service
+	// enforces the project ACL and team partition end to end; the controller
+	// gate stays team-level.
+	mux.HandleFunc("GET /api/v1/workflows/{id}", g.forward("GET", "/internal/v1/workflows/%s"))
+	mux.HandleFunc("GET /api/v1/workflows/{id}/events", g.forward("GET", "/internal/v1/workflows/%s/events"))
+	mux.HandleFunc("GET /api/v1/workflows/{id}/workstreams", g.forward("GET", "/internal/v1/workflows/%s/workstreams"))
+	mux.HandleFunc("GET /api/v1/workflows/{id}/workstreams/{name}", g.workstreamGet)
+	mux.HandleFunc("GET /api/v1/workstreams/{id}/{name}/events", g.workstreamEvents)
+	mux.HandleFunc("GET /api/v1/workflows/{id}/approvals", g.forward("GET", "/internal/v1/workflows/%s/approvals"))
+	mux.HandleFunc("POST /api/v1/workflows/{id}/approvals", g.forward("POST", "/internal/v1/workflows/%s/approvals"))
+	mux.HandleFunc("GET /api/v1/workflows/{id}/checkpoints", g.forward("GET", "/internal/v1/workflows/%s/checkpoints"))
+	mux.HandleFunc("POST /api/v1/workflows/{id}/checkpoints", g.forward("POST", "/internal/v1/workflows/%s/checkpoints"))
+	mux.HandleFunc("POST /api/v1/workflows/{id}/sync", g.forward("POST", "/internal/v1/workflows/%s/sync"))
+	mux.HandleFunc("POST /api/v1/workflows/{id}/instantiate", g.forward("POST", "/internal/v1/workflows/%s/instantiate"))
+	mux.HandleFunc("POST /api/v1/workflows/{id}/upgrade-template", g.forward("POST", "/internal/v1/workflows/%s/upgrade-template"))
+	mux.HandleFunc("GET /api/v1/workflows/templates", g.forward("GET", "/internal/v1/workflows/templates"))
+	mux.HandleFunc("POST /api/v1/workflows/templates", g.forward("POST", "/internal/v1/workflows/templates"))
+	mux.HandleFunc("GET /api/v1/workflows/templates/{id}/versions/{name}", g.templateVersion)
+	mux.HandleFunc("POST /api/v1/workflows/templates/{id}/publish", g.forward("POST", "/internal/v1/workflows/templates/%s/publish"))
+	// B26: loop write surface + occurrences (B25 CreateLoop parity).
+	mux.HandleFunc("POST /api/v1/loops", g.forward("POST", "/internal/v1/loops"))
+	mux.HandleFunc("POST /api/v1/loops/{name}/pause", g.forward("POST", "/internal/v1/loops/%s/pause"))
+	mux.HandleFunc("POST /api/v1/loops/{name}/resume", g.forward("POST", "/internal/v1/loops/%s/resume"))
+	mux.HandleFunc("POST /api/v1/loops/{name}/trigger", g.forward("POST", "/internal/v1/loops/%s/trigger"))
+	mux.HandleFunc("GET /api/v1/loops/{name}/occurrences", g.forward("GET", "/internal/v1/loops/%s/occurrences"))
+	mux.HandleFunc("POST /api/v1/loops/{name}/occurrences/{oid}/status", g.loopOccurrenceStatus)
+	mux.HandleFunc("GET /api/v1/loops/{name}/iterations", g.forward("GET", "/internal/v1/loops/%s/iterations"))
+	mux.HandleFunc("GET /api/v1/occurrences/{oid}", g.forward("GET", "/internal/v1/occurrences/%s"))
+	// B26: event publish + legacy import surface.
+	mux.HandleFunc("POST /api/v1/events", g.forward("POST", "/internal/v1/events"))
+	mux.HandleFunc("POST /api/v1/imports/legacy", g.forward("POST", "/internal/v1/imports/legacy"))
+	mux.HandleFunc("GET /api/v1/imports", g.forward("GET", "/internal/v1/imports"))
+	mux.HandleFunc("GET /api/v1/imports/{id}", g.forward("GET", "/internal/v1/imports/%s"))
+	mux.HandleFunc("POST /api/v1/imports/{id}/rollback", g.forward("POST", "/internal/v1/imports/%s/rollback"))
+	mux.HandleFunc("GET /api/v1/imports/{id}/conflicts", g.forward("GET", "/internal/v1/imports/%s/conflicts"))
+	// B26: review-gate surface + reopen (W2/W3 parity).
+	mux.HandleFunc("PUT /api/v1/tasks/{id}/review-gate", g.forward("PUT", "/internal/v1/tasks/%s/review-gate"))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/review-gate/start", g.forward("POST", "/internal/v1/tasks/%s/review-gate/start"))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/review-gate/votes", g.forward("POST", "/internal/v1/tasks/%s/review-gate/votes"))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/review-gate/decide", g.forward("POST", "/internal/v1/tasks/%s/review-gate/decide"))
+	mux.HandleFunc("GET /api/v1/tasks/{id}/review-gate", g.forward("GET", "/internal/v1/tasks/%s/review-gate"))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/reopen", g.forward("POST", "/internal/v1/tasks/%s/reopen"))
 	mux.HandleFunc("GET /api/v1/runner-modules/taskforge/status", g.status)
 	mux.HandleFunc("POST /api/v1/runner-modules/taskforge/update", g.forward("POST", "/internal/v1/self/update"))
 	mux.HandleFunc("GET /api/v1/runner-modules/{name}/modules", g.runnerModules)
@@ -156,6 +198,51 @@ func (g *Gateway) checkpoint(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	g.proxy(w, r, r.Method, "/internal/v1/tasks/"+id+"/checkpoints/"+cid)
+}
+
+// workstreamGet forwards the team-scoped workstream read (workflow uid +
+// team). Dedicated handler because the path carries two wildcards in
+// forward's id-then-name collection order.
+func (g *Gateway) workstreamGet(w http.ResponseWriter, r *http.Request) {
+	id, name := r.PathValue("id"), r.PathValue("name")
+	if !resourceID.MatchString(id) || !resourceID.MatchString(name) {
+		writeGatewayError(w, http.StatusBadRequest, "invalid_resource_id", "invalid workflow id or team")
+		return
+	}
+	g.proxy(w, r, r.Method, "/internal/v1/workflows/"+id+"/workstreams/"+name)
+}
+
+// workstreamEvents forwards the B25 workstream event timeline (top-level
+// literal route; see the service-side ServeMux conflict note).
+func (g *Gateway) workstreamEvents(w http.ResponseWriter, r *http.Request) {
+	id, name := r.PathValue("id"), r.PathValue("name")
+	if !resourceID.MatchString(id) || !resourceID.MatchString(name) {
+		writeGatewayError(w, http.StatusBadRequest, "invalid_resource_id", "invalid workflow id or team")
+		return
+	}
+	g.proxy(w, r, r.Method, "/internal/v1/workstreams/"+id+"/"+name+"/events")
+}
+
+// templateVersion forwards the template version read (template id + version).
+func (g *Gateway) templateVersion(w http.ResponseWriter, r *http.Request) {
+	id, name := r.PathValue("id"), r.PathValue("name")
+	if !resourceID.MatchString(id) || !resourceID.MatchString(name) {
+		writeGatewayError(w, http.StatusBadRequest, "invalid_resource_id", "invalid template id or version")
+		return
+	}
+	g.proxy(w, r, r.Method, "/internal/v1/workflows/templates/"+id+"/versions/"+name)
+}
+
+// loopOccurrenceStatus forwards the occurrence status update. The loop name
+// precedes the occurrence id in the path, which breaks forward's fixed
+// id-then-name order, hence the dedicated handler.
+func (g *Gateway) loopOccurrenceStatus(w http.ResponseWriter, r *http.Request) {
+	name, oid := r.PathValue("name"), r.PathValue("oid")
+	if !resourceID.MatchString(name) || !resourceID.MatchString(oid) {
+		writeGatewayError(w, http.StatusBadRequest, "invalid_resource_id", "invalid loop name or occurrence id")
+		return
+	}
+	g.proxy(w, r, r.Method, "/internal/v1/loops/"+name+"/occurrences/"+oid+"/status")
 }
 
 func (g *Gateway) forward(method, pattern string) http.HandlerFunc {
