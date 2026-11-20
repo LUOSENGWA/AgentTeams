@@ -81,6 +81,11 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 	reg("POST /api/v1/tasks/{id}/renew", authpkg.ActionUpdate, "task", id)
 	reg("POST /api/v1/tasks/{id}/attention", authpkg.ActionUpdate, "task", id)
 	reg("GET /api/v1/tasks/{id}/attention", authpkg.ActionGet, "task", id)
+	// Task-scope attention resolve (U4-4): the human decision surface.
+	// The gateway forward (taskforge.Gateway handler) targets the service
+	// internal resolve endpoint and preserves the caller claims, so the
+	// service-side human-actor requirement is enforced end to end.
+	reg("POST /api/v1/tasks/{id}/attention/resolve", authpkg.ActionUpdate, "task", id)
 	reg("POST /api/v1/tasks/{id}/reviews", authpkg.ActionUpdate, "task", id)
 	reg("GET /api/v1/tasks/{id}/reviews", authpkg.ActionGet, "task", id)
 	// restore is a sensitive action gated by the approvals surface; the
