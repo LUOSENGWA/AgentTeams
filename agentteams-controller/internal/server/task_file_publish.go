@@ -159,7 +159,6 @@ func (h *ProjectHandler) PublishTaskFile(w http.ResponseWriter, r *http.Request)
 			return
 		}
 
-<<<<<<< HEAD
 		// A CLI submit retry may repeat uploads after its first candidate was
 		// committed. Return the exact registered content without changing heads.
 		if status == "submitted" {
@@ -171,8 +170,6 @@ func (h *ProjectHandler) PublishTaskFile(w http.ResponseWriter, r *http.Request)
 			return
 		}
 
-=======
->>>>>>> 2a37cd373 (fix: separate task artifact publication identity from content)
 		commit, commitOK := h.oss.(conditionalWriter)
 		if !commitOK {
 			writeError(w, 503, "conditional artifact storage required")
