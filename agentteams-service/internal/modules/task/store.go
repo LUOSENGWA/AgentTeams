@@ -226,6 +226,15 @@ func (s *Store) Create(ctx context.Context, t *Task, a Actor) (*Task, error) {
 		if err != nil {
 			return fmt.Errorf("task: create %q: %w", t.ID, err)
 		}
+
+		// F2 (U6 lazy generation): the first task created for a project
+		// dispatch team gets its workstream instance in the same
+		// transaction (C9: the partition key is the A1 team_id field).
+		if t.ProjectUID != "" && t.TeamID != "" {
+			if _, err := ensureWorkstreamInstanceTx(ctx, tx, t.ProjectUID, t.TeamID, a, now); err != nil {
+				return fmt.Errorf("task: create %q: %w", t.ID, err)
+			}
+		}
 		if err := insertEvent(ctx, tx, t, "", t.Status, "task.created", Action("create"), a, "", now); err != nil {
 			return err
 		}

@@ -44,19 +44,26 @@ func TestWorkflowImport(t *testing.T) {
 	if !rep.InstanceCreated || rep.Tasks != 3 || rep.Nodes != 3 || rep.Edges != 2 || rep.Skipped != 1 {
 		t.Fatalf("report = %+v", rep)
 	}
+	// F2: a legacy project with an owner team backfills the workstream
+	// instance + subworkflow aggregation node in the same import.
+	if !rep.WorkstreamCreated {
+		t.Fatalf("report = %+v, want WorkstreamCreated", rep)
+	}
 
 	view, err := s.GetProjectWorkflow(ctx, uid)
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}
-	if view.Status != "active" || len(view.Nodes) != 3 || len(view.Edges) != 2 {
+	if view.Status != "active" || len(view.Nodes) != 4 || len(view.Edges) != 2 {
 		t.Fatalf("view = %+v", view)
 	}
 	statuses := map[string]string{}
 	for _, n := range view.Nodes {
 		statuses[n.NodeKey] = n.Status
 	}
-	if statuses["w1"] != "planned" || statuses["w2"] != "assigned" || statuses["w3"] != "submitted" {
+	// The subworkflow aggregation node derives pending (the workstream
+	// instance carries no task nodes yet).
+	if statuses["w1"] != "planned" || statuses["w2"] != "assigned" || statuses["w3"] != "submitted" || statuses["team-team-a"] != "pending" {
 		t.Fatalf("node statuses = %v", statuses)
 	}
 
@@ -67,6 +74,9 @@ func TestWorkflowImport(t *testing.T) {
 	}
 	if rep2.InstanceCreated || rep2.Nodes != 3 || rep2.Edges != 2 {
 		t.Fatalf("reimport report = %+v", rep2)
+	}
+	if rep2.WorkstreamCreated {
+		t.Fatalf("reimport created a second workstream: %+v", rep2)
 	}
 	var events int
 	if err := work.QueryRowContext(ctx, "SELECT COUNT(*) FROM workflow_events WHERE instance_id = ?", rep.InstanceID).Scan(&events); err != nil {

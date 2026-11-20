@@ -24,6 +24,9 @@ type WorkflowImportReport struct {
 	Nodes           int
 	Edges           int
 	Skipped         int
+	// WorkstreamCreated is true when this import backfilled the
+	// owner-team workstream instance (F2 U6).
+	WorkstreamCreated bool
 }
 
 var legacyStatusToState = map[string]State{
@@ -155,6 +158,24 @@ func (s *Store) importProjectWorkflow(ctx context.Context, projectUID string, le
 			}
 		}
 
+
+		// F2 (U6 import backfill): the legacy dispatch team is the project
+		// owner team (0044 backfill vocabulary); backfill its workstream
+		// instance + subworkflow aggregation node in the same transaction.
+		var ownerTeam string
+		if err := tx.QueryRowContext(ctx, "SELECT COALESCE(owner_team_id, '') FROM projects WHERE project_uid = ?", uid).Scan(&ownerTeam); err != nil {
+			return fmt.Errorf("task: import workflow owner team: %w", err)
+		}
+		if ownerTeam != "" {
+			wsRep, err := ensureWorkstreamInstanceTx(ctx, tx, uid, ownerTeam, a, now)
+			if err != nil {
+				return err
+			}
+			if wsRep.Created {
+				rep.WorkstreamCreated = true
+			}
+		}
+
 		if rep.InstanceCreated {
 			payload, _ := json.Marshal(rep)
 			if _, err := tx.ExecContext(ctx, "INSERT INTO workflow_events (event_id, project_uid, instance_id, seq, event_type, payload_json, source, created_at) VALUES (?, ?, ?, 1, 'imported', ?, 'imported', ?)",
@@ -273,7 +294,7 @@ func (s *Store) workflowInstanceForRead(ctx context.Context, projectUID, teamUID
 // resolved instance.
 func (s *Store) readProjectWorkflow(ctx context.Context, projectUID string, view *WorkflowView) (*WorkflowView, error) {
 	facts := WorkflowViewFacts{}
-	rows, err := s.DB.QueryContext(ctx, "SELECT node_key, title, status, COALESCE(task_id, ''), COALESCE(config_json, '') FROM workflow_nodes WHERE instance_id = ?", view.InstanceID)
+	rows, err := s.DB.QueryContext(ctx, "SELECT node_key, title, status, COALESCE(task_id, ''), COALESCE(config_json, ''), COALESCE(node_type, 'task'), COALESCE(child_instance_id, '') FROM workflow_nodes WHERE instance_id = ?", view.InstanceID)
 	if err != nil {
 		return nil, fmt.Errorf("task: get workflow nodes: %w", err)
 	}
@@ -284,9 +305,14 @@ func (s *Store) readProjectWorkflow(ctx context.Context, projectUID string, view
 	var nodeRows []nodeRow
 	for rows.Next() {
 		var n WorkflowNode
-		var config string
-		if err := rows.Scan(&n.NodeKey, &n.Title, &n.Status, &n.TaskID, &config); err != nil {
+		var config, nodeType, childID string
+		if err := rows.Scan(&n.NodeKey, &n.Title, &n.Status, &n.TaskID, &config, &nodeType, &childID); err != nil {
 			return nil, fmt.Errorf("task: scan workflow node: %w", err)
+		}
+		if nodeType == subworkflowNodeType && childID != "" {
+			// F2 aggregation: derive the workstream node status from the
+			// child instance's node statuses (16 section 10).
+			n.Status = s.aggregateWorkstreamStatus(ctx, childID)
 		}
 		view.Nodes = append(view.Nodes, n)
 		nf := viewNodeFacts{NodeKey: n.NodeKey, Title: n.Title, State: n.Status}

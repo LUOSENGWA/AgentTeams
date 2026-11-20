@@ -92,6 +92,8 @@ Regenerate with: go run ./cmd/gen-operations -module task
 | `workflow.template.publish` | POST | `/api/v1/workflows/templates/{tid}/publish` | publish/workflow | yes | Publish a template version (direct publish; definition bytes immutable) |
 | `workflow.template.upgrade` | POST | `/api/v1/workflows/{uid}/upgrade-template` | upgrade/workflow | yes | Explicitly re-pin the project instance to a new published template version |
 | `workflow.template.version.get` | GET | `/api/v1/workflows/templates/{tid}/versions/{v}` | get/workflow | no | Read one immutable template version definition (v=0 = current) |
+| `workflow.workstream.get` | GET | `/api/v1/workflows/{project_uid}/workstreams/{team_uid}` | get/workflow | no | Read one workstream instance with team-partition ACL (cross-team reads are 404) |
+| `workflow.workstream.list` | GET | `/api/v1/workflows/{project_uid}/workstreams` | list/workflow | no | List the project's workstream instances (team-partitioned by caller_team_uid; the owner team sees all) |
 
 ## Parameters
 
@@ -387,4 +389,15 @@ Regenerate with: go run ./cmd/gen-operations -module task
 
 - `tid` (path) (required) — Template id
 - `v` (path) (required) — Version number (0 = current)
+
+### workflow.workstream.get
+
+- `project_uid` (path) (required) — Project uid
+- `team_uid` (path) (required) — Dispatch team uid owning the workstream
+- `caller_team_uid` (query) — Caller team uid; must be the workstream team or the project owner team
+
+### workflow.workstream.list
+
+- `project_uid` (path) (required) — Project uid
+- `caller_team_uid` (query) — Caller team uid; team partition (owner team sees all, other teams see only their own)
 

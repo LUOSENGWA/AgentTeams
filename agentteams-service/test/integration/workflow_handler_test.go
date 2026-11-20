@@ -27,7 +27,9 @@ func TestWorkflowHTTPRoutes(t *testing.T) {
 	if code != http.StatusOK || body["status"] != "active" {
 		t.Fatalf("get = %d %v", code, body)
 	}
-	if nodes, _ := body["nodes"].([]any); len(nodes) != 3 {
+	// 4 nodes: the three legacy tasks plus the team-team-a subworkflow
+	// aggregation node (F2 import backfill).
+	if nodes, _ := body["nodes"].([]any); len(nodes) != 4 {
 		t.Fatalf("nodes = %v", body["nodes"])
 	}
 	if edges, _ := body["edges"].([]any); len(edges) != 2 {
