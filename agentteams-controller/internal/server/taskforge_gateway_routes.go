@@ -157,6 +157,10 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 		reg("GET /api/v1/imports/{id}", authpkg.ActionGet, "project", id)
 		reg("POST /api/v1/imports/{id}/rollback", authpkg.ActionDelete, "project", id)
 		reg("GET /api/v1/imports/{id}/conflicts", authpkg.ActionGet, "project", id)
+		// B27: MFGraph read surface (artifacts). Team-level project read
+		// gate; the service-side module proxy applies the MFGraph authz
+		// end to end (opaque backend path, no controller-side lookup).
+		reg("GET /api/v1/mfgraph/{rest...}", authpkg.ActionGet, "project", nil)
 		// B26: task checklist + review-gate + reopen (W2/W3 parity).
 		reg("POST /api/v1/tasks/{id}/checklist", authpkg.ActionUpdate, "task", id)
 		reg("GET /api/v1/tasks/{id}/checklist", authpkg.ActionGet, "task", id)
