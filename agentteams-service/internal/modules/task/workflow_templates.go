@@ -408,7 +408,10 @@ func (s *Store) InstantiateProjectWorkflow(ctx context.Context, projectUID, temp
 					report.InstanceID = instanceID
 					report.InstanceVersion = instanceVersion
 					report.Nodes, report.Edges, err = graphCounts(ctx, tx, instanceID)
-					return err
+					if err != nil {
+						return err
+					}
+					return linkProjectWorkflowInstance(ctx, tx, projectUID, instanceID)
 				}
 			}
 			if _, err := tx.ExecContext(ctx, "UPDATE workflow_instances SET template_id = ?, template_version = ?, version = version + 1, updated_at = ? WHERE instance_id = ?", templateID, version, now, instanceID); err != nil {
@@ -479,7 +482,7 @@ func (s *Store) InstantiateProjectWorkflow(ctx context.Context, projectUID, temp
 			return err
 		}
 		report.Changed = true
-		return nil
+		return linkProjectWorkflowInstance(ctx, tx, projectUID, instanceID)
 	})
 	if err != nil {
 		return nil, err
@@ -552,7 +555,7 @@ func (s *Store) UpgradeProjectWorkflowTemplate(ctx context.Context, projectUID, 
 		report.InstanceID = instanceID
 		report.InstanceVersion = instanceVersion + 1
 		report.Changed = true
-		return nil
+		return linkProjectWorkflowInstance(ctx, tx, projectUID, instanceID)
 	})
 	if err != nil {
 		return nil, err

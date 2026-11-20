@@ -1582,6 +1582,48 @@
    ]
   },
   {
+   "name": "workflow.workstream.events",
+   "group": "workflows",
+   "method": "GET",
+   "path": "/api/v1/workstreams/{project_uid}/{team_uid}/events",
+   "action": "list",
+   "kind": "workflow",
+   "audit": false,
+   "description": "Keyset-paginated workstream event timeline (B25: 16 section 4.9 workstream event read side); team-partition ACL, cross-team reads are 404",
+   "params": [
+    {
+     "name": "project_uid",
+     "in": "path",
+     "required": true,
+     "description": "Project uid"
+    },
+    {
+     "name": "team_uid",
+     "in": "path",
+     "required": true,
+     "description": "Dispatch team uid owning the workstream"
+    },
+    {
+     "name": "caller_team_uid",
+     "in": "query",
+     "required": false,
+     "description": "Caller team uid; must be the workstream team or the project owner team"
+    },
+    {
+     "name": "cursor",
+     "in": "query",
+     "required": false,
+     "description": "Keyset cursor: seq of the last received event"
+    },
+    {
+     "name": "limit",
+     "in": "query",
+     "required": false,
+     "description": "Page size (default 100, max 500)"
+    }
+   ]
+  },
+  {
    "name": "workflow.get",
    "group": "workflows",
    "method": "GET",

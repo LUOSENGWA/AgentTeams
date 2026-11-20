@@ -27,6 +27,11 @@ func TestEnsureWorkstreamInstance(t *testing.T) {
 			WillReturnResult(sqlmock.NewResult(1, 1))
 		mock.ExpectExec("INSERT INTO workflow_events.*'instantiated'").
 			WillReturnResult(sqlmock.NewResult(2, 1))
+		// B25 (16 §4.9): the projects row is linked to the default instance in
+		// the same transaction, before the workstream section runs (generated
+		// instance id → no arg assertion).
+		mock.ExpectExec("UPDATE projects SET workflow_instance_id").
+			WillReturnResult(sqlmock.NewResult(2, 1))
 		mock.ExpectQuery("scope = \\? AND team_uid").
 			WithArgs("p1", "workstream", "team-a", "team-team-a").
 			WillReturnError(sql.ErrNoRows)
@@ -59,6 +64,11 @@ func TestEnsureWorkstreamInstance(t *testing.T) {
 		mock.ExpectQuery("SELECT instance_id FROM workflow_instances WHERE project_uid").
 			WithArgs("p1", "default").
 			WillReturnRows(sqlmock.NewRows([]string{"instance_id"}).AddRow("pi1"))
+		// B25 (16 §4.9): idempotent path re-asserts the projects link before
+		// the workstream section.
+		mock.ExpectExec("UPDATE projects SET workflow_instance_id").
+			WithArgs("pi1", "p1", "pi1").
+			WillReturnResult(sqlmock.NewResult(1, 1))
 		mock.ExpectQuery("scope = \\? AND team_uid").
 			WithArgs("p1", "workstream", "team-a", "team-team-a").
 			WillReturnRows(sqlmock.NewRows([]string{"instance_id"}).AddRow("ws1"))
@@ -301,6 +311,11 @@ func TestCreateLazyWorkstream(t *testing.T) {
 	mock.ExpectQuery("SELECT instance_id FROM workflow_instances WHERE project_uid").
 		WithArgs("p1", "default").
 		WillReturnRows(sqlmock.NewRows([]string{"instance_id"}).AddRow("pi1"))
+	// B25 (16 §4.9): the projects row carries the default instance link in
+	// the same transaction, before the workstream section runs.
+	mock.ExpectExec("UPDATE projects SET workflow_instance_id").
+		WithArgs("pi1", "p1", "pi1").
+		WillReturnResult(sqlmock.NewResult(4, 1))
 	// The workstream does not exist yet: create it + event + node.
 	mock.ExpectQuery("scope = \\? AND team_uid").
 		WithArgs("p1", "workstream", "team-a", "team-team-a").

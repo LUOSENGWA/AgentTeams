@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -32,7 +33,14 @@ type TaskImportReport struct {
 // tuple comes from legacyOwnerScope, the same single source as the workflow
 // phase.
 func (s *Store) ImportProjectTasks(ctx context.Context, projectUID string, legacy map[string]any, a Actor) (*TaskImportReport, error) {
-	return s.importProjectTasks(ctx, projectUID, legacy, a, "", true)
+	// B25 (16 §4.9): stamp the project main instance onto the imported rows
+	// when one exists (the /sync flow creates it in the workflow phase first;
+	// a standalone import of a fresh project has none yet and stays NULL).
+	instanceID := ""
+	if err := s.DB.QueryRowContext(ctx, "SELECT instance_id FROM workflow_instances WHERE project_uid = ? AND scope = 'project' AND instance_key = 'default'", projectUID).Scan(&instanceID); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("task: import tasks instance lookup: %w", err)
+	}
+	return s.importProjectTasks(ctx, projectUID, legacy, a, "", true, instanceID)
 }
 
 // importProjectTasks is the internal form. batchID non-empty enables the V10
@@ -40,7 +48,10 @@ func (s *Store) ImportProjectTasks(ctx context.Context, projectUID string, legac
 // non-empty means this call owns the projects row (standalone entry points);
 // the legacy batch flow passes false because the workflow phase already
 // ensured and converged the row for the whole import.
-func (s *Store) importProjectTasks(ctx context.Context, projectUID string, legacy map[string]any, a Actor, batchID string, ensure bool) (*TaskImportReport, error) {
+// workflowInstanceID (B25, 16 §4.9) is stamped onto every imported task
+// row (workflow_node_key = task id, the B11 convention) in the same
+// transaction; empty leaves the columns NULL (standalone task import).
+func (s *Store) importProjectTasks(ctx context.Context, projectUID string, legacy map[string]any, a Actor, batchID string, ensure bool, workflowInstanceID string) (*TaskImportReport, error) {
 	if strings.TrimSpace(projectUID) == "" {
 		return nil, invalidRequest("task: import tasks: project_uid is required")
 	}
@@ -86,8 +97,8 @@ func (s *Store) importProjectTasks(ctx context.Context, projectUID string, legac
 			if parentTaskID == "" {
 				parentTaskID = metaString(lt, "parentTaskId")
 			}
-			res, err := tx.ExecContext(ctx, "INSERT IGNORE INTO tasks (id, project_uid, parent_task_id, title, status, priority, assignee_type, assignee_id, creator_type, version, metadata_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 3, 'worker', ?, 'imported', 1, ?, ?, ?)",
-				id, uid, nullStr(parentTaskID), fallback(metaString(lt, "title"), id), string(status), nullStr(metaString(lt, "assigned_to")), meta, now, now)
+			res, err := tx.ExecContext(ctx, "INSERT IGNORE INTO tasks (id, project_uid, parent_task_id, title, status, priority, assignee_type, assignee_id, creator_type, version, metadata_json, workflow_instance_id, workflow_node_key, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 3, 'worker', ?, 'imported', 1, ?, ?, ?, ?, ?)",
+				id, uid, nullStr(parentTaskID), fallback(metaString(lt, "title"), id), string(status), nullStr(metaString(lt, "assigned_to")), meta, nullStr(workflowInstanceID), id, now, now)
 			if err != nil {
 				return fmt.Errorf("task: import task %q: %w", id, err)
 			}

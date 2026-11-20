@@ -114,6 +114,9 @@ func ensureWorkstreamInstanceTx(ctx context.Context, tx *sql.Tx, projectUID, tea
 		return nil, fmt.Errorf("task: workstream project instance lookup: %w", err)
 	}
 	rep.ProjectInstanceID = instanceID
+	if err := linkProjectWorkflowInstance(ctx, tx, projectUID, instanceID); err != nil {
+		return nil, err
+	}
 
 	// 2. The workstream instance (unique per project + team via
 	// uk_workflow_instance on (project_uid, scope, team_uid_key, instance_key)).
