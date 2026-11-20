@@ -36,6 +36,7 @@ func taskForgeClaims(c *authpkg.CallerIdentity, r *http.Request, audience string
 		ProjectUID: projectUID, Audience: audience,
 		RequestID: r.Header.Get("X-Request-Id"), TraceID: r.Header.Get("X-Trace-Id"),
 		IssuedAt: time.Now().Unix(),
+		Human: c.HumanPermissionLevel > 0,
 	}
 }
 

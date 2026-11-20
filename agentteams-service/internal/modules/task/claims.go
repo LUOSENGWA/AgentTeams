@@ -25,10 +25,20 @@ type Claims struct {
 	TraceID    string
 	TokenJTI   string
 	IssuedAt   int64
+	// Human mirrors the controller's X-Atf-Human attestation (privileged
+	// human caller: Human CR permissionLevel 1). Signed in the v2
+	// canonical; false keeps the legacy canonical byte-identical so
+	// mixed-version rollouts keep validating.
+	Human bool
 }
 
-// Canonical is the signed byte string (v1 line format).
+// Canonical is the signed byte string (v1 line format; v2 when the
+// privileged-human attestation is present).
 func (c Claims) Canonical() string {
+	if c.Human {
+		return fmt.Sprintf("v2\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%d\ntrue",
+			c.ActorType, c.ActorID, c.OnBehalfOf, c.TeamID, c.RequestID, c.TraceID, c.TokenJTI, c.IssuedAt)
+	}
 	return fmt.Sprintf("v1\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%d",
 		c.ActorType, c.ActorID, c.OnBehalfOf, c.TeamID, c.RequestID, c.TraceID, c.TokenJTI, c.IssuedAt)
 }
@@ -62,6 +72,7 @@ func ClaimsFromHeader(secret string, now time.Time, h http.Header) (Claims, erro
 		TraceID:    h.Get("X-Trace-Id"),
 		TokenJTI:   h.Get("X-Atf-Token-Jti"),
 		IssuedAt:   issued,
+		Human:      h.Get("X-Atf-Human") == "1",
 	}
 	if strings.ContainsAny(c.ActorType+c.ActorID+c.OnBehalfOf+c.TeamID+c.RequestID+c.TraceID+c.TokenJTI, "\r\n") {
 		return Claims{}, fmt.Errorf("%w: newline in claims", ErrClaims)

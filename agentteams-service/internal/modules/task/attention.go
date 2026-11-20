@@ -343,7 +343,11 @@ func (s *Store) RequestAttention(ctx context.Context, taskID string, req Attenti
 // A frozen task is released only by the approval close (the same absorbing
 // state invariant the request_attention close enforces).
 func (s *Store) ResolveAttention(ctx context.Context, taskID string, req ResolveAttentionRequest, a Actor) (*AttentionResult, error) {
-	if a.Type != "human" {
+	// A privileged human (Human CR permissionLevel 1) is RoleAdmin in the
+	// controller, so its claim arrives as Type=="system"; the signed Human
+	// attestation marks it as a real human for this gate. Raw admin/system
+	// tokens have Human==false and stay rejected.
+	if a.Type != "human" && !(a.Type == "system" && a.Human) {
 		return nil, ErrAttentionResolveRequiresHuman
 	}
 	resolution := strings.TrimSpace(req.Resolution)

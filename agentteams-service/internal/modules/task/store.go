@@ -98,6 +98,10 @@ type Actor struct {
 	RequestID      string
 	TokenJTI       string
 	Client         string
+	// Human is the controller's privileged-human attestation (Human CR
+	// permissionLevel 1, signed in the claims). Human-gated writes accept
+	// Type=="human" or (Type=="system" && Human).
+	Human bool
 }
 
 // ListQuery filters List.
