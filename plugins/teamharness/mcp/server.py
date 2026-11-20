@@ -31,7 +31,7 @@ from mcp.artifact import filesync, publish, sync
 
 from mcp.common import config, constants, errors, identity, io, payload, paths, refs, tool_schemas
 
-from mcp.lifecycle import checklist, review, review_context, signal_events, taskflow, transitions
+from mcp.lifecycle import review, review_context, signal_events, taskflow, transitions
 
 from mcp.project import flow, state
 
@@ -45,7 +45,7 @@ from mcp import roomflow_tool
 
 refs.register_modules((
     constants, tool_schemas, paths, config, io, payload, errors, identity,
-    transitions, signal_events, review, review_context, taskflow, checklist, state, flow,
+    transitions, signal_events, review, review_context, taskflow, state, flow,
     filesync, publish, sync, mention, matrix, rooms, notify, route,
     message, message_tool, roomflow_tool,
 ))
@@ -63,7 +63,6 @@ from mcp.common.task_cli import run as _task, schema as _task_schema
 from mcp.lifecycle.transitions import _append_transition_history, _assert_transition, _transition_actor
 from mcp.artifact.publish import _artifact
 from mcp.lifecycle.review_context import build_review_context
-from mcp.lifecycle.checklist import checklist as _checklist
 from mcp.lifecycle.taskflow import _taskflow
 from mcp.project.flow import _projectflow
 from mcp.room.rooms import _roomflow
@@ -182,8 +181,6 @@ def call_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str, A
         payload = _taskflow(args)
     elif name == "task":
         payload = _task(args)
-    elif name == "checklist":
-        payload = _checklist(args)
     elif name == "build_review_context":
         payload = build_review_context(args)
     else:
@@ -258,39 +255,6 @@ def _visible_tool_names() -> list[str]:
         return [name for name in TOOL_NAMES if name != "message"]
     return list(TOOL_NAMES)
 
-def _plugin_version() -> str:
-    """Version advertised in MCP initialize, read from the installed manifest.
-
-    The bundle root carries plugin.yaml; the QwenPaw adapter zip root carries
-    plugin.json. Keep this in sync with the bump checklist instead of
-    hard-coding the version in the server entry point.
-    """
-    root = Path(__file__).resolve().parents[1]
-    # Bundle layout: <root>/mcp/server.py + <root>/plugin.yaml.
-    # QwenPaw installed layout: <root>/teamharness/mcp/server.py +
-    # <root>/plugin.json, so the manifest sits one level above the code root.
-    for candidate in (root, root.parent):
-        plugin_json = candidate / "plugin.json"
-        try:
-            data = json.loads(plugin_json.read_text(encoding="utf-8"))
-            version = str(data.get("version") or "").strip()
-            if version:
-                return version
-        except (OSError, ValueError, TypeError):
-            pass
-        plugin_yaml = candidate / "plugin.yaml"
-        try:
-            for line in plugin_yaml.read_text(encoding="utf-8").splitlines():
-                stripped = line.strip()
-                if stripped.startswith("version:"):
-                    version = stripped.split(":", 1)[1].strip()
-                    if version:
-                        return version
-        except OSError:
-            pass
-    return "0.1.0"
-
-
 def _message_tool_blocked_for_runtime_role() -> bool:
     return _runtime_role() in MESSAGE_TOOL_BLOCKED_ROLES
 
@@ -310,7 +274,7 @@ def handle_request(request: dict[str, Any]) -> dict[str, Any] | None:
     if method == "initialize":
         result = {
             "protocolVersion": "2024-11-05",
-            "serverInfo": {"name": "teamharness", "version": _plugin_version()},
+            "serverInfo": {"name": "teamharness", "version": "0.1.0"},
             "capabilities": {"tools": {}},
         }
     elif method == "tools/list":
