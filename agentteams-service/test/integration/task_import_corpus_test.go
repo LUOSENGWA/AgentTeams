@@ -102,6 +102,31 @@ func TestLegacyCorpusSampleSet(t *testing.T) {
 	}
 }
 
+// corpusStatusDist mirrors import_tasks.go: every task entry with a
+// non-empty task_id lands exactly once (INSERT IGNORE, first occurrence
+// wins) with the mapped status (MapLegacyStatus; unknown raw status maps to
+// planned, the same default the importer applies). It is the corpus-side
+// ground truth for the C8 reconciliation diff table (16 §10 L584).
+func corpusStatusDist(meta map[string]any) map[string]int {
+	dist := map[string]int{}
+	seen := map[string]bool{}
+	arr, _ := meta["tasks"].([]any)
+	for _, item := range arr {
+		tm, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		id, _ := tm["task_id"].(string)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		raw, _ := tm["status"].(string)
+		dist[string(task.MapLegacyStatus(raw))]++
+	}
+	return dist
+}
+
 // TestLegacyCorpusDirectory is the full-corpus regression harness: point
 // AGENTTEAMS_LEGACY_CORPUS at an exported shared/ tree and every project
 // meta.json is imported; the test fails on a panic or an import that
@@ -148,6 +173,10 @@ func TestLegacyCorpusDirectory(t *testing.T) {
 		// dual-write share (batch total minus the task-phase count).
 		Conflicts        int `json:"conflicts"`
 		ProjectConflicts int `json:"project_conflicts,omitempty"`
+		// C8 reconciliation (16 §10 L584): the corpus-side ground truth for
+		// this file, compared against the DB in the post-import diff table.
+		UID        string         `json:"project_uid,omitempty"`
+		StatusDist map[string]int `json:"expect_status_dist,omitempty"`
 	}
 	category := func(path string) string {
 		rel, err := filepath.Rel(dir, path)
@@ -216,8 +245,19 @@ func TestLegacyCorpusDirectory(t *testing.T) {
 		if report.Tasks != nil {
 			res.ProjectConflicts = report.Conflicts - report.Tasks.Conflicts
 		}
+		if report.Reconciliation != nil && !report.Reconciliation.OK {
+			// V12 pre/post count check failed: the file imported but the DB
+			// does not match the report - count it as a reconciliation failure.
+			t.Logf("import %d (%s): V12 reconciliation not OK: %+v", i, rel, report.Reconciliation)
+			res.Error = "V12 reconciliation not OK"
+			failed++
+			results = append(results, res)
+			continue
+		}
 		conflicts += res.Conflicts
 		projectConflicts += res.ProjectConflicts
+		res.UID = uid
+		res.StatusDist = corpusStatusDist(meta)
 		imported++
 		results = append(results, res)
 	}
@@ -231,7 +271,72 @@ func TestLegacyCorpusDirectory(t *testing.T) {
 	if imported == 0 {
 		t.Fatalf("imported 0 of %d", len(files))
 	}
+	// C8 (16 §10 L584) corpus-scale reconciliation: every imported project
+	// must match its corpus meta exactly - task count, status distribution
+	// and the task.created import events. The diff table below is the 差异表;
+	// it must end empty (zero diff).
+	type diffRow struct {
+		file string
+		what string
+		want int
+		got  int
+	}
+	var diffs []diffRow
+	reconProjects, reconTasks, reconEvents := 0, 0, 0
+	for _, res := range results {
+		if !res.OK {
+			continue
+		}
+		reconProjects++
+		wantTotal := 0
+		for _, n := range res.StatusDist {
+			wantTotal += n
+		}
+		reconTasks += wantTotal
+		rows, err := s.DB.QueryContext(ctx, "SELECT status, COUNT(*) FROM tasks WHERE project_uid = ? GROUP BY status", res.UID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gotDist := map[string]int{}
+		gotTotal := 0
+		for rows.Next() {
+			var st string
+			var n int
+			if err := rows.Scan(&st, &n); err != nil {
+				rows.Close()
+				t.Fatal(err)
+			}
+			gotDist[st] = n
+			gotTotal += n
+		}
+		rows.Close()
+		if gotTotal != wantTotal {
+			diffs = append(diffs, diffRow{res.Path, "tasks_total", wantTotal, gotTotal})
+		}
+		for st, want := range res.StatusDist {
+			if got := gotDist[st]; got != want {
+				diffs = append(diffs, diffRow{res.Path, "status:" + st, want, got})
+			}
+		}
+		for st, got := range gotDist {
+			if want := res.StatusDist[st]; want != got {
+				diffs = append(diffs, diffRow{res.Path, "status:" + st, want, got})
+			}
+		}
+		var ev int
+		if err := s.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM task_events WHERE project_uid = ? AND kind = 'task.created' AND source = 'imported'", res.UID).Scan(&ev); err != nil {
+			t.Fatal(err)
+		}
+		reconEvents += ev
+		if ev != res.Inserted {
+			diffs = append(diffs, diffRow{res.Path, "task_created_events", res.Inserted, ev})
+		}
+	}
+	if len(diffs) > 0 {
+		t.Fatalf("C8 reconciliation diff table non-empty: %d rows (projects=%d tasks=%d created_events=%d): %+v", len(diffs), reconProjects, reconTasks, reconEvents, diffs)
+	}
 	t.Logf("corpus: %d files, %d imported, %d failed, %d conflicts (%d project-level dual-write)", len(files), imported, failed, conflicts, projectConflicts)
+	t.Logf("C8 reconciliation: %d projects / %d tasks / %d created events, diff rows = 0", reconProjects, reconTasks, reconEvents)
 	if out := os.Getenv("AGENTTEAMS_LEGACY_CORPUS_REPORT"); out != "" {
 		summary := map[string]any{
 			"corpus":            dir,
@@ -240,7 +345,13 @@ func TestLegacyCorpusDirectory(t *testing.T) {
 			"failed":            failed,
 			"conflicts":         conflicts,
 			"project_conflicts": projectConflicts,
-			"results":           results,
+			"reconciliation": map[string]any{
+				"projects":       reconProjects,
+				"tasks":          reconTasks,
+				"created_events": reconEvents,
+				"diff_rows":      len(diffs),
+			},
+			"results": results,
 		}
 		data, err := json.MarshalIndent(summary, "", "  ")
 		if err != nil {
