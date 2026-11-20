@@ -410,7 +410,9 @@ func LoadConfig() *Config {
 		TaskForgeDualWrite:         envBoolDefault("AGENTTEAMS_TASKFORGE_DUAL_WRITE", false),
 		TaskForgeRoutesCutover:     envBoolDefault("AGENTTEAMS_TASKFORGE_ROUTES_CUTOVER", false),
 		TaskForgeReadCutover:       envBoolDefault("AGENTTEAMS_TASKFORGE_READ_CUTOVER", false),
-		TaskForgeMetaCutover:     envBoolDefault("AGENTTEAMS_TASKFORGE_META_CUTOVER", false),
+		TaskForgeMetaCutover:       envBoolDefault("AGENTTEAMS_TASKFORGE_META_CUTOVER", false),
+		TaskForgeDualWriteRequired: envBoolDefault("AGENTTEAMS_TASKFORGE_DUAL_WRITE_REQUIRED", false),
+		TaskForgeStopMetaWrites:    envBoolDefault("AGENTTEAMS_TASKFORGE_STOP_META_WRITES", false),
 
 		GatewayProvider: envOrDefault("AGENTTEAMS_GATEWAY_PROVIDER", "higress"),
 		StorageProvider: envOrDefault("AGENTTEAMS_STORAGE_PROVIDER", "minio"),
