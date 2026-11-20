@@ -167,6 +167,10 @@ type templateNode struct {
 	NodeKey string `json:"node_key"`
 	Title   string `json:"title"`
 	Kind    string `json:"kind"`
+	// Config is the node gate config (C5, 16 §4.7): e.g.
+	// {"quorum": 2, "roles": ["owner","admin"]} for approval nodes.
+	// Empty/absent means {} at instantiation.
+	Config json.RawMessage `json:"config"`
 }
 
 type templateEdge struct {
@@ -189,6 +193,9 @@ type nodeFact struct {
 	Key   string `json:"node_key"`
 	Type  string `json:"node_type"`
 	Title string `json:"title"`
+	// Config is the normalized config_json (see normalizeNodeConfig) so
+	// config-only template changes are detected by graphDigest (C5).
+	Config json.RawMessage `json:"config"`
 }
 
 type edgeFact struct {
@@ -196,8 +203,33 @@ type edgeFact struct {
 	To   string `json:"to"`
 }
 
+// normalizeNodeConfig canonicalizes a node config_json for digest
+// comparison: empty / whitespace / JSON null becomes {}, otherwise the
+// JSON value is unmarshaled and re-marshaled (object keys sorted,
+// whitespace removed) so formatting jitter — including MySQL JSON column
+// re-rendering — does not change the graph digest (C5, 16 §4.7). Non-JSON
+// bytes are compared trimmed-raw as a best effort (the column is
+// JSON-typed, so a live schema cannot hold invalid JSON).
+func normalizeNodeConfig(b []byte) []byte {
+	s := strings.TrimSpace(string(b))
+	if s == "" || s == "null" {
+		return []byte("{}")
+	}
+	var v any
+	if err := json.Unmarshal([]byte(s), &v); err != nil {
+		return []byte(s)
+	}
+	out, err := json.Marshal(v)
+	if err != nil {
+		return []byte(s)
+	}
+	return out
+}
+
 // graphDigest digests the node/edge facts of one graph (sorted), so the
 // template definition and the stored instance graph compare byte-stable.
+// Node facts carry the normalized config_json (C5): a config-only template
+// change changes the digest.
 func graphDigest(nodes []nodeFact, edges []edgeFact) string {
 	// Normalize nil vs empty slices: json.Marshal renders them as null
 	// vs [] and the digests would diverge for an empty graph.
@@ -229,7 +261,7 @@ func templateGraphFacts(g *templateGraph) ([]nodeFact, []edgeFact) {
 		if title == "" {
 			title = tn.NodeKey
 		}
-		nodes = append(nodes, nodeFact{Key: tn.NodeKey, Type: kind, Title: title})
+		nodes = append(nodes, nodeFact{Key: tn.NodeKey, Type: kind, Title: title, Config: normalizeNodeConfig(tn.Config)})
 	}
 	edges := make([]edgeFact, 0, len(g.Edges))
 	for _, te := range g.Edges {
@@ -256,17 +288,19 @@ func graphCounts(ctx context.Context, tx *sql.Tx, instanceID string) (int, int, 
 // storedGraphFacts reads the node/edge facts of one instance (same shape
 // as templateGraphFacts) for digest comparison.
 func storedGraphFacts(ctx context.Context, tx *sql.Tx, instanceID string) ([]nodeFact, []edgeFact, error) {
-	rows, err := tx.QueryContext(ctx, "SELECT node_key, node_type, title FROM workflow_nodes WHERE instance_id = ? ORDER BY node_key", instanceID)
+	rows, err := tx.QueryContext(ctx, "SELECT node_key, node_type, title, config_json FROM workflow_nodes WHERE instance_id = ? ORDER BY node_key", instanceID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("task: instance graph read: %w", err)
 	}
 	var nodes []nodeFact
 	for rows.Next() {
 		var n nodeFact
-		if err := rows.Scan(&n.Key, &n.Type, &n.Title); err != nil {
+		var cfg []byte
+		if err := rows.Scan(&n.Key, &n.Type, &n.Title, &cfg); err != nil {
 			rows.Close()
 			return nil, nil, err
 		}
+		n.Config = normalizeNodeConfig(cfg)
 		nodes = append(nodes, n)
 	}
 	if err := rows.Err(); err != nil {
@@ -396,8 +430,11 @@ func (s *Store) InstantiateProjectWorkflow(ctx context.Context, projectUID, temp
 			if title == "" {
 				title = tn.NodeKey
 			}
-			if _, err := tx.ExecContext(ctx, "INSERT INTO workflow_nodes (instance_id, node_key, node_type, title, status, task_id, config_json, updated_at, version) VALUES (?, ?, ?, ?, 'planned', NULL, '{}', ?, 1)",
-				instanceID, tn.NodeKey, kind, title, now); err != nil {
+			// The node config (gate config, C5 §4.7) is written as-is; empty
+			// → '{}' so config_json is never NULL on instantiate-created rows.
+			cfg := normalizeNodeConfig(tn.Config)
+			if _, err := tx.ExecContext(ctx, "INSERT INTO workflow_nodes (instance_id, node_key, node_type, title, status, task_id, config_json, updated_at, version) VALUES (?, ?, ?, ?, 'planned', NULL, ?, ?, 1)",
+				instanceID, tn.NodeKey, kind, title, cfg, now); err != nil {
 				return fmt.Errorf("task: instantiate node: %w", err)
 			}
 		}

@@ -32,6 +32,14 @@ var (
 	ErrLeaseHeld = errors.New("task: lease held by another holder")
 	// ErrLeaseExpired marks a submit from an expired lease.
 	ErrLeaseExpired = errors.New("task: lease expired")
+	// ErrApprovalSettled marks a decision on an approval node that is not
+	// pending/in_progress: the node is missing, not an approval node, or
+	// already settled (completed/blocked/cancelled) (C5, 16 §10 L582).
+	ErrApprovalSettled = errors.New("task: approval node already settled")
+	// ErrApprovalDuplicate marks a repeated decision on the same request:
+	// 0054 uk_workflow_approval(instance_id, node_key, reviewer_uid,
+	// request_id) rejects the second insert (1062) (C5, 16 §4.7).
+	ErrApprovalDuplicate = errors.New("task: duplicate workflow approval decision")
 )
 
 // Task is the business row read and written by the store.

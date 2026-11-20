@@ -533,6 +533,10 @@ func writeTaskError(w http.ResponseWriter, err error) {
 		status, code = http.StatusConflict, "review_not_configured"
 	case errors.Is(err, ErrReviewSettled):
 		status, code = http.StatusConflict, "review_settled"
+	case errors.Is(err, ErrApprovalSettled):
+		status, code = http.StatusConflict, "approval_settled"
+	case errors.Is(err, ErrApprovalDuplicate):
+		status, code = http.StatusConflict, "approval_duplicate"
 	case errors.Is(err, ErrReviewDuplicate):
 		status, code = http.StatusConflict, "review_duplicate_vote"
 	case errors.Is(err, ErrReviewEscalated):
@@ -942,12 +946,14 @@ func (h *Handler) decideApproval(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	a, err := h.Store.DecideWorkflowApproval(r.Context(), r.PathValue("uid"), instanceID, body.NodeKey, actorOf(r).ID, body.Decision, body.Comment)
+	// CallerFromRequest carries ActorID/OnBehalfOfID/TeamUID for the gate
+	// ACL evaluation (C5); the store re-derives the reviewer identity.
+	a, err := h.Store.DecideWorkflowApproval(r.Context(), r.PathValue("uid"), instanceID, body.NodeKey, CallerFromRequest(r), body.Decision, body.Comment, actorOf(r).RequestID)
 	if err != nil {
 		writeTaskError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"approval_id": a.ApprovalID, "node_key": a.NodeKey, "decision": a.Decision})
+	writeJSON(w, http.StatusOK, map[string]any{"approval_id": a.ApprovalID, "node_key": a.NodeKey, "decision": a.Decision, "node_status": a.NodeStatus})
 }
 
 func (h *Handler) listApprovals(w http.ResponseWriter, r *http.Request) {
