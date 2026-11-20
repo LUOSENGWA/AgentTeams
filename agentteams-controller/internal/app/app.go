@@ -793,6 +793,8 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		SignalOutbox:               signalOutbox,
 		WorkflowRead:               workflowRead,
 		TaskForgeRoutesCutover:     a.cfg.TaskForgeRoutesCutover,
+		TaskForgeDualWriteRequired: a.cfg.TaskForgeDualWriteRequired,
+		TaskForgeStopMetaWrites:    a.cfg.TaskForgeStopMetaWrites,
 		WorkerEnvBuilder:           a.envBuilder,
 		GatewayURL:                 a.cfg.WorkerEnv.AIGatewayURL,
 		DefaultWorkerRuntime:       a.cfg.DefaultWorkerRuntime,
