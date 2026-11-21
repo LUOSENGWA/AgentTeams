@@ -1368,16 +1368,18 @@ def test_sync_project_degrades_on_removed_write_endpoint(
 
     assert server.sync._sync_project(_arguments(workspace, "noop"), project_id) is True
     assert storage.commit_calls == 1
-    # The degradation is a full directory push (meta.json included) — the
-    # conditional path's exclusion-free push mirrors the local meta into the
-    # store.
-    dir_pushes = [
+    # The degradation is a full directory push (meta.json included). The
+    # conditional path's exclusion push goes out first — the registry miss
+    # is only knowable after the commit attempt — so exactly one
+    # UNCONDITIONAL push must carry the meta into the store.
+    unconditional = [
         call
         for call in storage.calls
-        if call.get("action") == "push" and call.get("path") == f"shared/projects/{project_id}"
+        if call.get("action") == "push"
+        and call.get("path") == f"shared/projects/{project_id}"
+        and "exclude" not in call
     ]
-    assert len(dir_pushes) == 1
-    assert "exclude" not in dir_pushes[0]
+    assert len(unconditional) == 1
     assert storage.remote[meta_path].get("progress") == 0.9
 
 
