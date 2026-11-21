@@ -103,7 +103,7 @@ type Config struct {
 	// TaskForgeDualWriteRequired makes the W2 mirror a precondition of a
 	// project meta write (W4 write cutover).
 	TaskForgeDualWriteRequired bool
-	// TaskForgeStopMetaWrites freezes project and task meta writes (W5 stop window).
+	// TaskForgeStopMetaWrites freezes task meta commits (W5 stop window, U4-1).
 	TaskForgeStopMetaWrites bool
 
 	// Provider selection (driven by Helm values)

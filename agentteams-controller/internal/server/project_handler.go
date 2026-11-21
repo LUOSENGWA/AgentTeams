@@ -59,6 +59,12 @@ type ProjectHandler struct {
 	// U4-3 meta cutover (nil reader = legacy behavior).
 	taskForgeReader        TaskForgeReader
 	taskForgeClaimsAudience string
+
+	// stopMetaWrites is the W5 stop window (U4-1): while the task module is
+	// the write authority, PutTaskMeta refuses every commit with
+	// 409/meta_writes_stopped. This line has no legacy project-meta PUT, so
+	// the flag only governs the task-meta commit path.
+	stopMetaWrites bool
 	recovery      *TaskRecoveryHandler // task-scoped Worker recovery fence (#1651)
 }
 // TaskSyncSnapshot is the project/task mirror image of one committed meta
@@ -220,6 +226,17 @@ func (h *ProjectHandler) SetTaskForgeReader(r TaskForgeReader, claimsAudience st
 	h.taskForgeReader = r
 	h.taskForgeClaimsAudience = claimsAudience
 }
+// SetStopMetaWrites enables the W5 stop window on task meta commits (U4-1).
+func (h *ProjectHandler) SetStopMetaWrites(stop bool) { h.stopMetaWrites = stop }
+
+// SetMetaWritePolicy is the W5 policy setter kept for compatibility with the
+// U4-1 test surface. This line has no W2 dual-write mirror, so
+// dualWriteRequired is accepted and ignored.
+func (h *ProjectHandler) SetMetaWritePolicy(dualWriteRequired, stopMetaWrites bool) {
+	_ = dualWriteRequired
+	h.stopMetaWrites = stopMetaWrites
+}
+
 // NewProjectHandler creates a handler reading project state from object storage.
 func NewProjectHandler(c client.Client, namespace string, o oss.StorageClient, m ...matrix.Client) *ProjectHandler {
 	h := &ProjectHandler{client: c, configReader: c, namespace: namespace, oss: o}
