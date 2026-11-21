@@ -61,6 +61,12 @@ type ProjectHandler struct {
 	// U4-3 meta cutover (nil reader = legacy behavior).
 	taskForgeReader         TaskForgeReader
 	taskForgeClaimsAudience string
+
+	// stopMetaWrites is the W5 stop window (U4-1): while the task module is
+	// the write authority, PutTaskMeta refuses every commit with
+	// 409/meta_writes_stopped. This line has no legacy project-meta PUT, so
+	// the flag only governs the task-meta commit path.
+	stopMetaWrites bool
 }
 
 // TaskSyncSnapshot is the project/task mirror image of one committed meta
@@ -222,6 +228,17 @@ type TaskForgeReader interface {
 func (h *ProjectHandler) SetTaskForgeReader(r TaskForgeReader, claimsAudience string) {
 	h.taskForgeReader = r
 	h.taskForgeClaimsAudience = claimsAudience
+}
+
+// SetStopMetaWrites enables the W5 stop window on task meta commits (U4-1).
+func (h *ProjectHandler) SetStopMetaWrites(stop bool) { h.stopMetaWrites = stop }
+
+// SetMetaWritePolicy is the W5 policy setter kept for compatibility with the
+// U4-1 test surface. This line has no W2 dual-write mirror, so
+// dualWriteRequired is accepted and ignored.
+func (h *ProjectHandler) SetMetaWritePolicy(dualWriteRequired, stopMetaWrites bool) {
+	_ = dualWriteRequired
+	h.stopMetaWrites = stopMetaWrites
 }
 
 // NewProjectHandler creates a handler reading project state from object storage.
@@ -470,7 +487,7 @@ type workflowResponse struct {
 	// the two are distinct rooms. omitempty: projects created before the
 	// TeamHarness write the field have no room yet, and consumers must treat
 	// absence as "no authoritative room" (honest fallback), not an error.
-	ProjectRoomID string              `json:"project_room_id,omitempty"`
+	ProjectRoomID string `json:"project_room_id,omitempty"`
 	// TasksDetail is populated only when ?includeTasks=true; otherwise it is
 	// omitted so the default workflow response stays lightweight.
 	TasksDetail []taskDetail `json:"tasks_detail,omitempty"`

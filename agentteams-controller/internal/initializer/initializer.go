@@ -58,7 +58,7 @@ type Config struct {
 	TuwunelURL                 string // internal Tuwunel URL, e.g. http://tuwunel:6167
 	ElementWebURL              string // internal Element Web URL (optional)
 
-	// Unified entry (D41): when enabled the initializer registers the single
+	// Unified entry: when enabled the initializer registers the single
 	// front door routes (/api -> service or controller, /dashboard) on the
 	// gateway so clients only need one AgentTeams address.
 	UnifiedEntryEnabled bool
@@ -448,13 +448,6 @@ func (i *Initializer) initGatewayRoutes(ctx context.Context) error {
 			Provider:   provider,
 		}); err != nil {
 			logger.Error(err, "failed to create AI route (non-fatal)")
-		}
-	}
-
-	// 5. Unified entry (D41): /api and /dashboard on the single gateway entry.
-	if i.Config.UnifiedEntryEnabled {
-		if err := i.initUnifiedEntryRoutes(ctx); err != nil {
-			logger.Error(err, "failed to initialize unified entry routes (non-fatal)")
 		}
 	}
 
