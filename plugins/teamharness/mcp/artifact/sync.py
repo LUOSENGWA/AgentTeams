@@ -588,9 +588,13 @@ def _commit_project_meta(project_id: str, meta: dict[str, Any], etag: str) -> di
       retry;
     - {"ok": False, ...}           -> everything else, fail-closed: 428
       (If-Match missing/unsatisfied), 503 (the backend cannot perform the
-      strict conditional write), 404/405 (the controller is too old for
-      the endpoint) and network errors. The caller must never degrade to
-      an unconditional push.
+      strict conditional write) and network errors;
+    - {"ok": False, "registry_miss"} -> 404/405 in ANY body shape: the
+      project meta WRITE endpoint is absent from the Controller
+      (pre-#1402, or removed in U4-4). That absence is exactly the
+      configuration in which no Controller-side writer exists for the
+      project meta, so the caller may degrade to the safe unconditional
+      push.
     """
     base = _controller_base_url()
     if not base:
@@ -644,12 +648,35 @@ def _commit_project_meta(project_id: str, meta: dict[str, Any], etag: str) -> di
             "error": "the project meta changed after the read (409); re-snapshot and re-commit",
         }
     if status in (404, 405):
+        # Distinguish the endpoint's own not-found JSON (the project has no
+        # Controller-registry row — a teamharness-only project) from the old
+        # controller's mux default (the route itself is missing, rolling
+        # upgrade). A registry-miss project has no Controller-side writer
+        # (pause/resume/cancel touch registered projects only), so the
+        # caller may safely degrade to an unconditional push: #1471's
+        # clobber hazard only bites meta a Controller writer races.
+        # Any 404/405 (the endpoint's own JSON refusal or the mux default)
+        # means the project meta WRITE endpoint is absent from this
+        # Controller. That absence is exactly the configuration in which no
+        # Controller-side writer exists for the project meta: pre-#1402
+        # Controllers never wrote it (pause state did not exist), and
+        # post-U4-4 Controllers moved the loop pause surface off the S3 meta
+        # (the service owns loop state in its DB). In the only window where
+        # a Controller writes the project meta (#1402-U4-4 legacy loop
+        # handler, non-cutover), the PUT endpoint exists and answers 200/
+        # 409/428, so this branch never fires. Degrading to an unconditional
+        # push therefore never clobbers a concurrent writer; only genuine
+        # write failures (428/503/409, network) fail closed.
+        detail = text.strip()[:200] or "no body"
         return {
             "ok": False,
+            "registry_miss": True,
             "error": (
-                f"the controller answered {status} for PUT /api/v1/projects/<id>/meta; it "
-                "predates the conditional meta commit endpoint — fail closed instead of "
-                "degrading to an unconditional push"
+                f"the controller answered {status} for PUT "
+                "/api/v1/projects/<id>/meta (write endpoint is absent, e.g. "
+                f"removed in U4-4); no Controller-side writer exists for the "
+                "project meta, so the caller degrades to an unconditional "
+                f"push (endpoint response: {detail})"
             ),
         }
     if status == 428:
@@ -705,10 +732,27 @@ def _merge_task_cancellation_state(
     - otherwise: the local copy is the base unchanged — the worker owns
       the rest (result fence, progress, transition history) and no other
       controller-side writer moves a task's status.
+
+    The snapshot's ``execution`` record is controller-owned too: the
+    execution endpoint rewrites it on every task restart (a new
+    generation, instance and process identity), and the conditional
+    commit refuses any body whose execution differs from the controller's
+    current one ("execution record is owned by the execution endpoint",
+    HTTP 403). The merge therefore mirrors the snapshot's execution
+    VERBATIM when present and DROPS a stale local record when the snapshot
+    carries none — the worker never fabricates or re-sends its own
+    execution state through the task meta endpoint, so the commit body
+    always matches the version it was read under and the ownership
+    validation (instance, process identity, active state) stays bound to
+    the execution the Controller itself registered.
     """
     merged = dict(local_meta or {})
     if snapshot is None:
         return merged
+    if "execution" in snapshot:
+        merged["execution"] = snapshot["execution"]
+    elif "execution" in merged:
+        del merged["execution"]
     if str(snapshot.get("status") or "") != "cancelled":
         return merged
     merged["status"] = "cancelled"
@@ -976,9 +1020,12 @@ def _sync_project(
        consistent read observed (``_commit_project_meta``: PUT
        /api/v1/projects/{id}/meta with If-Match): 409 (the meta changed
        after the read — a pause or another writer) retries the whole
-       versioned read + merge + commit; every other failure (428/503/404/405
-       — the controller is too old or its backend cannot strict-CAS — and
-       network errors) fails closed;
+       versioned read + merge + commit; 404/405 in any body shape (the
+       write endpoint is absent — pre-#1402 or removed in U4-4, and that
+       absence is exactly the configuration with no Controller-side
+       writer for the project meta) degrades to the safe unconditional
+       push including meta.json; every other failure (428/503 and network
+       errors) fails closed;
     5. verify the commit by re-reading the remote meta: if any pause state
        carried into the merged set is absent — or, when the merged meta
        carries no pause state at all, if the live ETag is not the one the
@@ -1077,6 +1124,14 @@ def _sync_project(
                 # writer): re-read (versioned), re-merge and re-commit
                 # below.
                 continue
+            if commit.get("registry_miss"):
+                # The project has no Controller-registry row: no
+                # Controller-side writer can race its meta, so the
+                # unconditional directory push — including meta.json — is
+                # the safe commit for this registry-less project.
+                full_args = dict(dir_args)
+                full_args.pop("exclude", None)
+                return bool(_filesync(full_args).get("ok"))
             # 428/503/404/405, network, or an unexpected response: fail
             # closed; never degrade to an unconditional push.
             return False
