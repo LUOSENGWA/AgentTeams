@@ -304,7 +304,28 @@ def _accept_task_result(arguments: dict[str, Any], payload: dict[str, Any], *, m
         )
     task_project_id = _first_text(task_meta.get("project_id"), task_meta.get("projectId"))
     if main_task_id and task_meta.get("main_task_id") != main_task_id:
-        raise ValueError("task does not belong to this main task")
+        if not task_meta.get("main_task_id"):
+            # A child whose meta was created outside the delegate_task flow
+            # (a Controller-created DAG child) arrives with no plan
+            # membership at all, and the Controller's membership rule keeps
+            # it there: no later commit may add the field, so acceptance was
+            # structurally dead. The leader accepting the child's result now
+            # binds it to the coordinating main task — the Controller's
+            # first-time-binding rule (owner-gated) makes that commit legal —
+            # and the normal completion-path sync carries the binding to
+            # shared storage. A mismatched (already-established) binding
+            # still fails closed below.
+            task_meta["main_task_id"] = main_task_id
+            try:
+                _write_task(arguments, task_meta)
+            except OSError as exc:
+                return _uncommitted_state_failure_result(
+                    tool="projectflow",
+                    action="accept_task_result",
+                    error=exc,
+                )
+        else:
+            raise ValueError("task does not belong to this main task")
     if task_project_id and task_project_id != project_id:
         raise ValueError("task does not belong to project")
     if task_meta:
