@@ -122,3 +122,37 @@ func TestGetProjectUnknownReturns404(t *testing.T) {
 		})
 	}
 }
+
+// TestAuthorizeCreateProjectF1 pins the F1 creation rule (user ruling
+// 2026-11-21): admin (system) and Manager may create anywhere (a Manager even
+// without a team); a team leader may create for their own team (or with no
+// owner team, which defaults to the caller's team); any actor may create for
+// the team they belong to; a worker without a team (or for another team) is
+// denied.
+func TestAuthorizeCreateProjectF1(t *testing.T) {
+	e := &ACLEvaluator{}
+	cases := []struct {
+		name        string
+		caller      Caller
+		ownerTeamID string
+		wantErr     bool
+	}{
+		{name: "admin (system) always allowed", caller: Caller{ActorType: "system", ActorID: "svc"}, ownerTeamID: "t-x", wantErr: false},
+		{name: "manager without team allowed (F1)", caller: Caller{ActorType: "manager", ActorID: "mgr"}, ownerTeamID: "", wantErr: false},
+		{name: "manager with owner team allowed (F1)", caller: Caller{ActorType: "manager", ActorID: "mgr"}, ownerTeamID: "t-x", wantErr: false},
+		{name: "team-leader own team allowed (F1)", caller: Caller{ActorType: "team-leader", ActorID: "l1", TeamUID: "t1"}, ownerTeamID: "t1", wantErr: false},
+		{name: "team-leader no owner defaults to own (F1)", caller: Caller{ActorType: "team-leader", ActorID: "l1", TeamUID: "t1"}, ownerTeamID: "", wantErr: false},
+		{name: "team-leader other team denied", caller: Caller{ActorType: "team-leader", ActorID: "l1", TeamUID: "t1"}, ownerTeamID: "t-other", wantErr: true},
+		{name: "human member own team allowed (compat)", caller: Caller{ActorType: "human", ActorID: "h1", TeamUID: "t1"}, ownerTeamID: "t1", wantErr: false},
+		{name: "worker without team denied", caller: Caller{ActorType: "worker", ActorID: "w1", TeamUID: ""}, ownerTeamID: "", wantErr: true},
+		{name: "worker other team denied", caller: Caller{ActorType: "worker", ActorID: "w1", TeamUID: "t1"}, ownerTeamID: "t-other", wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := e.AuthorizeCreateProject(tc.caller, tc.ownerTeamID)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("wantErr=%v, got err=%v", tc.wantErr, err)
+			}
+		})
+	}
+}
