@@ -390,6 +390,21 @@ def _complete_task(
         )
     for node in main["tasks"]:
         child = _load_authoritative_task(arguments, node["task_id"])
+        if not child.get("main_task_id"):
+            # The same unbound-child gap as acceptance: a Controller-created
+            # DAG child has no plan membership, and the Controller permits the
+            # first binding only from the coordinating main task's owner (this
+            # leader). Bind it before the gate below; the sync commits the
+            # binding to shared storage. A mismatched binding still fails the
+            # gate.
+            child["main_task_id"] = main_id
+            refs.resolve("_write_task")(arguments, child)
+            if not refs.resolve("_sync_task")(arguments, node["task_id"]):
+                return {
+                    "ok": False,
+                    "retryable": True,
+                    "error": "subtask plan-membership binding was not committed",
+                }
         if (
             child.get("main_task_id") != main_id
             or child.get("status") != "completed"
