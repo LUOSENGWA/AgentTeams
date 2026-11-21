@@ -40,22 +40,42 @@ class _FakeResponse:
     def read(self): return self._data
 
 
-def test_bare_manager_user_send_skips_handoff_gate(monkeypatch):
+def test_bare_manager_user_send_reaches_direct_room(monkeypatch):
+    """A bare manager-to-user send (retry/resend, probe, ordinary
+    conversation) produces no coordination handoff delivery and falls
+    through to the sender-owned direct room.
+
+    Under main's message_tool semantics (33cb8663c payload gate yielded to
+    main during the int-line rebase), a bare send calls
+    deliver_event("handoff", tasks=None, origin_event_id=None); with no
+    TEAMHARNESS_COORDINATION_URL / AGENTTEAMS_CONTROLLER_URL endpoint and no
+    tasks, deliver_event returns None, so the send is delivered to the direct
+    room rather than failing a handoff gate for a missing origin event id.
+    """
     monkeypatch.setitem(refs._defined, "_runtime_role", lambda: "manager")
     _matrix_env(monkeypatch)
     monkeypatch.setattr(message_tool, "_direct_message_room", lambda *a, **k: "!pair:test")
     monkeypatch.setattr(message_tool.urllib.request, "urlopen", lambda request, timeout: _FakeResponse())
 
-    def fail_handoff(*args, **kwargs):
-        pytest.fail("bare user send must not enter the coordination handoff")
+    calls = []
+    def record_handoff(kind, **kwargs):
+        calls.append((kind, kwargs))
+        # main's deliver_event returns None for a bare send (no endpoint, no
+        # tasks); mirror that so the send falls through to the direct room.
+        return None
 
-    monkeypatch.setattr(message_tool, "deliver_event", fail_handoff)
+    monkeypatch.setattr(message_tool, "deliver_event", record_handoff)
     result = message_tool.message(
         {"target": "user:@leader:test", "text": "plain probe"}, _deps())
     assert result["ok"] is True
     assert result["targetKind"] == "room"
     assert result["target"] == "room:!pair:test"
     assert result["messageId"] == "$evt-1:test"
+    # bare send reached deliver_event (main semantics) but carried no tasks,
+    # so it produced no handoff delivery and landed in the direct room.
+    assert len(calls) == 1
+    assert calls[0][0] == "handoff"
+    assert calls[0][1].get("tasks") is None
 
 
 def test_manager_task_handoff_still_uses_coordination(monkeypatch):
