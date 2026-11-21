@@ -250,12 +250,28 @@ func (e *ACLEvaluator) Authorize(ctx context.Context, projectUID string, c Calle
 	return nil
 }
 
-// AuthorizeCreateProject enforces the creation rule: admins may create
-// anywhere; a leader/manager may only create for their own team.
+// AuthorizeCreateProject enforces the creation rule (F1, user ruling
+// 2026-11-21): admins may create anywhere; a Manager (trusted coordinator)
+// may create even without a team; a team leader may create for their own
+// team (or with no owner team, defaulting to the caller's team); any actor
+// may create for the team they belong to. A worker without a team cannot
+// create.
 func (e *ACLEvaluator) AuthorizeCreateProject(c Caller, ownerTeamID string) error {
 	if c.IsAdmin() {
 		return nil
 	}
+	// F1: a Manager is a trusted coordinator and may create projects even
+	// without a team (standalone Manager, TeamUID="").
+	if c.ActorType == "manager" {
+		return nil
+	}
+	// F1: a team leader may create projects for their own team, or with no
+	// owner team specified (ownerTeamID="" defaults to the caller's team).
+	if c.ActorType == "team-leader" && c.TeamUID != "" &&
+		(ownerTeamID == "" || ownerTeamID == c.TeamUID) {
+		return nil
+	}
+	// Compatibility: any actor may create for the team they belong to.
 	if ownerTeamID != "" && c.TeamUID != "" && ownerTeamID == c.TeamUID {
 		return nil
 	}
