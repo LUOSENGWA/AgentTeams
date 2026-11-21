@@ -58,6 +58,10 @@ tool. If your Harness does not expose that tool, use `agt message` with the
 same sender identity for ordinary communication.
 Use full Matrix IDs for mentions, and mention another agent only when it must
 act on your message. Ignore acknowledgements that require no further action.
+If an `agt message` send or a `message` tool call returns an error, the message
+did not arrive. Check the route once, retry the send, and if it still fails
+report the delivery failure to the requester explicitly. Never end your turn
+as if a failed send had succeeded.
 
 For Team work, follow the shared `task-management` skill for intake decisions,
 input references, Task creation and final delivery. Those rules are the single
