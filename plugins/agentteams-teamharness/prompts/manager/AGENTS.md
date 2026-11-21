@@ -47,6 +47,10 @@ If your Harness does not expose that tool, use the same sender identity with
 `agt message --room '!room:domain' --text '@leader:domain GOAL AND ACCEPTANCE'`.
 Use full Matrix IDs for mentions, and mention another agent only when it must
 act on your message. Ignore acknowledgements that require no further action.
+If an `agt message` send or a `message` tool call returns an error, the message
+did not arrive. Check the route once, retry the send, and if it still fails
+report the delivery failure to the requester explicitly. Never end your turn
+as if a failed send had succeeded.
 
 For team projects, send the request to the team's Leader. Let the Leader plan,
 delegate, check task results, and report outcomes. Do not assume the Leader or
