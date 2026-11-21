@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
-	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
 )
 
 type taskNotificationIntent struct {
@@ -36,7 +35,7 @@ func (h *ProjectHandler) flushTaskNotification(ctx context.Context, key, kind st
 		return taskNotificationStatus{Status: "pending", Error: "automatic notification is pending; the task system will retry"}
 	}
 	for attempt := 0; attempt < 3; attempt++ {
-		body, err := h.oss.GetObject(ctx, key)
+		body, _, err := h.taskState.ReadTask(ctx, key)
 		var task map[string]json.RawMessage
 		var intents map[string]taskNotificationIntent
 		if err != nil || json.Unmarshal(body, &task) != nil || json.Unmarshal(task["task_notifications"], &intents) != nil {
@@ -61,12 +60,8 @@ func (h *ProjectHandler) flushTaskNotification(ctx context.Context, key, kind st
 		intents[kind] = intent
 		task["task_notifications"], _ = json.Marshal(intents)
 		next, _ := json.Marshal(task)
-		strict, ok := h.oss.(conditionalWriter)
-		if !ok {
-			return result
-		}
-		if err := strict.PutObjectIfMatchStrict(ctx, key, next, contentETag(body)); err != nil {
-			if errors.Is(err, oss.ErrPreconditionFailed) {
+		if err := h.taskState.CommitTaskMeta(ctx, key, next, contentETag(body)); err != nil {
+			if errors.Is(err, ErrTaskVersionConflict) {
 				continue
 			}
 			return result // Queue admission is durable even if this marker lags.
@@ -98,7 +93,7 @@ func (h *ProjectHandler) recoverTaskNotifications(ctx context.Context) {
 					continue
 				}
 				key := path.Join(prefix, entry.Name)
-				body, err := h.oss.GetObject(ctx, key)
+				body, _, err := h.taskState.ReadTask(ctx, key)
 				if err != nil {
 					continue
 				}

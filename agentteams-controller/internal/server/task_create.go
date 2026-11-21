@@ -124,7 +124,7 @@ func (h *ProjectHandler) CreateTask(w http.ResponseWriter, r *http.Request) {
 	sum := sha256.Sum256(identity)
 	id := "task-" + hex.EncodeToString(sum[:16])
 	key := path.Join("teams", resolved.StorageTeam, "shared/tasks", id, "meta.json")
-	if exists, readErr := h.oss.GetObject(r.Context(), key); readErr != nil {
+	if exists, _, readErr := h.taskState.ReadTask(r.Context(), key); readErr != nil {
 		if !errors.Is(readErr, os.ErrNotExist) {
 			writeError(w, 503, "task state unavailable; no new task was registered")
 			return
@@ -164,7 +164,7 @@ func (h *ProjectHandler) CreateTask(w http.ResponseWriter, r *http.Request) {
 	if saved := h.flushTaskNotification(r.Context(), key, "handoff"); saved.Status == "queued" {
 		notification = saved
 	}
-	data, err := h.oss.GetObject(r.Context(), key)
+	data, _, err := h.taskState.ReadTask(r.Context(), key)
 	var task map[string]any
 	if err != nil || json.Unmarshal(data, &task) != nil {
 		writeError(w, 503, "task registered; retry the unchanged creation request to obtain its receipt")

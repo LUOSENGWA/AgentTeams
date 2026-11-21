@@ -67,6 +67,12 @@ type ProjectHandler struct {
 	stopMetaWrites bool
 	recovery      *TaskRecoveryHandler // task-scoped Worker recovery fence (#1651)
 	coordination   *CoordinationHandler
+
+	// taskState is the task/v1 protocol state backend (design 33 §2.2).
+	// NewProjectHandler defaults it to the file backend (the existing OSS
+	// meta.json ETag/If-Match CAS logic); NewServer reselects it from
+	// AGENTTEAMS_TASKFORGE_TASK_V1_BACKEND at startup.
+	taskState TaskStateBackend
 }
 // TaskSyncSnapshot is the project/task mirror image of one committed meta
 // write (T4b task dual write, slice A).
@@ -241,11 +247,18 @@ func (h *ProjectHandler) SetMetaWritePolicy(dualWriteRequired, stopMetaWrites bo
 // NewProjectHandler creates a handler reading project state from object storage.
 func NewProjectHandler(c client.Client, namespace string, o oss.StorageClient, m ...matrix.Client) *ProjectHandler {
 	h := &ProjectHandler{client: c, configReader: c, namespace: namespace, oss: o}
+	// The file backend resolves its storage client at call time (h.oss) so
+	// the task-state path and the handler's keep-direct h.oss surface always
+	// address the same store — including fault-injection tests that swap
+	// h.oss after construction. In production h.oss never changes, so this
+	// is a no-op indirection.
+	h.taskState = newLiveFileTaskStateBackend(func() oss.StorageClient { return h.oss })
 	if len(m) > 0 {
 		h.matrix = m[0]
 	}
 	return h
 }
+
 
 // --- internal model (mirrors meta.json, tolerant to extra fields) ---
 

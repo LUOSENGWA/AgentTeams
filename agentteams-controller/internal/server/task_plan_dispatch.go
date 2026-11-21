@@ -9,11 +9,10 @@ import (
 	"strings"
 
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
-	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
 )
 
 func (h *ProjectHandler) readTaskPlan(ctx context.Context, key, planID string) (map[string]any, taskPlan, []byte, error) {
-	body, err := h.oss.GetObject(ctx, key)
+	body, _, err := h.taskState.ReadTask(ctx, key)
 	var main map[string]any
 	var plan taskPlan
 	if err != nil || json.Unmarshal(body, &main) != nil {
@@ -30,8 +29,7 @@ func (h *ProjectHandler) readTaskPlan(ctx context.Context, key, planID string) (
 }
 
 func (h *ProjectHandler) reconcileTaskPlan(ctx context.Context, key string) error {
-	strict, supported := h.oss.(conditionalWriter)
-	if !supported || h.coordination == nil {
+	if h.coordination == nil {
 		return fmt.Errorf("task plan coordination unavailable")
 	}
 	var main map[string]any
@@ -58,8 +56,8 @@ func (h *ProjectHandler) reconcileTaskPlan(ctx context.Context, key string) erro
 		}
 		main["room_id"] = room
 		next, _ := json.Marshal(main)
-		if err := strict.PutObjectIfMatchStrict(ctx, key, next, contentETag(body)); err != nil {
-			if errors.Is(err, oss.ErrPreconditionFailed) {
+		if err := h.taskState.CommitTaskMeta(ctx, key, next, contentETag(body)); err != nil {
+			if errors.Is(err, ErrTaskVersionConflict) {
 				continue
 			}
 			return err
@@ -67,14 +65,14 @@ func (h *ProjectHandler) reconcileTaskPlan(ctx context.Context, key string) erro
 		break
 	}
 	if !strings.HasPrefix(coordinationString(main, "room_id"), "!") {
-		return oss.ErrPreconditionFailed
+		return ErrTaskVersionConflict
 	}
 	main, plan, _, err := h.readTaskPlan(ctx, key, plan.ID)
 	if err != nil {
 		return err
 	}
 	if !strings.HasPrefix(coordinationString(main, "room_id"), "!") {
-		return oss.ErrPreconditionFailed
+		return ErrTaskVersionConflict
 	}
 	nodes, _ := main["tasks"].([]any)
 	states := map[string]string{}
@@ -137,7 +135,7 @@ func (h *ProjectHandler) dispatchTaskPlanNode(ctx context.Context, mainKey strin
 		if !ok || !isSafeTaskID(name) {
 			return fmt.Errorf("invalid prerequisite")
 		}
-		body, err := h.oss.GetObject(ctx, path.Join(path.Dir(path.Dir(mainKey)), name, "meta.json"))
+		body, _, err := h.taskState.ReadTask(ctx, path.Join(path.Dir(path.Dir(mainKey)), name, "meta.json"))
 		var child map[string]any
 		var review taskReview
 		if err != nil || json.Unmarshal(body, &child) != nil {
@@ -149,17 +147,14 @@ func (h *ProjectHandler) dispatchTaskPlanNode(ctx context.Context, mainKey strin
 			return fmt.Errorf("prerequisite is not an accepted candidate of this main task")
 		}
 	}
-	create, ok := h.oss.(createIfAbsentWriter)
-	if !ok {
-		return oss.ErrConditionalUnsupported
-	}
 	spec := []byte(coordinationString(node, "spec"))
-	if err := create.PutObjectIfNoneMatchStrict(ctx, path.Dir(key)+"/spec.md", spec); err != nil {
-		if !errors.Is(err, oss.ErrPreconditionFailed) {
-			return err
-		}
-		saved, err := h.oss.GetObject(ctx, path.Dir(key)+"/spec.md")
-		if err != nil || string(saved) != string(spec) {
+	created, _, err := h.taskState.StoreCandidateBlob(ctx, path.Dir(key)+"/spec.md", spec)
+	if err != nil {
+		return err
+	}
+	if !created {
+		saved, readErr := h.taskState.ReadBlob(ctx, path.Dir(key)+"/spec.md")
+		if readErr != nil || string(saved) != string(spec) {
 			return fmt.Errorf("execution specification collision")
 		}
 	}
@@ -179,11 +174,11 @@ func (h *ProjectHandler) dispatchTaskPlanNode(ctx context.Context, mainKey strin
 	if len(encoded) > taskMetaCommitMaxBytes {
 		return fmt.Errorf("execution record limit exceeded")
 	}
-	if err := create.PutObjectIfNoneMatchStrict(ctx, key, encoded); err != nil && !errors.Is(err, oss.ErrPreconditionFailed) {
+	if err := h.taskState.CreateTaskMeta(ctx, key, encoded); err != nil && !errors.Is(err, ErrTaskVersionConflict) {
 		return err
 	}
 	for attempt := 0; attempt < 3; attempt++ {
-		body, err := h.oss.GetObject(ctx, key)
+		body, _, err := h.taskState.ReadTask(ctx, key)
 		child = nil
 		if err != nil || json.Unmarshal(body, &child) != nil {
 			return fmt.Errorf("prepared execution unavailable")
@@ -205,7 +200,7 @@ func (h *ProjectHandler) dispatchTaskPlanNode(ctx context.Context, mainKey strin
 			return err
 		}
 		// flushTaskNotification may have updated the child CAS token.
-		body, err = h.oss.GetObject(ctx, key)
+		body, _, _ = h.taskState.ReadTask(ctx, key)
 		child = nil
 		if err != nil || json.Unmarshal(body, &child) != nil {
 			return fmt.Errorf("queued execution unavailable")
@@ -222,9 +217,8 @@ func (h *ProjectHandler) dispatchTaskPlanNode(ctx context.Context, mainKey strin
 		child["status"] = "assigned"
 		appendTaskOperationHistory(child, "prepared", "assigned", "assign_task", "task-system")
 		next, _ := json.Marshal(child)
-		strict := h.oss.(conditionalWriter)
-		if err := strict.PutObjectIfMatchStrict(ctx, key, next, contentETag(body)); err != nil {
-			if errors.Is(err, oss.ErrPreconditionFailed) {
+		if err := h.taskState.CommitTaskMeta(ctx, key, next, contentETag(body)); err != nil {
+			if errors.Is(err, ErrTaskVersionConflict) {
 				continue
 			}
 			return err
@@ -232,11 +226,10 @@ func (h *ProjectHandler) dispatchTaskPlanNode(ctx context.Context, mainKey strin
 		h.coordination.wakeRunner()
 		return nil
 	}
-	return oss.ErrPreconditionFailed
+	return ErrTaskVersionConflict
 }
 
 func (h *ProjectHandler) assignTaskPlanNode(ctx context.Context, key, planID, id string) error {
-	strict := h.oss.(conditionalWriter)
 	for attempt := 0; attempt < 3; attempt++ {
 		main, _, body, err := h.readTaskPlan(ctx, key, planID)
 		if err != nil {
@@ -272,13 +265,13 @@ func (h *ProjectHandler) assignTaskPlanNode(ctx context.Context, key, planID, id
 			appendTaskOperationHistory(main, "planned", "assigned", "assign_task", "task-system")
 		}
 		next, _ := json.Marshal(main)
-		if err := strict.PutObjectIfMatchStrict(ctx, key, next, contentETag(body)); err != nil {
-			if errors.Is(err, oss.ErrPreconditionFailed) {
+		if err := h.taskState.CommitTaskMeta(ctx, key, next, contentETag(body)); err != nil {
+			if errors.Is(err, ErrTaskVersionConflict) {
 				continue
 			}
 			return err
 		}
 		return nil
 	}
-	return oss.ErrPreconditionFailed
+	return ErrTaskVersionConflict
 }

@@ -12,7 +12,6 @@ import (
 
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
-	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
 )
 
 type taskInputContext struct {
@@ -70,7 +69,7 @@ func (h *ProjectHandler) taskBeginInputs(r *http.Request, key string, task map[s
 		return nil, errors.New("invalid main task identity")
 	}
 	mainKey := path.Join(path.Dir(path.Dir(key)), mainID, "meta.json")
-	body, err := h.oss.GetObject(r.Context(), mainKey)
+	body, _, err := h.taskState.ReadTask(r.Context(), mainKey)
 	var main struct {
 		ID     string            `json:"task_id"`
 		Kind   string            `json:"task_kind"`
@@ -108,7 +107,7 @@ func (h *ProjectHandler) taskBeginInputs(r *http.Request, key string, task map[s
 			return nil, fmt.Errorf("prerequisite %s is not accepted in the main task", dependency)
 		}
 		upstreamKey := path.Join(path.Dir(path.Dir(key)), dependency, "meta.json")
-		body, err := h.oss.GetObject(r.Context(), upstreamKey)
+		body, _, err := h.taskState.ReadTask(r.Context(), upstreamKey)
 		var upstream map[string]any
 		var raw map[string]json.RawMessage
 		if err != nil || json.Unmarshal(body, &upstream) != nil || json.Unmarshal(body, &raw) != nil {
@@ -139,7 +138,7 @@ func (h *ProjectHandler) BeginTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for attempt := 0; attempt < 3; attempt++ {
-		current, err := h.oss.GetObject(r.Context(), key)
+		current, currentVersion, err := h.taskState.ReadTask(r.Context(), key)
 		var task map[string]any
 		var raw map[string]json.RawMessage
 		if err != nil || json.Unmarshal(current, &task) != nil || json.Unmarshal(current, &raw) != nil {
@@ -164,7 +163,7 @@ func (h *ProjectHandler) BeginTask(w http.ResponseWriter, r *http.Request) {
 		}
 		spec := coordinationString(task, "spec")
 		if strings.TrimSpace(spec) == "" {
-			body, err := h.oss.GetObject(r.Context(), path.Dir(key)+"/spec.md")
+			body, err := h.taskState.ReadBlob(r.Context(), path.Dir(key)+"/spec.md")
 			if err != nil || strings.TrimSpace(string(body)) == "" {
 				writeError(w, 503, "task specification unavailable")
 				return
@@ -180,13 +179,11 @@ func (h *ProjectHandler) BeginTask(w http.ResponseWriter, r *http.Request) {
 			task["status"] = "in_progress"
 			appendTaskOperationHistory(task, "assigned", "in_progress", "ack_task", authzActor(authpkg.CallerFromContext(r.Context())))
 			next, err := json.Marshal(task)
-			strict, supported := h.oss.(conditionalWriter)
-			if err != nil || !supported {
-				writeError(w, 503, "conditional task storage required")
-				return
+			if err == nil {
+				err = h.taskState.CommitTaskMeta(r.Context(), key, next, currentVersion)
 			}
-			if err := strict.PutObjectIfMatchStrict(r.Context(), key, next, contentETag(current)); err != nil {
-				if errors.Is(err, oss.ErrPreconditionFailed) {
+			if err != nil {
+				if errors.Is(err, ErrTaskVersionConflict) {
 					continue
 				}
 				writeError(w, 503, "task acknowledgement unavailable")
