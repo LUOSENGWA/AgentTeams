@@ -344,16 +344,15 @@ func (h *ProjectHandler) GetTaskMeta(w http.ResponseWriter, r *http.Request) {
 	if metaSource {
 		w.Header().Set("X-Workflow-Source", "meta")
 	}
-	data, err := h.oss.GetObject(r.Context(), key)
+	data, version, err := h.taskState.ReadTask(r.Context(), key)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "read task meta: "+err.Error())
 		return
 	}
 	// Bind the version to these bytes; a later StatMeta can observe a
 	// concurrent write and incorrectly authorize committing the old body.
-	etag := contentETag(data)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("ETag", etag)
+	w.Header().Set("ETag", version)
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
 }
@@ -442,7 +441,7 @@ func (h *ProjectHandler) PutTaskMeta(w http.ResponseWriter, r *http.Request) {
 	}
 	statusCanonical := !bodyStatusPresent || canonicalTaskStatus(bodyStatus)
 
-	current, readErr := h.oss.GetObject(r.Context(), key)
+	current, _, readErr := h.taskState.ReadTask(r.Context(), key)
 	switch {
 	case readErr == nil:
 	case errors.Is(readErr, os.ErrNotExist):
@@ -541,15 +540,9 @@ func (h *ProjectHandler) PutTaskMeta(w http.ResponseWriter, r *http.Request) {
 	// project meta commit: a backend whose If-Match can degrade to
 	// compare-then-put — or that does not implement it — is rejected with
 	// 503, never an unconditional write.
-	strict, ok := h.oss.(conditionalWriter)
-	if !ok {
-		writeError(w, http.StatusServiceUnavailable,
-			"task meta commit requires a backend with strict conditional writes: "+oss.ErrConditionalUnsupported.Error())
-		return
-	}
-	if err := strict.PutObjectIfMatchStrict(r.Context(), key, body, ifMatch); err != nil {
+	if err := h.taskState.CommitTaskMeta(r.Context(), key, body, ifMatch); err != nil {
 		switch {
-		case errors.Is(err, oss.ErrPreconditionFailed):
+		case errors.Is(err, ErrTaskVersionConflict):
 			writeMetaConflict(w)
 		case errors.Is(err, oss.ErrConditionalUnsupported):
 			writeError(w, http.StatusServiceUnavailable,
@@ -672,15 +665,9 @@ func (h *ProjectHandler) putTaskMetaCreateIfAbsent(
 	// The unified exit is the STRICT create-if-absent write, exactly like
 	// the update path's strict If-Match write: a backend without it is
 	// rejected with 503, never a check-then-create.
-	strict, ok := h.oss.(createIfAbsentWriter)
-	if !ok {
-		writeError(w, http.StatusServiceUnavailable,
-			"task meta creation requires a backend with strict create-if-absent writes: "+oss.ErrConditionalUnsupported.Error())
-		return
-	}
-	if err := strict.PutObjectIfNoneMatchStrict(ctx, key, body); err != nil {
+	if err := h.taskState.CreateTaskMeta(ctx, key, body); err != nil {
 		switch {
-		case errors.Is(err, oss.ErrPreconditionFailed):
+		case errors.Is(err, ErrTaskVersionConflict):
 			writeMetaConflict(w)
 		case errors.Is(err, oss.ErrConditionalUnsupported):
 			writeError(w, http.StatusServiceUnavailable,
@@ -1623,7 +1610,7 @@ func (h *ProjectHandler) mainTaskBindingAllowed(r *http.Request, team, mainID st
 		return false
 	}
 	prefix := "teams/" + team + "/shared/tasks/"
-	mainMeta, err := h.oss.GetObject(r.Context(), prefix+mainID+"/meta.json")
+	mainMeta, _, err := h.taskState.ReadTask(r.Context(), prefix+mainID+"/meta.json")
 	if err != nil {
 		return false
 	}

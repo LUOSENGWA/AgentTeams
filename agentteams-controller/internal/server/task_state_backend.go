@@ -1,0 +1,196 @@
+// TaskStateBackend — task/v1 protocol storage abstraction (design 33 §2.2).
+//
+// The task/v1 protocol operation surface (agt task CLI → /api/v1/tasks/*)
+// reduces to five storage primitives:
+//
+//   - ReadTask           ← task meta.json read (every GET surface)
+//   - CommitTaskMeta     ← CAS meta write (submit/complete/cancel/review/
+//                          begin/plan + PUT /tasks/{id}/meta)
+//   - CreateTaskMeta     ← strict create-if-absent meta creation (the
+//                          deterministic-key first write; an existing
+//                          object is a conflict, unlike blobs)
+//   - StoreCandidateBlob ← immutable report/spec blob, create-if-absent
+//                          (idempotent identity across retries — the
+//                          "persist the artifact before committing state"
+//                          protocol ordering)
+//   - ReadBlob           ← blob read-back (post-store verification +
+//                          resource reads)
+//
+// The design doc's QueueNotificationIntent/ReadDeliveries pair maps onto
+// ReadTask/CommitTaskMeta: task notifications and delivery receipts are
+// fields inside the task meta.json, not separate storage objects (and G3
+// keeps delivery receipts controller-side, outside the cutover surface).
+//
+// CAS alignment (design 33 §2.2): the file backend's version token is the
+// MD5 ETag of the meta.json content (MinIO single-part PutObject semantics);
+// the R1 backend (S4) will map the same token to tasks.version. Both sides
+// resolve a conflict as 409 + reload, never blind retry.
+package server
+
+import (
+	"context"
+	"errors"
+	"strings"
+
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
+)
+
+// ErrTaskVersionConflict is the storage-level CAS failure for task state:
+// the object's current version did not equal expectedVersion, so nothing
+// was written. Callers must surface HTTP 409 and re-read, never retry
+// blindly (protocol ordering preserved — the artifact blob is already
+// durable; only the meta commit is re-run).
+var ErrTaskVersionConflict = errors.New("taskstate: version conflict (cas failed)")
+
+// TaskStateBackend is the task/v1 protocol's storage abstraction. The
+// selection between implementations is one env flag
+// (AGENTTEAMS_TASKFORGE_TASK_V1_BACKEND=file|r1, default file); the W-series
+// flag sequence (dual-write → read cutover → stop file writes → route
+// closure) rides on top in S5.
+type TaskStateBackend interface {
+	// ReadTask loads the task meta.json at key. version is the opaque CAS
+	// token to pass back to CommitTaskMeta (file backend: MD5 ETag of the
+	// content — the same token a client can send as If-Match; R1 backend:
+	// tasks.version rendered as a string).
+	ReadTask(ctx context.Context, key string) (data []byte, version string, err error)
+
+	// CommitTaskMeta writes next to key only when the object's current
+	// version equals expectedVersion (ETag/If-Match ↔ R1 optimistic lock).
+	// ErrTaskVersionConflict on mismatch (no write);
+	// oss.ErrConditionalUnsupported when the storage backend cannot
+	// guarantee a strict conditional write (callers surface 503 — never an
+	// unconditional write).
+	CommitTaskMeta(ctx context.Context, key string, next []byte, expectedVersion string) error
+
+	// CreateTaskMeta commits the first creation of a task meta with strict
+	// create-if-absent semantics (If-None-Match: *). An existing object is
+	// ErrTaskVersionConflict (callers surface 409 and re-read the existing
+	// record). This differs from StoreCandidateBlob: meta carries identity,
+	// so "existing wins" idempotency would silently swallow a concurrent
+	// create, while content-addressed blobs must converge.
+	CreateTaskMeta(ctx context.Context, key string, data []byte) error
+
+	// StoreCandidateBlob persists an immutable candidate/report/spec blob
+	// with create-if-absent semantics: when key already exists the existing
+	// object wins (retry idempotency — AGENTS.md rule 3) and created=false
+	// with the existing object's version. created=true when this call
+	// landed the write.
+	StoreCandidateBlob(ctx context.Context, key string, data []byte) (created bool, version string, err error)
+
+	// ReadBlob reads an object back by key (blob read-back verification and
+	// task resource reads).
+	ReadBlob(ctx context.Context, key string) ([]byte, error)
+}
+
+// fileTaskStateBackend is the existing OSS meta.json ETag/If-Match CAS logic
+// moved behind the interface unchanged (design 33 §2.2 "现有 OSS meta.json
+// CAS 逻辑原样搬入"). It is the default and the rollback target.
+//
+// The storage client is held as an accessor and resolved at call time, not
+// captured by value at construction: ProjectHandler keeps h.oss as its
+// storage field and its fault-injection tests swap h.oss AFTER construction,
+// so the task-state path must address the same store as the handler's
+// keep-direct surface. In production h.oss is stable for the process
+// lifetime, so the accessor is a no-op indirection there.
+type fileTaskStateBackend struct {
+	client func() oss.StorageClient
+}
+
+// newFileTaskStateBackend wraps a fixed StorageClient in the file backend
+// (app.go wiring + unit tests pass a client that never changes).
+func newFileTaskStateBackend(sc oss.StorageClient) *fileTaskStateBackend {
+	return &fileTaskStateBackend{client: func() oss.StorageClient { return sc }}
+}
+
+// newLiveFileTaskStateBackend binds the backend to a client accessor that is
+// resolved at call time (ProjectHandler passes h.oss).
+func newLiveFileTaskStateBackend(accessor func() oss.StorageClient) *fileTaskStateBackend {
+	return &fileTaskStateBackend{client: accessor}
+}
+
+func (b *fileTaskStateBackend) ReadTask(ctx context.Context, key string) ([]byte, string, error) {
+	sc := b.client()
+	data, err := sc.GetObject(ctx, key)
+	if err != nil {
+		return nil, "", err
+	}
+	return data, contentETag(data), nil
+}
+
+func (b *fileTaskStateBackend) CommitTaskMeta(ctx context.Context, key string, next []byte, expectedVersion string) error {
+	sc := b.client()
+	strict, ok := sc.(conditionalWriter)
+	if !ok {
+		// Same guarantee as the legacy commit path: a backend whose If-Match
+		// can degrade to compare-then-put is rejected, never downgraded.
+		return oss.ErrConditionalUnsupported
+	}
+	if err := strict.PutObjectIfMatchStrict(ctx, key, next, expectedVersion); err != nil {
+		if errors.Is(err, oss.ErrPreconditionFailed) {
+			return ErrTaskVersionConflict
+		}
+		return err
+	}
+	return nil
+}
+
+func (b *fileTaskStateBackend) CreateTaskMeta(ctx context.Context, key string, data []byte) error {
+	sc := b.client()
+	creator, ok := sc.(createIfAbsentWriter)
+	if !ok {
+		return oss.ErrConditionalUnsupported
+	}
+	if err := creator.PutObjectIfNoneMatchStrict(ctx, key, data); err != nil {
+		if errors.Is(err, oss.ErrPreconditionFailed) {
+			return ErrTaskVersionConflict
+		}
+		return err
+	}
+	return nil
+}
+
+func (b *fileTaskStateBackend) StoreCandidateBlob(ctx context.Context, key string, data []byte) (bool, string, error) {
+	sc := b.client()
+	creator, ok := sc.(createIfAbsentWriter)
+	if !ok {
+		return false, "", oss.ErrConditionalUnsupported
+	}
+	if err := creator.PutObjectIfNoneMatchStrict(ctx, key, data); err != nil {
+		if !errors.Is(err, oss.ErrPreconditionFailed) {
+			return false, "", err
+		}
+		// Key already exists: the existing object wins (retry idempotency).
+		existing, rerr := sc.GetObject(ctx, key)
+		if rerr != nil {
+			return false, "", rerr
+		}
+		return false, contentETag(existing), nil
+	}
+	return true, contentETag(data), nil
+}
+
+func (b *fileTaskStateBackend) ReadBlob(ctx context.Context, key string) ([]byte, error) {
+	return b.client().GetObject(ctx, key)
+}
+
+// NewTaskStateBackend builds the backend selected by the
+// AGENTTEAMS_TASKFORGE_TASK_V1_BACKEND value. Exported so app wiring can
+// fail startup on an invalid value before the HTTP server is constructed. "file" is the default and the
+// only implemented implementation in S3; "r1" (taskforge client → service
+// /internal/v1) is implemented in S4 and fails startup until then so a
+// misconfigured deployment never runs half-cutover.
+func NewTaskStateBackend(name string, sc oss.StorageClient) (TaskStateBackend, error) {
+	return taskStateBackendFromName(name, sc)
+}
+
+func taskStateBackendFromName(name string, sc oss.StorageClient) (TaskStateBackend, error) {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "", "file":
+		return newFileTaskStateBackend(sc), nil
+	case "r1":
+		return nil, errors.New("task/v1 backend \"r1\" is not implemented yet (S4 pending; keep AGENTTEAMS_TASKFORGE_TASK_V1_BACKEND=file)")
+	default:
+		return nil, errors.New("invalid AGENTTEAMS_TASKFORGE_TASK_V1_BACKEND value \"" +
+			name + "\" (valid: file, r1)")
+	}
+}

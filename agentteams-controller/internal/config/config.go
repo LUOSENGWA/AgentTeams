@@ -105,6 +105,11 @@ type Config struct {
 	// object fallback on 404/unavailable; X-Workflow-Source reports the
 	// source. Off by default.
 	TaskForgeMetaCutover bool
+	// TaskForgeTaskV1Backend selects the task/v1 protocol state backend
+	// (design 33 §2.2): "file" (OSS meta.json ETag/If-Match CAS, default) or
+	// "r1" (taskforge client → service /internal/v1; S4). Validation and
+	// startup fail-fast live in server.taskStateBackendFromName.
+	TaskForgeTaskV1Backend string
 	// TaskForgeDualWriteRequired makes the W2 mirror a precondition of a
 	// project meta write (W4 write cutover).
 	TaskForgeDualWriteRequired bool
@@ -411,6 +416,7 @@ func LoadConfig() *Config {
 		TaskForgeRoutesCutover:     envBoolDefault("AGENTTEAMS_TASKFORGE_ROUTES_CUTOVER", false),
 		TaskForgeReadCutover:       envBoolDefault("AGENTTEAMS_TASKFORGE_READ_CUTOVER", false),
 		TaskForgeMetaCutover:       envBoolDefault("AGENTTEAMS_TASKFORGE_META_CUTOVER", false),
+		TaskForgeTaskV1Backend:   envOrDefault("AGENTTEAMS_TASKFORGE_TASK_V1_BACKEND", "file"),
 		TaskForgeDualWriteRequired: envBoolDefault("AGENTTEAMS_TASKFORGE_DUAL_WRITE_REQUIRED", false),
 		TaskForgeStopMetaWrites:    envBoolDefault("AGENTTEAMS_TASKFORGE_STOP_META_WRITES", false),
 

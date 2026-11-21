@@ -77,6 +77,11 @@ type ServerDeps struct {
 	TaskForgeTaskListCutover bool
 	// TaskForgeClaimsAudience scopes v1 claims (empty = legacy v0).
 	TaskForgeClaimsAudience string
+	// TaskStateBackend is the task/v1 protocol state backend (design 33
+	// §2.2), constructed by the app wiring from
+	// AGENTTEAMS_TASKFORGE_TASK_V1_BACKEND. Nil keeps the ProjectHandler
+	// default (file backend).
+	TaskStateBackend TaskStateBackend
 	// TaskReconcile, when set, serves the dry-run meta vs task-module
 	// reconciliation (T4b parent reconciliation, slice B).
 	TaskReconcile TaskReconcileFunc
@@ -364,6 +369,9 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 
 	// --- Projects (workflow inspection; read from object storage) ---
 	projh := NewProjectHandler(deps.Client, deps.Namespace, deps.OSS, deps.MatrixClient)
+	if deps.TaskStateBackend != nil {
+		projh.taskState = deps.TaskStateBackend
+	}
 	projh.SetTaskReconcile(deps.TaskReconcile)
 	projh.SetSignalOutbox(deps.SignalOutbox)
 	projh.SetWorkflowRead(deps.WorkflowRead)
