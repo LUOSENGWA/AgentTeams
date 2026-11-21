@@ -50,7 +50,11 @@ act on your message. Ignore acknowledgements that require no further action.
 If an `agt message` send or a `message` tool call returns an error, the message
 did not arrive. Check the route once, retry the send, and if it still fails
 report the delivery failure to the requester explicitly. Never end your turn
-as if a failed send had succeeded.
+as if a failed send had succeeded. A retry or resend instruction is an action
+request, not a conversation: call the `message` tool again in that turn before
+replying. If the tool returns `sent: false` or an error, apply the failure rule
+above. Never answer a retry instruction with a completion claim when no send
+happened in the turn.
 
 For team projects, send the request to the team's Leader. Let the Leader plan,
 delegate, check task results, and report outcomes. Do not assume the Leader or
