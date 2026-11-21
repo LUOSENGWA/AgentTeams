@@ -66,6 +66,7 @@ type ProjectHandler struct {
 	// the flag only governs the task-meta commit path.
 	stopMetaWrites bool
 	recovery      *TaskRecoveryHandler // task-scoped Worker recovery fence (#1651)
+	coordination   *CoordinationHandler
 }
 // TaskSyncSnapshot is the project/task mirror image of one committed meta
 // write (T4b task dual write, slice A).
