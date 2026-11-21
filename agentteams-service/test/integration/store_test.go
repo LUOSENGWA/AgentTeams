@@ -133,7 +133,7 @@ func TestCreateGetListAndCrossSchemaTx(t *testing.T) {
 		t.Fatalf("outbox=%d audit=%d, want 1/1 (same transaction)", h.count(t, "ops.outbox"), h.count(t, "ops.audit_events"))
 	}
 	// The adapter payload speaks the controller API (camelCase), never the
-	// storage schema (58 §11 I12).
+	// storage schema.
 	var payload []byte
 	if err := h.res.QueryRow("SELECT payload_json FROM ops.outbox WHERE worker_name = 'w1'").Scan(&payload); err != nil {
 		t.Fatalf("outbox payload: %v", err)
@@ -325,30 +325,34 @@ func TestSoftDelete(t *testing.T) {
 func TestIdempotencyStore(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
-	if _, err := h.idem.Get(ctx, "k1"); err == nil ||
+	if _, err := h.idem.Get(ctx, "alice", "k1"); err == nil ||
 		!strings.Contains(err.Error(), resources.ErrIdemMiss.Error()) {
 		t.Fatalf("get missing = %v, want ErrIdemMiss", err)
 	}
-	if err := h.idem.Put(ctx, "k1", "w1", 201, []byte(`{"ok":true}`), 24*time.Hour); err != nil {
+	if err := h.idem.Put(ctx, "alice", "k1", resources.IdemPut{RequestHash: "hash-k1", WorkerName: "w1", Status: 201, Body: []byte(`{"ok":true}`), Replayable: true, TTL: 24 * time.Hour}); err != nil {
 		t.Fatalf("put: %v", err)
 	}
-	rec, err := h.idem.Get(ctx, "k1")
+	rec, err := h.idem.Get(ctx, "alice", "k1")
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}
-	if rec.Status != 201 || string(rec.Body) != `{"ok":true}` || rec.WorkerName != "w1" {
+	if rec.Status != 201 || string(rec.Body) != `{"ok":true}` || rec.WorkerName != "w1" || rec.RequestHash != "hash-k1" {
 		t.Fatalf("record = %+v", rec)
 	}
+	// A different principal cannot see alice's row even with the same key.
+	if _, err := h.idem.Get(ctx, "bob", "k1"); err == nil {
+		t.Fatalf("cross-principal key was served")
+	}
 	// Negative TTL stores a row that is already expired.
-	if err := h.idem.Put(ctx, "k2", "w2", 409, []byte("{}"), -time.Hour); err != nil {
+	if err := h.idem.Put(ctx, "alice", "k2", resources.IdemPut{RequestHash: "hash-k2", WorkerName: "w2", Status: 409, Body: []byte("{}"), Replayable: true, TTL: -time.Hour}); err != nil {
 		t.Fatalf("put expired: %v", err)
 	}
-	if _, err := h.idem.Get(ctx, "k2"); err == nil {
+	if _, err := h.idem.Get(ctx, "alice", "k2"); err == nil {
 		t.Fatalf("expired key was served")
 	}
 }
 
-// TestRecreateAfterSoftDelete pins 58 §1.1's delete→create behaviour on a
+// TestRecreateAfterSoftDelete pins the delete→create behaviour on a
 // real engine: a soft-deleted row still owns the name primary key, so the
 // create reclaims it and installs a fresh generation-1 incarnation.
 func TestRecreateAfterSoftDelete(t *testing.T) {

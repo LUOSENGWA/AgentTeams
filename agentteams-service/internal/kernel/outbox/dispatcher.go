@@ -1,13 +1,13 @@
 package outbox
 
-// The ops.outbox dispatcher (58 §4.2, 54 §4.4).
+// The ops.outbox dispatcher.
 //
 // It polls ops.outbox for pending/failed events, hands each one to the
 // controller adapter and records the outcome, so a business transaction and
 // its controller instruction never diverge: the row was enqueued in the
 // business transaction (enqueue.go), delivery is retried here with
 // exponential backoff, and an exhausted retry ends in the dead state instead
-// of being silently dropped (54 §4.4).
+// of being silently dropped.
 //
 // Single-instance design: R1 runs exactly one dispatcher, so events are
 // claimed implicitly by the SELECT and a duplicated delivery can only come
@@ -28,18 +28,19 @@ import (
 
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/adapter"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/config"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/opsqual"
 )
 
 const (
 	// eventProvision, eventUpdate and eventDeprovision are the frozen
-	// ops.outbox.event_type values (58 §4.2).
+	// ops.outbox.event_type values.
 	eventProvision   = "provision"
 	eventUpdate      = "update"
 	eventSync        = "sync"
 	eventDeprovision = "deprovision"
 
 	// statusPending, statusPublished, statusFailed and statusDead are the
-	// frozen ops.outbox.status values (58 §4.2).
+	// frozen ops.outbox.status values.
 	statusPending   = "pending"
 	statusPublished = "published"
 	statusFailed    = "failed"
@@ -129,14 +130,23 @@ const pendingColumns = "id, worker_name, generation, event_type, payload_json, a
 // selectPendingSQL fetches deliverable events in id order. next_attempt_at
 // NULL means "never attempted"; a future value is a backoff not yet due.
 // No FOR UPDATE SKIP LOCKED: seekdb 5.7 lacks it and R1 is single-instance
-// (see the package comment).
-const selectPendingSQL = "SELECT " + pendingColumns + " FROM ops.outbox WHERE status IN ('" + statusPending + "', '" + statusFailed + "') AND (next_attempt_at IS NULL OR next_attempt_at <= ?) ORDER BY id LIMIT ?"
+// (see the package comment). The schema qualifier follows the configured
+// OPS_DSN schema (opsqual), never a hardcoded literal.
+func selectPendingSQL() string {
+	return "SELECT " + pendingColumns + " FROM " + opsqual.Table("outbox") + " WHERE status IN ('" + statusPending + "', '" + statusFailed + "') AND (next_attempt_at IS NULL OR next_attempt_at <= ?) ORDER BY id LIMIT ?"
+}
 
-const (
-	markPublishedSQL = "UPDATE ops.outbox SET status = '" + statusPublished + "', attempts = attempts + 1, published_at = ?, updated_at = ? WHERE id = ?"
-	markFailedSQL    = "UPDATE ops.outbox SET status = '" + statusFailed + "', attempts = attempts + 1, next_attempt_at = ?, last_error = ?, updated_at = ? WHERE id = ?"
-	markDeadSQL      = "UPDATE ops.outbox SET status = '" + statusDead + "', attempts = attempts + 1, last_error = ?, updated_at = ? WHERE id = ?"
-)
+func markPublishedSQL() string {
+	return "UPDATE " + opsqual.Table("outbox") + " SET status = '" + statusPublished + "', attempts = attempts + 1, published_at = ?, updated_at = ? WHERE id = ?"
+}
+
+func markFailedSQL() string {
+	return "UPDATE " + opsqual.Table("outbox") + " SET status = '" + statusFailed + "', attempts = attempts + 1, next_attempt_at = ?, last_error = ?, updated_at = ? WHERE id = ?"
+}
+
+func markDeadSQL() string {
+	return "UPDATE " + opsqual.Table("outbox") + " SET status = '" + statusDead + "', attempts = attempts + 1, last_error = ?, updated_at = ? WHERE id = ?"
+}
 
 // maxLastError is the frozen ops.outbox.last_error width (VARCHAR(1024)).
 const maxLastError = 1024
@@ -153,7 +163,7 @@ func (d *Dispatcher) Tick(ctx context.Context) (int, error) {
 		return 0, errors.New("outbox: dispatcher has no event client")
 	}
 	now := d.now()
-	rows, err := d.DB.QueryContext(ctx, selectPendingSQL, now, int64(d.batch()))
+	rows, err := d.DB.QueryContext(ctx, selectPendingSQL(), now, int64(d.batch()))
 	if err != nil {
 		return 0, fmt.Errorf("outbox: select deliverable events: %w", err)
 	}
@@ -267,7 +277,7 @@ func (d *Dispatcher) deliver(ctx context.Context, ev pendingEvent, p payload) er
 }
 
 func (d *Dispatcher) markPublished(ctx context.Context, ev pendingEvent, now time.Time) error {
-	if _, err := d.DB.ExecContext(ctx, markPublishedSQL, now, now, ev.id); err != nil {
+	if _, err := d.DB.ExecContext(ctx, markPublishedSQL(), now, now, ev.id); err != nil {
 		return fmt.Errorf("outbox: mark event %d published: %w", ev.id, err)
 	}
 	return nil
@@ -275,21 +285,21 @@ func (d *Dispatcher) markPublished(ctx context.Context, ev pendingEvent, now tim
 
 func (d *Dispatcher) markFailed(ctx context.Context, ev pendingEvent, now time.Time, attempts int64, cause error) error {
 	next := now.Add(backoff(attempts))
-	if _, err := d.DB.ExecContext(ctx, markFailedSQL, next, truncateLastError(cause), now, ev.id); err != nil {
+	if _, err := d.DB.ExecContext(ctx, markFailedSQL(), next, truncateLastError(cause), now, ev.id); err != nil {
 		return fmt.Errorf("outbox: mark event %d failed: %w", ev.id, err)
 	}
 	return nil
 }
 
 func (d *Dispatcher) markDead(ctx context.Context, ev pendingEvent, now time.Time, cause error) error {
-	if _, err := d.DB.ExecContext(ctx, markDeadSQL, truncateLastError(cause), now, ev.id); err != nil {
+	if _, err := d.DB.ExecContext(ctx, markDeadSQL(), truncateLastError(cause), now, ev.id); err != nil {
 		return fmt.Errorf("outbox: mark event %d dead: %w", ev.id, err)
 	}
 	return nil
 }
 
 // backoff returns the delay after the n-th failed attempt:
-// OutboxBackoffBase * 2^(n-1), capped at OutboxBackoffCap (54 §4.4). The
+// OutboxBackoffBase * 2^(n-1), capped at OutboxBackoffCap. The
 // base and the cap come from the kernel config so there is one numeric
 // source for the retry policy.
 func backoff(attempt int64) time.Duration {
