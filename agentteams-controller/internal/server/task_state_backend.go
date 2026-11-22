@@ -175,20 +175,25 @@ func (b *fileTaskStateBackend) ReadBlob(ctx context.Context, key string) ([]byte
 
 // NewTaskStateBackend builds the backend selected by the
 // AGENTTEAMS_TASKFORGE_TASK_V1_BACKEND value. Exported so app wiring can
-// fail startup on an invalid value before the HTTP server is constructed. "file" is the default and the
-// only implemented implementation in S3; "r1" (taskforge client → service
-// /internal/v1) is implemented in S4 and fails startup until then so a
-// misconfigured deployment never runs half-cutover.
-func NewTaskStateBackend(name string, sc oss.StorageClient) (TaskStateBackend, error) {
-	return taskStateBackendFromName(name, sc)
+// fail startup on an invalid value before the HTTP server is constructed.
+// "file" is the default and the rollback target; "r1" (S4) maps the five
+// primitives onto the task service REST surface and requires r1deps
+// (taskforge client + claims audience) — an "r1" selection without wired
+// dependencies fails startup so a misconfigured deployment never runs
+// half-cutover.
+func NewTaskStateBackend(name string, sc oss.StorageClient, r1deps *R1Dependencies) (TaskStateBackend, error) {
+	return taskStateBackendFromName(name, sc, r1deps)
 }
 
-func taskStateBackendFromName(name string, sc oss.StorageClient) (TaskStateBackend, error) {
+func taskStateBackendFromName(name string, sc oss.StorageClient, r1deps *R1Dependencies) (TaskStateBackend, error) {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "", "file":
 		return newFileTaskStateBackend(sc), nil
 	case "r1":
-		return nil, errors.New("task/v1 backend \"r1\" is not implemented yet (S4 pending; keep AGENTTEAMS_TASKFORGE_TASK_V1_BACKEND=file)")
+		if r1deps == nil || r1deps.Client == nil {
+			return nil, errors.New("task/v1 backend \"r1\" requires wired taskforge client dependencies (server.R1Dependencies); wire it in app.go or keep AGENTTEAMS_TASKFORGE_TASK_V1_BACKEND=file")
+		}
+		return newR1TaskStateBackend(r1deps, sc), nil
 	default:
 		return nil, errors.New("invalid AGENTTEAMS_TASKFORGE_TASK_V1_BACKEND value \"" +
 			name + "\" (valid: file, r1)")

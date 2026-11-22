@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskforge"
 )
 
 // taskStateMemoryStore is an in-memory oss.StorageClient. It deliberately
@@ -191,7 +192,7 @@ func (s *taskStateStrictOSS) PutObjectIfNoneMatchStrict(ctx context.Context, key
 func TestNewTaskStateBackendSelection(t *testing.T) {
 	store := newTaskStateMemoryStore()
 	for _, name := range []string{"", "file", "FILE", "  file  "} {
-		backend, err := NewTaskStateBackend(name, store)
+		backend, err := NewTaskStateBackend(name, store, nil)
 		if err != nil {
 			t.Fatalf("backend %q: unexpected error: %v", name, err)
 		}
@@ -199,10 +200,25 @@ func TestNewTaskStateBackendSelection(t *testing.T) {
 			t.Fatalf("backend %q: got %T, want *fileTaskStateBackend", name, backend)
 		}
 	}
-	if _, err := NewTaskStateBackend("r1", store); err == nil || !strings.Contains(err.Error(), "not implemented") {
-		t.Fatalf("backend r1: want not-implemented error, got %v", err)
+	// r1 without wired dependencies fails startup: an S4 half-cutover
+	// deployment (r1 selected but no taskforge client) must never run.
+	if _, err := NewTaskStateBackend("r1", store, nil); err == nil || !strings.Contains(err.Error(), "requires wired") {
+		t.Fatalf("backend r1 (unwired): want wired-deps error, got %v", err)
 	}
-	if _, err := NewTaskStateBackend("bogus", store); err == nil || !strings.Contains(err.Error(), "invalid") {
+	// r1 with a taskforge client constructs (primitives are exercised
+	// against the live service at cutover time, S5).
+	cl, err := taskforge.NewClient("http://127.0.0.1:1", "test-secret")
+	if err != nil {
+		t.Fatalf("taskforge.NewClient: %v", err)
+	}
+	backend, err := NewTaskStateBackend("r1", store, &R1Dependencies{Client: cl, Audience: "agentteams-service"})
+	if err != nil {
+		t.Fatalf("backend r1 (wired): unexpected error: %v", err)
+	}
+	if _, ok := backend.(*r1TaskStateBackend); !ok {
+		t.Fatalf("backend r1: got %T, want *r1TaskStateBackend", backend)
+	}
+	if _, err := NewTaskStateBackend("bogus", store, nil); err == nil || !strings.Contains(err.Error(), "invalid") {
 		t.Fatalf("backend bogus: want invalid-value error, got %v", err)
 	}
 }

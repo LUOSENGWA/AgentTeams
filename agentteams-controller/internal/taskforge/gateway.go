@@ -119,6 +119,8 @@ func (g *Gateway) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/projects/{id}/complete", g.forward("POST", "/internal/v1/projects/%s/complete"))
 	mux.HandleFunc("POST /api/v1/projects/{id}/replan", g.forward("POST", "/internal/v1/projects/%s/replan"))
 	mux.HandleFunc("POST /api/v1/projects/{id}/cancel", g.forward("POST", "/internal/v1/projects/%s/cancel"))
+	// D7 (S4): project meta commit (If-Match CAS at the service).
+	mux.HandleFunc("PUT /api/v1/projects/{id}/meta", g.forward("PUT", "/internal/v1/projects/%s/meta"))
 	mux.HandleFunc("POST /api/v1/tasks", g.forward("POST", "/internal/v1/tasks"))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/prepare", g.forward("POST", "/internal/v1/tasks/%s/prepare"))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/assign", g.forward("POST", "/internal/v1/tasks/%s/assign"))
