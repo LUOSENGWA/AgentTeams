@@ -100,7 +100,6 @@ func (s *Server) limitBody(next http.Handler) http.Handler {
 	})
 }
 
-// --- routes ---
 
 func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
@@ -153,7 +152,6 @@ func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 	httputil.WriteJSON(w, status, readyOut{Status: string(module.StatusDegraded), Checks: checks})
 }
 
-// --- middleware ---
 
 type requestIDKey struct{}
 

@@ -273,7 +273,6 @@ func (s *MemorySource) Add(data ScopeData) error {
 	return nil
 }
 
-// --- Source implementation ---
 
 // Scopes implements Source.
 func (s *MemorySource) Scopes(context.Context) ([]ScopeInfo, error) {
@@ -533,7 +532,6 @@ func (s *MemorySource) Reindex(_ context.Context, scopeID string) (ReindexResult
 	}, nil
 }
 
-// --- helpers ---
 
 // visibleProjection returns the scope's nodes/edges after the hard scope
 // invariant: a team scope never exposes human:* nodes or edges touching them

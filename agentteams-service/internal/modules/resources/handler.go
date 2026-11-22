@@ -137,7 +137,6 @@ type CreateRequest struct {
 	State                        *string           `json:"state,omitempty"`
 }
 
-// --- create ---
 
 // maxRequestBodyBytes is the per-request body cap applied here as well as in
 // the kernel middleware, so an embedded handler (tests, future UDS) cannot
@@ -324,7 +323,6 @@ func (h *Handler) createWorker(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(body)
 }
 
-// --- list ---
 
 // workerFields is the parsed ?fields= selection of GET /api/v1/workers
 // (resource_handler.go:320-329).
@@ -482,7 +480,6 @@ func (h *Handler) listWorkersCore(w http.ResponseWriter, r *http.Request, caller
 	httputil.WriteJSON(w, http.StatusOK, workerListProjection{Workers: projected, Total: len(projected)})
 }
 
-// --- get ---
 
 func (h *Handler) getWorker(w http.ResponseWriter, r *http.Request) {
 	caller := identity.FromContext(r.Context())
@@ -607,7 +604,6 @@ func (h *Handler) enrichMemberships(ctx context.Context, workers []*Worker) {
 	}
 }
 
-// --- helpers ---
 
 func (h *Handler) logger() *slog.Logger {
 	if h.Log != nil {

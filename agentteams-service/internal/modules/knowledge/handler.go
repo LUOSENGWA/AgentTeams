@@ -328,7 +328,6 @@ func unwrapReason(err error) string {
 	return msg
 }
 
-// --- projection helpers ---
 
 func graphNodeOf(node Node) GraphNode {
 	return GraphNode{

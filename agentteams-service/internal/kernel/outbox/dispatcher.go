@@ -336,7 +336,6 @@ func truncateLastError(err error) string {
 	return string(runes[:maxLastError])
 }
 
-// --- configured defaults ---
 
 func (d *Dispatcher) interval() time.Duration {
 	if d.Interval > 0 {

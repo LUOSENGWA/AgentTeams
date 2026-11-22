@@ -53,7 +53,6 @@ func testL3() *identity.Identity {
 	}
 }
 
-// --- harness ---
 
 func testHandler(t *testing.T) *Handler {
 	t.Helper()
@@ -95,7 +94,6 @@ func wantError(t *testing.T, rec *httptest.ResponseRecorder, status int, code st
 	}
 }
 
-// --- GET /scopes ---
 
 func TestScopesContract(t *testing.T) {
 	handler := testHandler(t)
@@ -200,7 +198,6 @@ func TestScopesContract(t *testing.T) {
 	})
 }
 
-// --- GET /{scope}/tree ---
 
 func TestTreeContract(t *testing.T) {
 	handler := testHandler(t)
@@ -262,7 +259,6 @@ func TestTreeContract(t *testing.T) {
 	}
 }
 
-// --- GET /{scope}/graph ---
 
 func TestGraphContract(t *testing.T) {
 	handler := testHandler(t)
@@ -354,7 +350,6 @@ func TestGraphFrozenNodeSchema(t *testing.T) {
 	}
 }
 
-// --- GET /{scope}/content ---
 
 func TestContentContract(t *testing.T) {
 	handler := testHandler(t)
@@ -427,7 +422,6 @@ func TestContentContract(t *testing.T) {
 	}
 }
 
-// --- GET /{scope}/search ---
 
 func TestSearchContract(t *testing.T) {
 	handler := testHandler(t)
@@ -478,7 +472,6 @@ func TestSearchContract(t *testing.T) {
 	}
 }
 
-// --- POST /{scope}/reindex ---
 
 func TestReindexContract(t *testing.T) {
 	handler := testHandler(t)
@@ -531,7 +524,6 @@ func TestReindexContract(t *testing.T) {
 	})
 }
 
-// --- unwired backend ---
 
 func TestUnwiredBackendContract(t *testing.T) {
 	handler := &Handler{
