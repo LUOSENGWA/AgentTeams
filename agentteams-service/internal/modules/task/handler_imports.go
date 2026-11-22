@@ -5,7 +5,6 @@ import (
 	"strconv"
 )
 
-// createLegacyImport serves POST /imports/legacy.
 func (h *Handler) createLegacyImport(w http.ResponseWriter, r *http.Request) {
 	if h.ACL != nil && !CallerFromRequest(r).IsAdmin() {
 		writeTaskError(w, ErrForbidden)
@@ -36,7 +35,6 @@ func (h *Handler) createLegacyImport(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, rep)
 }
 
-// listLegacyImports serves GET /imports.
 func (h *Handler) listLegacyImports(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	list, err := h.Store.ListImportBatches(r.Context(), limit)
@@ -47,7 +45,6 @@ func (h *Handler) listLegacyImports(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"batches": list})
 }
 
-// getLegacyImport serves GET /imports/{id}.
 func (h *Handler) getLegacyImport(w http.ResponseWriter, r *http.Request) {
 	b, err := h.Store.GetImportBatch(r.Context(), r.PathValue("id"))
 	if err != nil {
@@ -57,7 +54,6 @@ func (h *Handler) getLegacyImport(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, b)
 }
 
-// rollbackLegacyImport serves POST /imports/{id}/rollback.
 func (h *Handler) rollbackLegacyImport(w http.ResponseWriter, r *http.Request) {
 	if h.ACL != nil && !CallerFromRequest(r).IsAdmin() {
 		writeTaskError(w, ErrForbidden)
@@ -71,7 +67,6 @@ func (h *Handler) rollbackLegacyImport(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"batch_id": id, "status": "rolled_back"})
 }
 
-// listLegacyImportConflicts serves GET /imports/{id}/conflicts.
 func (h *Handler) listLegacyImportConflicts(w http.ResponseWriter, r *http.Request) {
 	rows, err := h.Store.DB.QueryContext(r.Context(), "SELECT entity_type, entity_id, field, COALESCE(legacy_value,''), COALESCE(live_value,''), resolution FROM import_conflicts WHERE batch_id = ? ORDER BY entity_id, field", r.PathValue("id"))
 	if err != nil {
