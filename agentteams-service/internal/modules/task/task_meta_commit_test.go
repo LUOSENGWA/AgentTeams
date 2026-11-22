@@ -344,6 +344,27 @@ func TestValidateResultStatusInterrupted(t *testing.T) {
 	}
 }
 
+// TestWriteJSONNoTrailingNewline pins the BUG-① invariant: the task
+// module's JSON responses carry no trailing newline, so the MD5 of the raw
+// response bytes equals contentETag of the same document bytes on the
+// commit side (the ETag/CAS symmetry the workbench conditional-write pair
+// depends on).
+func TestWriteJSONNoTrailingNewline(t *testing.T) {
+	w := httptest.NewRecorder()
+	writeJSON(w, http.StatusOK, map[string]any{"id": "task-1", "status": "in_progress"})
+	body := w.Body.String()
+	if strings.HasSuffix(body, "\n") {
+		t.Fatalf("response body has a trailing newline: %q", body)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &m); err != nil {
+		t.Fatalf("response is not valid JSON: %v", err)
+	}
+	if m["id"] != "task-1" {
+		t.Fatalf("decoded body = %v", m)
+	}
+}
+
 func TestPutTaskMetaContract(t *testing.T) {
 	t.Run("missing If-Match is 428", func(t *testing.T) {
 		db, _, err := sqlmock.New()
@@ -460,7 +481,85 @@ func TestPutTaskMetaContract(t *testing.T) {
 			t.Fatalf("unmet expectations: %v", err)
 		}
 	})
+	t.Run("document ETag If-Match (current) commits via the row version", func(t *testing.T) {
+		// Dual-mode If-Match (S4 a2): the workbench sends back the document
+		// ETag it read from GET /tasks/{id}/meta. The handler resolves the
+		// current document digest, accepts a match, and commits against the
+		// true row version (the row-lock CAS stays the authoritative guard).
+		db, mock, err := sqlmock.New()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Close() })
+		h := &Handler{Store: metaStore(t, db)}
+		// Pre-read through the store's own scan path so the test holds the
+		// exact document digest the handler will compare against.
+		mock.ExpectQuery("SELECT id, project_uid, parent_task_id, .* FROM tasks WHERE id").
+			WillReturnRows(taskRow("in_progress", 5))
+		cur, gerr := h.Store.Get(context.Background(), "task-1")
+		if gerr != nil {
+			t.Fatalf("pre-read: %v", gerr)
+		}
+		docETag := contentETag(cur.MetaDocument())
+		mux := http.NewServeMux()
+		h.RegisterAt(mux, "/internal/v1")
+		mock.ExpectQuery("SELECT id, project_uid, parent_task_id, .* FROM tasks WHERE id").
+			WillReturnRows(taskRow("in_progress", 5)) // document-CAS read (Store.Get, no tx)
+		mock.ExpectBegin()
+		mock.ExpectQuery("SELECT id, project_uid, parent_task_id, .* FROM tasks WHERE id").
+			WillReturnRows(taskRow("in_progress", 5)) // row lock inside CommitTaskMeta
+		mock.ExpectExec("UPDATE tasks SET status = ?").
+			WillReturnResult(sqlmock.NewResult(1, 1))
+		metaCommitTail(t, mock)
+		body := "{\"id\":\"task-1\",\"project_uid\":\"proj-1\",\"status\":\"submitted\"}"
+		req := httptest.NewRequest(http.MethodPut, "/internal/v1/tasks/task-1/meta", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("If-Match", docETag)
+		req.Header.Set("X-Atf-Actor-Type", "system")
+		req.Header.Set("X-Atf-Actor", "svc-x")
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("code = %d, want 200 (body %s)", w.Code, w.Body.String())
+		}
+		if w.Header().Get("ETag") == "" {
+			t.Fatal("missing ETag header")
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet expectations: %v", err)
+		}
+	})
+	t.Run("document ETag If-Match (stale) is 409 conflict", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Close() })
+		h := &Handler{Store: metaStore(t, db)}
+		mux := http.NewServeMux()
+		h.RegisterAt(mux, "/internal/v1")
+		mock.ExpectQuery("SELECT id, project_uid, parent_task_id, .* FROM tasks WHERE id").
+			WillReturnRows(taskRow("in_progress", 5))
+		body := "{\"id\":\"task-1\",\"project_uid\":\"proj-1\",\"status\":\"submitted\"}"
+		req := httptest.NewRequest(http.MethodPut, "/internal/v1/tasks/task-1/meta", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("If-Match", strings.Repeat("ab", 16)) // well-formed digest shape, never the current one
+		req.Header.Set("X-Atf-Actor-Type", "system")
+		req.Header.Set("X-Atf-Actor", "svc-x")
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		if w.Code != http.StatusConflict {
+			t.Fatalf("code = %d, want 409 (body %s)", w.Code, w.Body.String())
+		}
+		if !strings.Contains(w.Body.String(), "\"code\":\"conflict\"") {
+			t.Fatalf("body missing conflict code: %s", w.Body.String())
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet expectations: %v", err)
+		}
+	})
 }
+
 // TestCreateTaskPersistsMetadataJSON pins the S4 lossless-migration
 // invariant on the create path: the metadata_json residual supplied at
 // create time must reach tasks.metadata_json (r1Backend.CreateTaskMeta

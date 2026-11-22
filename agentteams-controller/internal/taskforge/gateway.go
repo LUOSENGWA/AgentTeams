@@ -121,6 +121,13 @@ func (g *Gateway) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/projects/{id}/cancel", g.forward("POST", "/internal/v1/projects/%s/cancel"))
 	// D7 (S4): project meta commit (If-Match CAS at the service).
 	mux.HandleFunc("PUT /api/v1/projects/{id}/meta", g.forward("PUT", "/internal/v1/projects/%s/meta"))
+	// D4 (S4 a): task meta commit — the task-side mirror of the project
+	// meta forward above. If-Match passes through verbatim (decimal row
+	// version or document ETag; the service's dual-mode CAS resolves it).
+	// Without this route the external PUT /tasks/{id}/meta has no
+	// service-forward branch on the cutover stack (BUG-②: every write
+	// 404'd for service-first tasks).
+	mux.HandleFunc("PUT /api/v1/tasks/{id}/meta", g.forward("PUT", "/internal/v1/tasks/%s/meta"))
 	mux.HandleFunc("POST /api/v1/tasks", g.forward("POST", "/internal/v1/tasks"))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/prepare", g.forward("POST", "/internal/v1/tasks/%s/prepare"))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/assign", g.forward("POST", "/internal/v1/tasks/%s/assign"))

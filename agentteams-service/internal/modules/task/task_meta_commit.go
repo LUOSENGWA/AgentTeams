@@ -149,6 +149,22 @@ func contentETag(doc map[string]any) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// isContentETag reports whether v is a 32-character lowercase hex digest —
+// the shape of contentETag output, as opposed to a decimal task version.
+// Only values that fail decimal parsing ever reach this check, so a pure
+// decimal string can never be misclassified as a digest.
+func isContentETag(v string) bool {
+	if len(v) != 32 {
+		return false
+	}
+	for _, c := range v {
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
 // stateHasEdgeTo reports whether the live transition table has any edge
 // from current to target (decides whether a meta-commit status change is
 // legal; terminal states have no outgoing edges).
@@ -348,10 +364,34 @@ func (h *Handler) putTaskMeta(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v = strings.Trim(v, string(rune(34)))
-	expectedVersion, err := strconv.ParseInt(v, 10, 64)
-	if err != nil || expectedVersion < 0 {
-		writeTaskError(w, invalidRequest("task: invalid If-Match"))
-		return
+	expectedVersion, perr := strconv.ParseInt(v, 10, 64)
+	if perr != nil || expectedVersion < 0 {
+		// Dual-mode If-Match (S4 a2): a client that read the document ETag
+		// (MD5 of the canonical document bytes) from GET /tasks/{id}/meta
+		// sends that digest back as If-Match instead of the decimal row
+		// version. Accept it as document-CAS mode: compare it against the
+		// current document digest, reject a mismatch with 409/conflict, and
+		// commit against the true row version so a concurrent writer still
+		// loses exactly one row-lock CAS (no TOCTOU — the version check in
+		// CommitTaskMeta remains the authoritative guard). A value that is
+		// neither a non-negative decimal nor a 32-hex digest is rejected.
+		if !isContentETag(v) {
+			writeTaskError(w, invalidRequest("task: invalid If-Match"))
+			return
+		}
+		cur, gerr := h.Store.Get(r.Context(), r.PathValue("id"))
+		if gerr != nil {
+			writeTaskError(w, gerr)
+			return
+		}
+		if contentETag(cur.MetaDocument()) != v {
+			writeJSON(w, http.StatusConflict, map[string]string{
+				"code":    "conflict",
+				"message": "task meta commit: If-Match does not match the current document ETag",
+			})
+			return
+		}
+		expectedVersion = cur.Version
 	}
 	var body map[string]any
 	if err := decodeBodyLimit(r, &body, taskMetaCommitMaxBytes); err != nil {

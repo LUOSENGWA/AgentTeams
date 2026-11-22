@@ -492,3 +492,43 @@ func TestTaskForgeGatewayE2E_HumanL1Claims(t *testing.T) {
 		})
 	}
 }
+
+// TestTaskForgeGatewayE2E_TaskMetaWriteCutover pins the BUG-② fix surface:
+// under routes cutover, PUT /api/v1/tasks/{id}/meta is owned by the task
+// service through the gateway forward — the legacy PutTaskMeta registration
+// is skipped (registering both owners of the path would panic the mux at
+// startup, which constructing the server below proves avoided), and the
+// workbench's If-Match header passes through verbatim to the service's D4
+// dual-mode CAS.
+func TestTaskForgeGatewayE2E_TaskMetaWriteCutover(t *testing.T) {
+	stub, ts := newTaskForgeE2E(t, true, true)
+	resp, body := e2eDo(t, ts, http.MethodPut, "/api/v1/tasks/t1/meta",
+		strings.NewReader(`{"status":"submitted"}`),
+		map[string]string{"token": "1", "If-Match": "abc123def456abc123def456abc123de"})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("status = %d body=%s", resp.StatusCode, body)
+	}
+	stub.mu.Lock()
+	path, method := stub.path, stub.method
+	ifMatch := stub.headers.Get("If-Match")
+	stub.mu.Unlock()
+	if method != http.MethodPut || path != "/internal/v1/tasks/t1/meta" {
+		t.Fatalf("upstream = %s %s, want PUT /internal/v1/tasks/t1/meta", method, path)
+	}
+	if ifMatch != "abc123def456abc123def456abc123de" {
+		t.Fatalf("If-Match not passed through verbatim: %q", ifMatch)
+	}
+}
+
+// TestTaskForgeGatewayE2E_TaskMetaLegacySurface pins the other side of the
+// same registration decision: with routes cutover OFF the external
+// PUT /tasks/{id}/meta stays on the legacy PutTaskMeta surface. The un-
+// authenticated call must answer 401 from the authz middleware chain (route
+// registered) rather than 404 from the mux (route absent).
+func TestTaskForgeGatewayE2E_TaskMetaLegacySurface(t *testing.T) {
+	_, ts := newTaskForgeE2E(t, true, false)
+	resp, _ := e2eDo(t, ts, http.MethodPut, "/api/v1/tasks/t1/meta", strings.NewReader(`{"status":"submitted"}`), map[string]string{})
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401 from the legacy authz surface (not 404 from an unregistered route)", resp.StatusCode)
+	}
+}

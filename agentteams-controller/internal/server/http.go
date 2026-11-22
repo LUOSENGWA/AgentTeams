@@ -641,7 +641,16 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("POST /api/v1/tasks/{id}/plan", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(projh.PlanTask)))
 	mux.Handle("POST /api/v1/tasks/{id}/begin", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(projh.BeginTask)))
 	mux.Handle("GET /api/v1/tasks/{id}/meta", mw.RequireAuthz(authpkg.ActionGet, "task-meta", taskNameFn)(http.HandlerFunc(projh.GetTaskMeta)))
-	mux.Handle("PUT /api/v1/tasks/{id}/meta", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(projh.PutTaskMeta)))
+	// B26 pattern (BUG-② a / a-b): under routes cutover the task meta WRITE
+	// surface moves to the task service — registerTaskForgeGateway registers
+	// the same external path for the service forward, and registering both
+	// would panic the mux. The W5 stop window (PutTaskMeta) therefore applies
+	// only to the legacy path: on the cutover stack the forwarded service
+	// write is the intended write authority, and STOP_META_WRITES freezes the
+	// legacy OSS branch, not the service path ("double-state dead" fixed).
+	if !deps.TaskForgeRoutesCutover {
+		mux.Handle("PUT /api/v1/tasks/{id}/meta", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(projh.PutTaskMeta)))
+	}
 
 	// --- Gateway ---
 	gh := NewGatewayHandler(deps.Gateway)

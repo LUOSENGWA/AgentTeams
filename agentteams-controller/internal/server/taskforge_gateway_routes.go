@@ -120,6 +120,11 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 		// the response ETag (workbench putProjectMeta URL semantics
 		// unchanged; see project-meta-carrier-trace-20261121.md).
 		reg("PUT /api/v1/projects/{id}/meta", authpkg.ActionUpdate, "project", id)
+		// D4 (S4 a): task meta commit — completes the task-side write
+		// cutover (mirror of the project meta forward above). The legacy
+		// PutTaskMeta registration in http.go is skipped under cutover
+		// (B26 pattern) so the mux never sees both owners of the route.
+		reg("PUT /api/v1/tasks/{id}/meta", authpkg.ActionUpdate, "task", id)
 		reg("POST /api/v1/tasks", authpkg.ActionCreate, "task", nil)
 		reg("POST /api/v1/tasks/{id}/prepare", authpkg.ActionUpdate, "task", id)
 		reg("POST /api/v1/tasks/{id}/assign", authpkg.ActionUpdate, "task", id)
