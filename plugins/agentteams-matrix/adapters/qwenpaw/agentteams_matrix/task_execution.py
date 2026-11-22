@@ -154,6 +154,15 @@ class TaskExecution:
                 task_id, team = entry["task"]["task_id"], entry["team_id"]
                 if (only_task is not None and task_id != only_task) or (source and team != source["work"]["team_id"]):
                     continue
+                # API/controller-originated tasks carry no Matrix room of
+                # origin. Native recovery resumes the turn through that
+                # origin room (shared input keying, reply delivery), so a
+                # roomless document cannot be natively recovered. Skip it
+                # before claiming: one malformed document must neither
+                # raise KeyError nor claim-and-stall the whole pass.
+                if not entry["task"].get("room_id"):
+                    logger.warning("Task %s has no room_id; native recovery not applicable", task_id)
+                    continue
                 if source_room is not None and entry["task"].get("room_id") != source_room:
                     continue
                 execution = entry["task"].get("execution") or {}
