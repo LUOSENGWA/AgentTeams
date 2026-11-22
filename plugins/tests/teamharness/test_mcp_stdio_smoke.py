@@ -40,7 +40,8 @@ def test_mcp_stdio_initialize_and_tools_list() -> None:
     assert init["result"]["serverInfo"]["version"] == _manifest_version()
     assert init["result"]["capabilities"]["tools"] == {}
     names = {tool["name"] for tool in tools["result"]["tools"]}
-    assert names == {"health", "message", "roomflow", "filesync", "artifact", "projectflow", "taskflow", "build_review_context", "checklist"}
+    assert names == {"health", "message", "roomflow", "filesync", "artifact", "projectflow", "taskflow", "build_review_context", "checklist", "task"}
+    # task = S2 task/v1 protocol port (task_cli MCP tool); 9-tool set was pre-port.
 
 
 def test_mcp_version_from_qwenpaw_installed_layout(tmp_path: Path) -> None:

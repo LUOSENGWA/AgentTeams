@@ -40,6 +40,15 @@ class _FakeResponse:
     def read(self): return self._data
 
 
+def _clear_bound_server_copy(monkeypatch):
+    """server.py binds refs._current at import time (refs.bind(globals()));
+    any co-collected test module that imports server leaves it bound, which
+    would shadow refs._defined['_runtime_role'] (resolve() checks _current
+    first).  Clearing it makes the role monkeypatch below take effect.
+    """
+    monkeypatch.setattr(refs, "_current", None)
+
+
 def test_bare_manager_user_send_reaches_direct_room(monkeypatch):
     """A bare manager-to-user send (retry/resend, probe, ordinary
     conversation) produces no coordination handoff delivery and falls
@@ -53,6 +62,7 @@ def test_bare_manager_user_send_reaches_direct_room(monkeypatch):
     room rather than failing a handoff gate for a missing origin event id.
     """
     monkeypatch.setitem(refs._defined, "_runtime_role", lambda: "manager")
+    _clear_bound_server_copy(monkeypatch)
     _matrix_env(monkeypatch)
     monkeypatch.setattr(message_tool, "_direct_message_room", lambda *a, **k: "!pair:test")
     monkeypatch.setattr(message_tool.urllib.request, "urlopen", lambda request, timeout: _FakeResponse())
@@ -80,6 +90,7 @@ def test_bare_manager_user_send_reaches_direct_room(monkeypatch):
 
 def test_manager_task_handoff_still_uses_coordination(monkeypatch):
     monkeypatch.setitem(refs._defined, "_runtime_role", lambda: "manager")
+    _clear_bound_server_copy(monkeypatch)
     monkeypatch.setenv("TEAMHARNESS_COORDINATION_URL", "http://controller:8090")
     monkeypatch.setattr(message_tool, "_direct_message_room", lambda *a, **k: "!pair:test")
     calls = []
