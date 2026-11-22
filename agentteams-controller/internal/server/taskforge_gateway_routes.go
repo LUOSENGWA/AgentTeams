@@ -114,6 +114,12 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 		reg("POST /api/v1/projects/{id}/complete", authpkg.ActionUpdate, "project", id)
 		reg("POST /api/v1/projects/{id}/replan", authpkg.ActionUpdate, "project", id)
 		reg("POST /api/v1/projects/{id}/cancel", authpkg.ActionUpdate, "project", id)
+		// D7 (S4): project meta commit — completes the U4-4 write-cutover
+		// contract on the gateway side. The generic forward passes
+		// If-Match + body through to the service CAS endpoint and echoes
+		// the response ETag (workbench putProjectMeta URL semantics
+		// unchanged; see project-meta-carrier-trace-20261121.md).
+		reg("PUT /api/v1/projects/{id}/meta", authpkg.ActionUpdate, "project", id)
 		reg("POST /api/v1/tasks", authpkg.ActionCreate, "task", nil)
 		reg("POST /api/v1/tasks/{id}/prepare", authpkg.ActionUpdate, "task", id)
 		reg("POST /api/v1/tasks/{id}/assign", authpkg.ActionUpdate, "task", id)

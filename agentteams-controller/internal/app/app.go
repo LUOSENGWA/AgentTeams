@@ -773,7 +773,10 @@ func (a *App) initHTTPServer(_ context.Context) error {
 	// task/v1 protocol state backend selection (design 33 §2.2): an invalid
 	// AGENTTEAMS_TASKFORGE_TASK_V1_BACKEND value fails startup so a
 	// misconfigured deployment never runs half-cutover.
-	taskStateBackend, err := server.NewTaskStateBackend(a.cfg.TaskForgeTaskV1Backend, a.oss)
+	taskStateBackend, err := server.NewTaskStateBackend(a.cfg.TaskForgeTaskV1Backend, a.oss, &server.R1Dependencies{
+		Client:   taskForgeClient,
+		Audience: a.cfg.TaskForgeClaimsAudience,
+	})
 	if err != nil {
 		return fmt.Errorf("task/v1 state backend: %w", err)
 	}
