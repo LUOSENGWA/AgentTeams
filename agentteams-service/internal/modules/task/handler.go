@@ -479,7 +479,18 @@ func decodeBodyLimit(r *http.Request, dst any, limit int64) error {
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	// Serialize without a trailing newline: ETag-bearing endpoints (project
+	// meta D7, task meta D4) must return response bytes identical to the
+	// canonical document bytes, so the MD5 digest the cutover read path
+	// computes from the raw response equals the CAS comparison value the
+	// commit path computes from the stored document. json.Encoder.Encode
+	// appends one, which is exactly the asymmetry behind the constant-409
+	// on workbench project-meta writes (BUG-①).
+	b, err := json.Marshal(v)
+	if err != nil {
+		return
+	}
+	_, _ = w.Write(b)
 }
 
 // ErrInvalidRequest marks a request that failed field-level validation.
