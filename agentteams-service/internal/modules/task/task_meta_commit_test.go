@@ -461,3 +461,85 @@ func TestPutTaskMetaContract(t *testing.T) {
 		}
 	})
 }
+// TestCreateTaskPersistsMetadataJSON pins the S4 lossless-migration
+// invariant on the create path: the metadata_json residual supplied at
+// create time must reach tasks.metadata_json (r1Backend.CreateTaskMeta
+// sends the whole protocol document verbatim; a dropped residual would
+// make the first read-back lossy — create -> read -> commit would
+// silently truncate the protocol document to its typed fields).
+func TestCreateTaskPersistsMetadataJSON(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	s := metaStore(t, db)
+
+	doc := []byte(`{"tasks_plan":[{"id":"p1","title":"step one"}],"execution_identity":{"agent_id":"w1"}}`)
+	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO tasks")).
+		WithArgs(
+			"task-9", nil, nil, nil,          // id / project_uid / parent_task_id / executing_team_id
+			"main", nil, nil, "team", nil,    // task_kind / team_id / main_task_id / scope_type / scope_id
+			"title nine", nil, "planned", 0,  // title / description / status / priority
+			nil, nil, "user", "u1", "r4",      // assignee_type / assignee_id / creator_type / creator_id / decision_class
+			metaNow, metaNow,                // created_at / updated_at
+			nil, nil, nil, nil, nil,          // retry_of / source_event / final_recipient_type / final_recipient_id / dispatch_agent
+			string(doc),                      // metadata_json (the pin)
+		).WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT COALESCE(MAX(seq), 0) + 1 FROM task_events WHERE task_id = ?")).
+		WillReturnRows(sqlmock.NewRows([]string{"seq"}).AddRow(1))
+	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO task_events")).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectExec("INSERT INTO .*audit_events").
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+
+	// Creator fields are handler-layer wiring (createTask copies the actor);
+	// at store level they ride on the Task literal.
+	created, err := s.Create(context.Background(), &Task{ID: "task-9", Title: "title nine", CreatorType: "user", CreatorID: "u1", MetadataJSON: doc}, Actor{Type: "user", ID: "u1"})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if len(created.MetadataJSON) == 0 {
+		t.Fatal("returned row lost the metadata_json residual")
+	}
+	var back map[string]any
+	if err := json.Unmarshal(created.MetadataJSON, &back); err != nil {
+		t.Fatalf("residual decode: %v", err)
+	}
+	if _, ok := back["tasks_plan"]; !ok {
+		t.Fatal("tasks_plan missing from residual")
+	}
+
+}
+
+// TestCreateTaskNoResidualStoresNull pins the NULL branch of the same
+// INSERT (metadata_json omitted on the wire -> column stays NULL).
+func TestCreateTaskNoResidualStoresNull(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	s := metaStore(t, db)
+
+	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO tasks")).
+		WithArgs(
+			"task-10", nil, nil, nil, "main", nil, nil, "team", nil, "plain",
+			nil, "planned", 0, nil, nil, "user", "u1", "r4", metaNow, metaNow,
+			nil, nil, nil, nil, nil, nil, // lineage x5 + metadata_json stays NULL
+		).WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT COALESCE(MAX(seq), 0) + 1 FROM task_events WHERE task_id = ?")).
+		WillReturnRows(sqlmock.NewRows([]string{"seq"}).AddRow(1))
+	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO task_events")).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectExec("INSERT INTO .*audit_events").
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+
+	if _, err := s.Create(context.Background(), &Task{ID: "task-10", Title: "plain", CreatorType: "user", CreatorID: "u1"}, Actor{Type: "user", ID: "u1"}); err != nil {
+		t.Fatalf("Create (no residual): %v", err)
+	}
+}
