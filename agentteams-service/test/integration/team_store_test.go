@@ -71,7 +71,6 @@ func TestTeamStoreReadPath(t *testing.T) {
 		t.Fatalf("missing team err = %v, want ErrNotFound", err)
 	}
 
-	// A tombstone hides the team from both list and get.
 	if _, err := h.res.ExecContext(ctx,
 		"INSERT INTO team_deletions (team_uid, deleted_at, reason) VALUES (?, ?, 'test')",
 		"01TEAM0000000000000000001", now); err != nil {
@@ -85,7 +84,6 @@ func TestTeamStoreReadPath(t *testing.T) {
 		t.Fatalf("deleted team err = %v, want ErrNotFound", err)
 	}
 
-	// An importer upsert clears the tombstone (delete -> recreate).
 	if _, err := h.store.ImportTeams(ctx, []json.RawMessage{[]byte(doc)}); err != nil {
 		t.Fatalf("re-import after delete: %v", err)
 	}

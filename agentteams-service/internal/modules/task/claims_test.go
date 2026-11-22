@@ -50,7 +50,6 @@ func TestClaimsHumanV0(t *testing.T) {
 	if _, err := ClaimsFromHeader(secret, now, h2); err == nil {
 		t.Fatal("header-less human signature accepted")
 	}
-	// Flag set in header but signature computed without it → invalid.
 	c2 := Claims{ActorType: "system", ActorID: "stg-admin", TeamID: "stg-t1", RequestID: "req-1", IssuedAt: 1700000000}
 	h3 := signedHeaders(secret, c2)
 	h3.Set("X-Atf-Human", "1")

@@ -69,8 +69,6 @@ func run() int {
 			return 1
 		}
 		defer cfgDB.Close()
-		// config.policy enforcement (quota + approval) for the supervised
-		// task module.
 		store.Policies = &policy.Quota{DB: cfgDB}
 		store.ApprovalPolicies = &policy.Approval{DB: cfgDB}
 		store.Allowlists = &policy.Allowlist{DB: cfgDB}

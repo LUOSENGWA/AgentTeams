@@ -72,7 +72,6 @@ func TestTaskHandlerLifecycle(t *testing.T) {
 		t.Fatalf("list tasks = %v", body["tasks"])
 	}
 
-	// start via store, submit over HTTP with If-Match
 	mustTransition(t, s, "h1", task.ActionStart, task.TransitionOpts{})
 	code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/h1/submit", `{"submission_id":"sub-h1"}`, map[string]string{"If-Match": "2"})
 	if code != http.StatusOK || body["status"] != "submitted" || body["submission_id"] != "sub-h1" {
@@ -83,7 +82,6 @@ func TestTaskHandlerLifecycle(t *testing.T) {
 	if code != http.StatusOK || body["version"].(float64) != 3 {
 		t.Fatalf("duplicate submit = %d %v", code, body)
 	}
-	// a different submission id with a stale If-Match conflicts
 	code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/h1/submit", `{"submission_id":"sub-other"}`, map[string]string{"If-Match": "2"})
 	if code != http.StatusConflict {
 		t.Fatalf("stale submit = %d %v", code, body)
@@ -92,7 +90,6 @@ func TestTaskHandlerLifecycle(t *testing.T) {
 		t.Fatalf("stale error = %v", body)
 	}
 
-	// invalid transition
 	mustTask(t, s, "h2")
 	code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/h2/accept", "", nil)
 	if code != http.StatusConflict {
@@ -102,7 +99,6 @@ func TestTaskHandlerLifecycle(t *testing.T) {
 		t.Fatalf("accept error = %v", body)
 	}
 
-	// claim + lease conflict + same-holder idempotency
 	mustTask(t, s, "h3")
 	code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/h3/claim", `{"holder_id":"w1"}`, nil)
 	if code != http.StatusOK || body["status"] != "in_progress" {
@@ -121,7 +117,6 @@ func TestTaskHandlerLifecycle(t *testing.T) {
 		t.Fatalf("idempotent claim = %d %v", code, body)
 	}
 
-	// reads
 	code, body = httpJSON(t, http.MethodGet, ts.URL+"/api/v1/tasks/h1/timeline", "", nil)
 	if code != http.StatusOK {
 		t.Fatalf("timeline = %d %v", code, body)
@@ -138,7 +133,6 @@ func TestTaskHandlerLifecycle(t *testing.T) {
 		t.Fatalf("artifacts = %d %v", code, body)
 	}
 
-	// missing submission id and missing task
 	mustTask(t, s, "h4")
 	code, _ = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/h4/submit", "", nil)
 	if code != http.StatusBadRequest {

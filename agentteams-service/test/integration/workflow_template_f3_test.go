@@ -27,7 +27,6 @@ func TestWorkflowTemplateLifecycle(t *testing.T) {
 		"edges": []map[string]any{{"from": "a", "to": "b"}, {"from": "b", "to": "c"}, {"from": "b", "to": "d"}},
 	})
 
-	// 1. Create draft v1; identical re-upsert is a no-op.
 	t1, err := s.UpsertWorkflowTemplate(ctx, "f3-tpl", "f3-key", "F3 Template", "global", def1, actor)
 	if err != nil {
 		t.Fatalf("create template: %v", err)
@@ -48,7 +47,6 @@ func TestWorkflowTemplateLifecycle(t *testing.T) {
 	}
 	v1Hash := append([]byte(nil), v1.Definition...)
 
-	// 2. A changed definition appends v2; v1 bytes stay immutable.
 	t2, err := s.UpsertWorkflowTemplate(ctx, "f3-tpl", "f3-key", "F3 Template", "global", def2, actor)
 	if err != nil {
 		t.Fatalf("upsert v2: %v", err)
@@ -64,7 +62,6 @@ func TestWorkflowTemplateLifecycle(t *testing.T) {
 		t.Fatalf("v1 definition changed:\n%s\nvs\n%s", v1b.Definition, v1Hash)
 	}
 
-	// 3. Publish v1: header points at the published version.
 	pub, err := s.PublishWorkflowTemplate(ctx, "f3-tpl", 1, actor)
 	if err != nil {
 		t.Fatalf("publish v1: %v", err)
@@ -76,14 +73,12 @@ func TestWorkflowTemplateLifecycle(t *testing.T) {
 		t.Fatalf("republish idempotent: %v", err)
 	}
 
-	// 4. Project via the legacy import path (creates projects row + instance).
 	rep, err := s.ImportProjectWorkflow(ctx, "f3-proj", map[string]any{"project_id": "f3-proj", "title": "F3 project"}, actor)
 	if err != nil {
 		t.Fatalf("import project: %v", err)
 	}
 	proj := rep.ProjectUID
 
-	// 5. Instantiate from the published v1 (explicit version pin).
 	inst, err := s.InstantiateProjectWorkflow(ctx, proj, "f3-tpl", 1, actor)
 	if err != nil {
 		t.Fatalf("instantiate: %v", err)
@@ -93,7 +88,6 @@ func TestWorkflowTemplateLifecycle(t *testing.T) {
 	}
 	firstVersion := inst.InstanceVersion
 
-	// 6. Re-instantiate with the same pin + graph: no-op, no event.
 	inst2, err := s.InstantiateProjectWorkflow(ctx, proj, "f3-tpl", 1, actor)
 	if err != nil {
 		t.Fatalf("re-instantiate: %v", err)
@@ -102,7 +96,6 @@ func TestWorkflowTemplateLifecycle(t *testing.T) {
 		t.Fatalf("no-op violated: %+v (first %d)", inst2, firstVersion)
 	}
 
-	// 7. The five-tuple projection works on the template-derived graph.
 	view, err := s.GetProjectWorkflow(ctx, proj)
 	if err != nil {
 		t.Fatalf("view: %v", err)
@@ -114,7 +107,6 @@ func TestWorkflowTemplateLifecycle(t *testing.T) {
 		t.Fatalf("next = %v, want [a]", view.Next)
 	}
 
-	// 8. Explicit upgrade to published v2: pin moves, graph untouched.
 	if _, err := s.PublishWorkflowTemplate(ctx, "f3-tpl", 2, actor); err != nil {
 		t.Fatalf("publish v2: %v", err)
 	}
@@ -133,7 +125,6 @@ func TestWorkflowTemplateLifecycle(t *testing.T) {
 		t.Fatalf("upgrade rewrote the graph: %d nodes", len(view2.Nodes))
 	}
 
-	// 9. Upgrading to a non-published version is rejected.
 	def3 := mustJSON(t, "def3", map[string]any{
 		"nodes": []map[string]any{{"node_key": "a"}, {"node_key": "z"}},
 		"edges": []map[string]any{},
@@ -152,7 +143,6 @@ func TestWorkflowTemplateLifecycle(t *testing.T) {
 		t.Fatalf("rejected upgrade mutated state: %d nodes", len(view3.Nodes))
 	}
 
-	// 10. Visibility: a team-scoped template is hidden without the team.
 	if _, err := s.UpsertWorkflowTemplate(ctx, "f3-team-tpl", "f3-team-key", "Team Tpl", "team", def1, actor); err != nil {
 		t.Fatalf("team template: %v", err)
 	}
@@ -171,7 +161,6 @@ func TestWorkflowTemplateLifecycle(t *testing.T) {
 		t.Fatalf("global template missing from visible list: %v", list)
 	}
 
-	// 11. Event timeline: instantiated + template_upgraded in seq order.
 	evs, err := s.ListWorkflowEvents(ctx, proj, "", 0, 0)
 	if err != nil {
 		t.Fatalf("events: %v", err)

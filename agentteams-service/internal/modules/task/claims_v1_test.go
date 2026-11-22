@@ -42,7 +42,6 @@ func TestVerifierV1(t *testing.T) {
 	if err := v.Verify(r); err != nil {
 		t.Fatalf("valid v1: %v", err)
 	}
-	// replay of the same jti is rejected
 	r2 := httptest.NewRequest(http.MethodGet, "/", nil)
 	r2.Header = v1Headers("current-secret", c)
 	if err := v.Verify(r2); err == nil {
@@ -64,7 +63,6 @@ func TestVerifierV1(t *testing.T) {
 	if err := v.Verify(rp); err != nil {
 		t.Fatalf("previous key: %v", err)
 	}
-	// wrong audience and bad signature fail
 	bad := c
 	bad.Audience = "other-module"
 	rb := httptest.NewRequest(http.MethodGet, "/", nil)
@@ -130,7 +128,6 @@ func TestVerifierLegacyV0Disabled(t *testing.T) {
 	if err := v.Verify(r); err == nil {
 		t.Fatal("v0 accepted with V0Disabled=true")
 	}
-	// v1 must still verify while v0 is disabled
 	c1 := ClaimsV1{Audience: "agentteams-service", ActorType: "worker", ActorID: "w1", IssuedAt: now.Unix()}
 	r2 := httptest.NewRequest(http.MethodGet, "/", nil)
 	r2.Header = v1Headers("current-secret", c1)

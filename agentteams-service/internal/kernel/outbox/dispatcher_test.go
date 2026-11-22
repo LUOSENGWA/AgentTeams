@@ -35,7 +35,6 @@ type deprovisionCall struct {
 	incarnation string
 }
 
-// fakeEventClient records deliveries and returns the configured errors.
 type fakeEventClient struct {
 	provisionErrs  []error // consumed one per Provision call; empty = success
 	deprovisionErr error
@@ -285,8 +284,6 @@ func TestTickTruncatesLastError(t *testing.T) {
 }
 
 func TestTickContinuesAfterSingleFailure(t *testing.T) {
-	// The first event fails to deliver, the second publishes: the batch
-	// must not stop on a delivery failure.
 	client := &fakeEventClient{provisionErrs: []error{errors.New("boom"), nil}}
 	d, mock := newTestDispatcher(t, client)
 	expectSelect(mock, pendingRows(

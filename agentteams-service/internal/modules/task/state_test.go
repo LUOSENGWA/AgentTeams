@@ -8,7 +8,6 @@ import (
 	"testing"
 )
 
-// want is the live contract table used by the matrix test.
 var want = map[State]map[Action]State{
 	StatePlanned: {
 		ActionPrepare: StatePrepared,
@@ -105,7 +104,6 @@ type contract struct {
 	Transitions map[State][]State `json:"transitions"`
 }
 
-// TestContractFileSync pins the Go table to the TeamHarness contract JSON.
 func TestContractFileSync(t *testing.T) {
 	path := filepath.Join("..", "..", "..", "..", "plugins", "teamharness", "contracts", "task-transitions.json")
 	raw, err := os.ReadFile(path)

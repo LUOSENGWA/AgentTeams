@@ -58,8 +58,6 @@ func TestUpstreamTransitionContract(t *testing.T) {
 	}
 }
 
-// TestUpstreamSignalContract keeps the notification catalog aligned with the
-// canonical 14-event signal mapping.
 func TestUpstreamSignalContract(t *testing.T) {
 	m, err := contracts.LoadSignalMapping()
 	if err != nil {

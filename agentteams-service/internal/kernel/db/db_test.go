@@ -70,7 +70,6 @@ func TestHealthSQLMock(t *testing.T) {
 
 	ps := &Pools{Res: resDB, Ops: opsDB}
 
-	// Both pools ping OK → healthy.
 	resMock.ExpectPing()
 	opsMock.ExpectPing()
 	if err := ps.Health(context.Background()); err != nil {

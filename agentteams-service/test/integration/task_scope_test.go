@@ -16,7 +16,6 @@ func TestTaskScopeA1(t *testing.T) {
 	ts, s := newACLTaskHTTP(t)
 	const myTeam, otherTeam = "01ARZ3NDEKTSV4RRFFQ69G5FAW", "01ARZ3NDEKTSV4RRFFQ69G5FAZ"
 
-	// 1. team caller creates a project-less task: 201, scope=team.
 	code, body := httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks",
 		`{"title":"team task","team_id":"`+myTeam+`"}`, aclHeaders("worker", "w1", myTeam))
 	if code != http.StatusCreated {
@@ -35,7 +34,6 @@ func TestTaskScopeA1(t *testing.T) {
 		t.Fatalf("stranger get = %d, want 404", code)
 	}
 
-	// 4. team-less human: principal scope, creator-only.
 	code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks",
 		`{"title":"personal"}`, aclHeaders("human", "h1", ""))
 	if code != http.StatusCreated {
@@ -52,7 +50,6 @@ func TestTaskScopeA1(t *testing.T) {
 		t.Fatalf("principal creator = %d, want 200", code)
 	}
 
-	// 5. team-less agent: agent scope.
 	code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks",
 		`{"title":"agent task"}`, aclHeaders("agent", "agent-x", ""))
 	if code != http.StatusCreated || body["scope_type"] != "agent" || body["scope_id"] != "agent-x" {
@@ -66,7 +63,6 @@ func TestTaskScopeA1(t *testing.T) {
 		t.Fatalf("impersonation = %d, want 403", code)
 	}
 
-	// 7. list ACL: unfiltered list stays admin-only; own-team filter works.
 	if code, _ = httpJSON(t, http.MethodGet, ts.URL+"/api/v1/tasks", "", aclHeaders("worker", "w1", myTeam)); code != http.StatusForbidden {
 		t.Fatalf("list unfiltered = %d, want 403", code)
 	}
@@ -81,7 +77,6 @@ func TestTaskScopeA1(t *testing.T) {
 		t.Fatalf("list other team = %d, want 403", code)
 	}
 
-	// 8. project regression: dispatch team backfilled from the owner team.
 	project := "01ARZ3NDEKTSV4RRFFQ69G5FAV"
 	if _, err := s.CreateProject(context.Background(), &task.Project{UID: project, Key: "scope", Name: "Scope", OwnerScope: "team", OwnerTeamID: myTeam}, task.Actor{Type: "system", ID: "admin"}); err != nil {
 		t.Fatalf("project: %v", err)
@@ -95,8 +90,6 @@ func TestTaskScopeA1(t *testing.T) {
 		t.Fatalf("project task view = %v", body)
 	}
 
-	// 9. main_task_id fence: execution under a main task ok; unknown or self
-	//    main is rejected with 400.
 	code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks",
 		`{"title":"child","task_kind":"execution","main_task_id":"`+id+`"}`, aclHeaders("worker", "w1", myTeam))
 	if code != http.StatusCreated || body["main_task_id"] != id {

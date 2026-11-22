@@ -67,14 +67,12 @@ func TestManagerInstallActivateRollback(t *testing.T) {
 	if _, err := m.Install(ctx, dir2, man2); err != nil {
 		t.Fatalf("install v2: %v", err)
 	}
-	// health failure keeps the previous version active
 	if err := m.Activate(ctx, "powercontext", "1.1.0", func(context.Context, string) error { return errors.New("unhealthy") }); err == nil {
 		t.Fatalf("activate v2 should fail health")
 	}
 	if cur, _ := m.Current("powercontext"); cur != "1.0.0" {
 		t.Fatalf("current after failed health = %q", cur)
 	}
-	// good activation then rollback
 	if err := m.Activate(ctx, "powercontext", "1.1.0", healthOK); err != nil {
 		t.Fatalf("activate v2: %v", err)
 	}
@@ -120,12 +118,10 @@ func TestManagerRejectsDifferentContentAndTamper(t *testing.T) {
 	if _, err := m.Install(ctx, dir, man); err != nil {
 		t.Fatalf("idempotent install: %v", err)
 	}
-	// same version, different bytes
 	dir2, man2 := writeTestBundle(t, root, "pc", "1.0.0", map[string]string{"a.txt": "two"})
 	if _, err := m.Install(ctx, dir2, man2); err == nil {
 		t.Fatalf("different content for same version should fail")
 	}
-	// tampered bundle
 	dir3, man3 := writeTestBundle(t, root, "pc2", "1.0.0", map[string]string{"b.txt": "x"})
 	if err := os.WriteFile(filepath.Join(dir3, "b.txt"), []byte("y"), 0o644); err != nil {
 		t.Fatal(err)

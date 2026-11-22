@@ -23,9 +23,6 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/task"
 )
 
-// TestTaskForgeModuleUDSEndToEnd builds the real taskforge module binary and
-// exercises the UDS-only module protocol: internal-token gate, health/ready,
-// claims-header execution and the real MySQL task store.
 func TestTaskForgeModuleUDSEndToEnd(t *testing.T) {
 	resDSN, opsDSN := os.Getenv("AGENTTEAMS_TEST_RES_DSN"), os.Getenv("AGENTTEAMS_TEST_OPS_DSN")
 	if resDSN == "" || opsDSN == "" {
@@ -80,7 +77,6 @@ func TestTaskForgeModuleUDSEndToEnd(t *testing.T) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	// missing token is rejected by the module gate
 	resp, err := client.Get("http://module/internal/v1/tasks")
 	if err != nil {
 		t.Fatal(err)
@@ -89,7 +85,6 @@ func TestTaskForgeModuleUDSEndToEnd(t *testing.T) {
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("no token = %d", resp.StatusCode)
 	}
-	// kernel-injected token + verified claims execute the real handler/store
 	project := task.NewID()
 	create, _ := http.NewRequest(http.MethodPost, "http://module/internal/v1/projects", strings.NewReader(`{"project_uid":"`+project+`","project_key":"e2e-`+project+`","owner_scope":"team","name":"E2E module"}`))
 	create.Header.Set("X-Atf-Internal-Token", "e2e-module-token")
@@ -125,7 +120,6 @@ func TestTaskForgeModuleUDSEndToEnd(t *testing.T) {
 	if _, ok := body["tasks"]; !ok {
 		t.Fatalf("tasks body = %s", raw)
 	}
-	// graceful SIGTERM shutdown
 	if err := cmd.Process.Signal(os.Interrupt); err != nil {
 		t.Logf("signal: %v", err)
 	}

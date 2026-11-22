@@ -67,7 +67,6 @@ func TestWorkflowImport(t *testing.T) {
 		t.Fatalf("node statuses = %v", statuses)
 	}
 
-	// idempotent re-import
 	rep2, err := s.ImportProjectWorkflow(ctx, uid, legacyMap(t, legacyProjectJSON), actor)
 	if err != nil {
 		t.Fatalf("reimport: %v", err)
@@ -86,7 +85,6 @@ func TestWorkflowImport(t *testing.T) {
 		t.Fatalf("events = %d", events)
 	}
 
-	// dual-write shape: status change and removed dependency
 	changed := legacyMap(t, legacyProjectJSON)
 	tasks := changed["tasks"].([]any)
 	t1 := tasks[0].(map[string]any)
@@ -113,7 +111,6 @@ func TestWorkflowImport(t *testing.T) {
 		t.Fatalf("edges = %+v", view.Edges)
 	}
 
-	// project and alias rows exist for the legacy id
 	var name string
 	if err := work.QueryRowContext(ctx, "SELECT name FROM projects WHERE project_uid = ?", uid).Scan(&name); err != nil {
 		t.Fatalf("project row: %v", err)

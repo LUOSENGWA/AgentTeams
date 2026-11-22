@@ -36,17 +36,14 @@ func TestProjectACLControlPlane(t *testing.T) {
 	if len(members) != 2 || len(teams) != 2 {
 		t.Fatalf("members=%v teams=%v", members, teams)
 	}
-	// read-only team cannot replace the ACL
 	code, _ = httpJSON(t, http.MethodPut, ts.URL+"/api/v1/projects/"+project+"/acl", `{"members":[],"teams":[]}`, aclHeaders("worker", "w-ro", "team-ro"))
 	if code != http.StatusForbidden {
 		t.Fatalf("ro put = %d", code)
 	}
-	// invalid role is rejected without an audit row
 	code, _ = httpJSON(t, http.MethodPut, ts.URL+"/api/v1/projects/"+project+"/acl", `{"members":[{"principal_uid":"m1","role":"wizard"}],"teams":[]}`, admin)
 	if code != http.StatusBadRequest {
 		t.Fatalf("invalid role = %d", code)
 	}
-	// owner team can update and the audit records before/after
 	code, body = httpJSON(t, http.MethodPut, ts.URL+"/api/v1/projects/"+project+"/acl", `{"members":[{"principal_uid":"m3","role":"member"}],"teams":[{"team_uid":"team-rw","access_mode":"rw"}]}`, aclHeaders("leader", "l1", "team-owner"))
 	if code != http.StatusOK {
 		t.Fatalf("owner put = %d %v", code, body)

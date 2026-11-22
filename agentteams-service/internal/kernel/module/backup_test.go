@@ -39,7 +39,6 @@ func TestBackupCurrentCopiesBundle(t *testing.T) {
 	if err != nil || string(mig) != "SELECT 1;" {
 		t.Fatalf("migration = %q err=%v", mig, err)
 	}
-	// A second backup at a later timestamp must not overwrite the first.
 	now = now.Add(time.Second)
 	dst2, err := m.BackupCurrent(context.Background(), "taskforge", "0.1.2-alpha.6", backupRoot)
 	if err != nil || dst2 == dst {

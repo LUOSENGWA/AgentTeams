@@ -31,27 +31,22 @@ func TestTaskAPICreateAndReassign(t *testing.T) {
 	if code != http.StatusOK || body["title"] != "created task" {
 		t.Fatalf("get = %d %v", code, body)
 	}
-	// prepare is now reachable over HTTP
 	code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id+"/prepare", "", nil)
 	if code != http.StatusOK || body["status"] != "prepared" {
 		t.Fatalf("prepare = %d %v", code, body)
 	}
-	// reassign with If-Match
 	code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id+"/reassign", `{"assignee_type":"worker","assignee_id":"w1"}`, map[string]string{"If-Match": "2"})
 	if code != http.StatusOK || body["assignee_id"] != "w1" || body["version"].(float64) != 3 {
 		t.Fatalf("reassign = %d %v", code, body)
 	}
-	// stale If-Match conflicts
 	code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id+"/reassign", `{"assignee_type":"worker","assignee_id":"w2"}`, map[string]string{"If-Match": "2"})
 	if code != http.StatusConflict {
 		t.Fatalf("stale reassign = %d %v", code, body)
 	}
-	// invalid body is a 400
 	code, _ = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id+"/reassign", `{"assignee_type":"worker"}`, nil)
 	if code != http.StatusBadRequest {
 		t.Fatalf("invalid reassign = %d", code)
 	}
-	// missing title is a 400
 	code, _ = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks", `{"project_uid":"`+project+`"}`, nil)
 	if code != http.StatusBadRequest {
 		t.Fatalf("invalid create = %d", code)
@@ -97,17 +92,14 @@ func TestProjectAPI(t *testing.T) {
 	if code != http.StatusOK || body["status"] != "active" {
 		t.Fatalf("resume system = %d %v", code, body)
 	}
-	// stale If-Match conflicts
 	code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/projects/"+uid+"/pause", `{"source":"user"}`, map[string]string{"If-Match": "1"})
 	if code != http.StatusConflict {
 		t.Fatalf("stale pause = %d %v", code, body)
 	}
-	// complete
 	code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/projects/"+uid+"/complete", "", nil)
 	if code != http.StatusOK || body["status"] != "completed" {
 		t.Fatalf("complete = %d %v", code, body)
 	}
-	// unknown project
 	code, _ = httpJSON(t, http.MethodGet, ts.URL+"/api/v1/projects/01ARZ3NDEKTSV4RRFFQ69G5FAW", "", nil)
 	if code != http.StatusNotFound {
 		t.Fatalf("unknown project = %d", code)

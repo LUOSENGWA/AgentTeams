@@ -36,7 +36,6 @@ func TestTaskRestoreApprovalFlow(t *testing.T) {
 		t.Fatalf("restore = %d %v", code, body)
 	}
 
-	// a rejected approval cannot restore
 	mustTransition(t, s, "a1", task.ActionStart, task.TransitionOpts{})
 	mustTransition(t, s, "a1", task.ActionSubmit, task.TransitionOpts{SubmissionID: "sub-a1b"})
 	mustTransition(t, s, "a1", task.ActionReject, task.TransitionOpts{})

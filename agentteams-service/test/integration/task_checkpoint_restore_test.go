@@ -22,7 +22,6 @@ func TestTaskCheckpointOutboxAndRestore(t *testing.T) {
 		t.Fatalf("create = %d %v", code, body)
 	}
 	id, _ := body["id"].(string)
-	// manual checkpoint while planned
 	code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id+"/checkpoints", `{"kind":"manual","name":"before"}`, nil)
 	if code != http.StatusCreated {
 		t.Fatalf("checkpoint create = %d %v", code, body)
@@ -60,12 +59,10 @@ func TestTaskCheckpointOutboxAndRestore(t *testing.T) {
 	if outbox < 3 {
 		t.Fatalf("outbox rows = %d, want >= 3", outbox)
 	}
-	// dry-run restore of the planned snapshot
 	code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id+"/checkpoints/"+cp1+":restore", `{"dry_run":true}`, nil)
 	if code != http.StatusOK || body["dry_run"] != true || body["to_status"] != "planned" {
 		t.Fatalf("dry run = %d %v", code, body)
 	}
-	// a real restore without an approved restore approval is rejected
 	code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id+"/checkpoints/"+cp1+":restore", `{}`, nil)
 	if code != http.StatusConflict {
 		t.Fatalf("restore without approval = %d %v", code, body)
@@ -73,7 +70,6 @@ func TestTaskCheckpointOutboxAndRestore(t *testing.T) {
 	if errObj, _ := body["error"].(map[string]any); errObj["code"] != "approval_required" {
 		t.Fatalf("restore error = %v", body)
 	}
-	// request + approve the restore, then restore
 	code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id+"/approvals", "", nil)
 	if code != http.StatusOK {
 		t.Fatalf("request restore = %d %v", code, body)
@@ -90,7 +86,6 @@ func TestTaskCheckpointOutboxAndRestore(t *testing.T) {
 	if tk, _ := body["task"].(map[string]any); tk["status"] != "planned" {
 		t.Fatalf("restored task = %v", body["task"])
 	}
-	// pre_restore checkpoint exists
 	var pre int
 	if err := s.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM task_checkpoints WHERE task_id = ? AND kind = 'pre_restore'", id).Scan(&pre); err != nil {
 		t.Fatalf("count pre_restore: %v", err)

@@ -31,7 +31,6 @@ func TestVerifierV1Human(t *testing.T) {
 	if err := v.Verify(r2); err == nil {
 		t.Fatal("header-less human signature accepted")
 	}
-	// forged header: signed without the flag, header added after
 	nh := c
 	nh.Human = false
 	nh.TokenJTI = "hjti-2"

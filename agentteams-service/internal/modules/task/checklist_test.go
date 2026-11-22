@@ -23,15 +23,12 @@ func checkItems(n int) []ChecklistItem {
 }
 
 func TestChecklistLimits(t *testing.T) {
-	// over the item cap
 	if _, _, err := normalizeChecklist(checkItems(ChecklistMaxItems + 1)); !errors.Is(err, ErrChecklistTooManyItems) {
 		t.Fatalf("51 items: err = %v, want ErrChecklistTooManyItems", err)
 	}
-	// at the item cap is fine
 	if _, done, err := normalizeChecklist(checkItems(ChecklistMaxItems)); err != nil || done != 25 {
 		t.Fatalf("50 items: done=%d err=%v, want done=25 nil", done, err)
 	}
-	// over the per-item text cap (501 runes)
 	over := strings.Repeat("x", ChecklistMaxItemLen+1)
 	if _, _, err := normalizeChecklist([]ChecklistItem{{Text: over}}); !errors.Is(err, ErrChecklistItemTooLong) {
 		t.Fatalf("501-char item: err = %v, want ErrChecklistItemTooLong", err)
@@ -41,13 +38,11 @@ func TestChecklistLimits(t *testing.T) {
 	if _, _, err := normalizeChecklist([]ChecklistItem{{Text: at}}); err != nil {
 		t.Fatalf("500-rune item: err = %v, want nil", err)
 	}
-	// empty text
 	if _, _, err := normalizeChecklist([]ChecklistItem{{Text: "  "}}); !errors.Is(err, ErrChecklistItemEmpty) {
 		t.Fatalf("empty item: err = %v, want ErrChecklistItemEmpty", err)
 	}
 }
 
-// expectChecklistWrite mocks the SQL of one successful SetChecklist.
 func expectChecklistWrite(mock sqlmock.Sqlmock, version int64) {
 	mock.ExpectBegin()
 	mock.ExpectQuery(regexp.QuoteMeta("FROM tasks WHERE id = ? FOR UPDATE")).
@@ -160,19 +155,15 @@ func guardAccept(t *testing.T, total, done, subTotal, subUnfinished int) error {
 }
 
 func TestAcceptGateChecklist(t *testing.T) {
-	// incomplete checklist -> reject
 	if err := guardAccept(t, 3, 1, 0, 0); !errors.Is(err, ErrChecklistIncomplete) {
 		t.Fatalf("1/3 done: err = %v, want ErrChecklistIncomplete", err)
 	}
-	// zero of three done -> reject
 	if err := guardAccept(t, 3, 0, 0, 0); !errors.Is(err, ErrChecklistIncomplete) {
 		t.Fatalf("0/3 done: err = %v, want ErrChecklistIncomplete", err)
 	}
-	// complete checklist -> pass
 	if err := guardAccept(t, 3, 3, 0, 0); err != nil {
 		t.Fatalf("3/3 done: err = %v, want nil", err)
 	}
-	// no checklist -> pass
 	if err := guardAccept(t, 0, 0, 0, 0); err != nil {
 		t.Fatalf("no checklist: err = %v, want nil", err)
 	}

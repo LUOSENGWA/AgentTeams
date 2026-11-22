@@ -90,17 +90,14 @@ func TestInstallGatesAndMigrations(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
 	m := &Manager{Root: filepath.Join(root, "modules"), KernelVersion: "0.1.0"}
-	// wrong platform
 	dir, man := writeGateBundle(t, root, "pc", "1.0.0", func(b *BundleManifest) { b.Platforms = []string{"plan9/mips"} })
 	if _, err := m.Install(ctx, dir, man); !errors.Is(err, ErrInvalidBundle) {
 		t.Fatalf("platform gate: %v", err)
 	}
-	// requires unsatisfied
 	dir, man = writeGateBundle(t, root, "pc", "1.0.1", func(b *BundleManifest) { b.Requires = map[string]string{"agentteams-service": ">=99.0.0"} })
 	if _, err := m.Install(ctx, dir, man); !errors.Is(err, ErrInvalidBundle) {
 		t.Fatalf("requires gate: %v", err)
 	}
-	// channel gate
 	m.AllowedChannels = []string{"stable"}
 	dir, man = writeGateBundle(t, root, "pc", "1.0.2", nil)
 	if _, err := m.Install(ctx, dir, man); !errors.Is(err, ErrInvalidBundle) {
@@ -128,7 +125,6 @@ func TestInstallGatesAndMigrations(t *testing.T) {
 	if err := m.MigrateVersion(ctx, "pc", "1.0.3"); err != nil {
 		t.Fatalf("migrate retry: %v", err)
 	}
-	// a failing migration aborts activation, not installation
 	dir, man = writeGateBundle(t, root, "pc", "1.0.4", func(b *BundleManifest) {
 		b.Migrations = &ModuleMigrations{Command: []string{"sh", "-c", "exit 3"}}
 	})

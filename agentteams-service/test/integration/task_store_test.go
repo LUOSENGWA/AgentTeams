@@ -113,7 +113,6 @@ func TestTaskStoreLifecycle(t *testing.T) {
 	ctx := context.Background()
 	s, work := newTaskStore(t)
 
-	// create: planned, version 1, first event
 	tk := mustTask(t, s, "t1")
 	if tk.Status != task.StatePlanned || tk.Version != 1 {
 		t.Fatalf("created = %s v%d", tk.Status, tk.Version)
@@ -126,7 +125,6 @@ func TestTaskStoreLifecycle(t *testing.T) {
 		t.Fatalf("get: %v %v", got, err)
 	}
 
-	// planned -> in_progress -> submitted -> completed
 	tk = mustTransition(t, s, "t1", task.ActionStart, task.TransitionOpts{ExpectedVersion: 1})
 	if tk.Status != task.StateInProgress || tk.Version != 2 {
 		t.Fatalf("start = %s v%d", tk.Status, tk.Version)
@@ -145,7 +143,6 @@ func TestTaskStoreLifecycle(t *testing.T) {
 		t.Fatalf("accept = %s v%d", tk.Status, tk.Version)
 	}
 
-	// stale version and invalid transition
 	mustTask(t, s, "t2")
 	if _, err := s.Transition(ctx, "t2", task.ActionStart, task.Actor{Type: "worker", ID: "w1"}, task.TransitionOpts{ExpectedVersion: 99}); !errors.Is(err, task.ErrVersionConflict) {
 		t.Fatalf("stale version error = %v", err)
@@ -156,7 +153,6 @@ func TestTaskStoreLifecycle(t *testing.T) {
 		t.Fatalf("invalid transition error = %v", err)
 	}
 
-	// block requires a reason
 	mustTask(t, s, "t3")
 	mustTransition(t, s, "t3", task.ActionStart, task.TransitionOpts{})
 	mustTransition(t, s, "t3", task.ActionSubmit, task.TransitionOpts{SubmissionID: "sub-3"})
@@ -168,7 +164,6 @@ func TestTaskStoreLifecycle(t *testing.T) {
 		t.Fatalf("reject = %s", tk.Status)
 	}
 
-	// restore needs an approved approval
 	if _, err := s.Transition(ctx, "t3", task.ActionRestore, task.Actor{Type: "admin", ID: "a1"}, task.TransitionOpts{}); !errors.Is(err, task.ErrApprovalRequired) {
 		t.Fatalf("restore without approval = %v", err)
 	}
@@ -181,7 +176,6 @@ func TestTaskStoreLifecycle(t *testing.T) {
 		t.Fatalf("restore = %s", tk.Status)
 	}
 
-	// accept releases downstream dependencies
 	mustTask(t, s, "d1")
 	mustTask(t, s, "d2")
 	if _, err := work.ExecContext(ctx, "INSERT INTO task_dependencies (task_id, depends_on_task_id, state, updated_at) VALUES ('d2', 'd1', 'pending', ?)", time.Now().UTC()); err != nil {
@@ -198,7 +192,6 @@ func TestTaskStoreLifecycle(t *testing.T) {
 		t.Fatalf("dependency state = %q", depState)
 	}
 
-	// events are monotonic per task and audit rows exist
 	var seqs []int64
 	rows, err := work.QueryContext(ctx, "SELECT seq FROM task_events WHERE task_id = 't1' ORDER BY seq")
 	if err != nil {
