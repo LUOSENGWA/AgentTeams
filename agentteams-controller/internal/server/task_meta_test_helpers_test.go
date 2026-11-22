@@ -27,10 +27,6 @@ func (a *roleAuthenticator) Authenticate(_ context.Context, _ string) (*authpkg.
 	return a.identity, nil
 }
 
-// Task meta test fixtures. The conditional commit endpoint (PutTaskMeta) was
-// removed in U4-4; these helpers seed and read the legacy meta object that
-// the read surface (GetTaskMeta) and the worker recovery fence
-// (UpdateExecution) still verify against.
 
 func taskMeta(extra map[string]any) map[string]any {
 	meta := map[string]any{
