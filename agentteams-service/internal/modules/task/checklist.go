@@ -200,7 +200,6 @@ func (h *Handler) putChecklist(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, toView(t))
 }
 
-// getChecklist serves GET /tasks/{id}/checklist.
 func (h *Handler) getChecklist(w http.ResponseWriter, r *http.Request) {
 	taskID := r.PathValue("id")
 	if err := h.authorizeTask(r.Context(), r, taskID, false); err != nil {

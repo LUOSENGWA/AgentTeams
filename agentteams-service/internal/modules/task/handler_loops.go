@@ -93,7 +93,6 @@ func (h *Handler) createLoop(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, toLoopView(l))
 }
 
-// loopAction serves POST /loops/{id}/{action}.
 func (h *Handler) loopAction(w http.ResponseWriter, r *http.Request, action string) {
 	var body struct {
 		Source string `json:"source"`
@@ -143,7 +142,6 @@ func (h *Handler) triggerLoop(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"occurrence": toOccurrenceView(occ), "created": created})
 }
 
-// listLoopOccurrences serves GET /loops/{id}/occurrences.
 func (h *Handler) listLoopOccurrences(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	l, err := h.Store.GetLoop(r.Context(), r.PathValue("id"))
@@ -167,7 +165,6 @@ func (h *Handler) listLoopOccurrences(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"occurrences": out})
 }
 
-// listLoopIterations serves GET /loops/{id}/iterations.
 func (h *Handler) listLoopIterations(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	list, err := h.Store.ListIterations(r.Context(), r.PathValue("id"), limit)
@@ -186,7 +183,6 @@ func (h *Handler) listLoopIterations(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"iterations": out})
 }
 
-// getOccurrence serves GET /occurrences/{id}.
 func (h *Handler) getOccurrence(w http.ResponseWriter, r *http.Request) {
 	o, err := h.Store.GetOccurrence(r.Context(), r.PathValue("id"))
 	if err != nil {

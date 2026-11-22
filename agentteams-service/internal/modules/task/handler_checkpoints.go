@@ -5,7 +5,6 @@ import (
 	"strings"
 )
 
-// createTaskCheckpoint serves POST /tasks/{id}/checkpoints.
 func (h *Handler) createTaskCheckpoint(w http.ResponseWriter, r *http.Request) {
 	if err := h.authorizeTask(r.Context(), r, r.PathValue("id"), true); err != nil {
 		writeTaskError(w, err)
@@ -29,7 +28,6 @@ func (h *Handler) createTaskCheckpoint(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]any{"checkpoint_id": cp.CheckpointID, "seq": cp.Seq, "kind": cp.Kind, "name": cp.Name, "state_hash": cp.StateHash, "created_at": cp.CreatedAt})
 }
 
-// getTaskCheckpoint serves GET /tasks/{id}/checkpoints/{cid}.
 func (h *Handler) getTaskCheckpoint(w http.ResponseWriter, r *http.Request) {
 	cp, err := h.Store.GetCheckpoint(r.Context(), r.PathValue("id"), r.PathValue("cid"))
 	if err != nil {
@@ -39,7 +37,6 @@ func (h *Handler) getTaskCheckpoint(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"checkpoint_id": cp.CheckpointID, "seq": cp.Seq, "kind": cp.Kind, "name": cp.Name, "state_hash": cp.StateHash, "state": cp.State, "pinned": cp.Pinned, "created_at": cp.CreatedAt})
 }
 
-// restoreTaskCheckpoint serves POST /tasks/{id}/checkpoints/{cid}:restore.
 // The wildcard captures the ":restore" suffix (canonical 21/26 path form).
 // B13-1: dry-run and execute share the planner; the response carries the
 // RestorePlan (kind field_only/resume/reopen/blocked). If-Match sets the

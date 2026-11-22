@@ -1160,7 +1160,6 @@ func (h *Handler) unblock(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, t)
 }
 
-// registerArtifact serves POST /tasks/{id}/artifacts.
 func (h *Handler) registerArtifact(w http.ResponseWriter, r *http.Request) {
 	taskID := r.PathValue("id")
 	if err := h.authorizeTask(r.Context(), r, taskID, true); err != nil {
@@ -1208,7 +1207,6 @@ func (h *Handler) reviewTask(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"review_id": rev.ReviewID, "verdict": rev.Verdict, "reviewer": rev.Reviewer})
 }
 
-// getReview serves GET /tasks/{id}/reviews.
 func (h *Handler) getReview(w http.ResponseWriter, r *http.Request) {
 	taskID := r.PathValue("id")
 	if err := h.authorizeTask(r.Context(), r, taskID, false); err != nil {
@@ -1227,7 +1225,6 @@ func (h *Handler) getReview(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"review": map[string]any{"review_id": rev.ReviewID, "verdict": rev.Verdict, "reviewer": rev.Reviewer, "note": rev.Note, "created_at": rev.CreatedAt}})
 }
 
-// renewLease serves POST /tasks/{id}/renew.
 func (h *Handler) renewLease(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		HolderType string `json:"holder_type"`
@@ -1287,7 +1284,6 @@ func (h *Handler) requestAttention(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// listAttention serves GET /tasks/{id}/attention.
 func (h *Handler) listAttention(w http.ResponseWriter, r *http.Request) {
 	taskID := r.PathValue("id")
 	if err := h.authorizeTask(r.Context(), r, taskID, false); err != nil {

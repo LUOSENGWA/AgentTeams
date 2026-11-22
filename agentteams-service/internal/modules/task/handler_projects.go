@@ -30,7 +30,6 @@ func toProjectView(p *Project) projectView {
 
 const timeFormat = "2006-01-02T15:04:05.999999Z07:00"
 
-// createTask serves POST /tasks.
 func (h *Handler) createTask(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		ID              string `json:"id"`
@@ -117,7 +116,6 @@ func (h *Handler) createTask(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, toView(created))
 }
 
-// reassign serves POST /tasks/{id}/reassign.
 func (h *Handler) reassign(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		AssigneeType string `json:"assignee_type"`
@@ -144,7 +142,6 @@ func (h *Handler) reassign(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, toView(t))
 }
 
-// createProject serves POST /projects.
 func (h *Handler) createProject(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		UID         string `json:"project_uid"`
@@ -176,7 +173,6 @@ func (h *Handler) createProject(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, toProjectView(p))
 }
 
-// listProjects serves GET /projects.
 func (h *Handler) listProjects(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	caller := CallerFromRequest(r)
@@ -204,8 +200,6 @@ func (h *Handler) listProjects(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"projects": out})
 }
 
-// getProject serves GET /projects/{uid}.
-//
 // S4 (D7): the response is the FULL project meta document (the PUT
 // /projects/{uid}/meta round-trip shape: typed fields + residual metadata
 // fields) with the document ETag in the ETag header, so a client can
@@ -229,7 +223,6 @@ func (h *Handler) getProject(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, doc)
 }
 
-// projectAction serves POST /projects/{uid}/{action}.
 func (h *Handler) projectAction(w http.ResponseWriter, r *http.Request, action string) {
 	var body struct {
 		Source string `json:"source"`

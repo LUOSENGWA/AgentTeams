@@ -221,7 +221,6 @@ func (e *ACLEvaluator) AuthorizeAdmin(ctx context.Context, projectUID string, c 
 	return nil
 }
 
-// getProjectACL serves GET /projects/{uid}/acl.
 func (h *Handler) getProjectACL(w http.ResponseWriter, r *http.Request) {
 	uid := r.PathValue("uid")
 	if err := h.authorizeProject(r.Context(), r, uid, false); err != nil {
@@ -236,7 +235,6 @@ func (h *Handler) getProjectACL(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, d)
 }
 
-// putProjectACL serves PUT /projects/{uid}/acl.
 func (h *Handler) putProjectACL(w http.ResponseWriter, r *http.Request) {
 	uid := r.PathValue("uid")
 	if h.ACL != nil {

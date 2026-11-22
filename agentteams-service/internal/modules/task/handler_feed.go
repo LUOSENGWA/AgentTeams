@@ -72,7 +72,6 @@ func toApprovalView(a *Approval) map[string]any {
 	return v
 }
 
-// listLoops serves GET /loops.
 func (h *Handler) listLoops(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	var callerTeam, callerID string
@@ -94,7 +93,6 @@ func (h *Handler) listLoops(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"loops": out})
 }
 
-// getLoop serves GET /loops/{name}.
 func (h *Handler) getLoop(w http.ResponseWriter, r *http.Request) {
 	l, err := h.Store.GetLoop(r.Context(), r.PathValue("name"))
 	if err != nil {
@@ -130,7 +128,6 @@ func parseUnixParam(name, raw string) (int64, error) {
 	return v, nil
 }
 
-// listEvents serves GET /events.
 func (h *Handler) listEvents(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	before, err := parseUnixParam("before", r.URL.Query().Get("before"))
@@ -151,7 +148,6 @@ func (h *Handler) listEvents(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"events": list})
 }
 
-// listApprovalsHTTP serves GET /approvals.
 func (h *Handler) listApprovalsHTTP(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	list, err := h.Store.ListApprovals(r.Context(), r.URL.Query().Get("subject_type"), r.URL.Query().Get("subject_id"), r.URL.Query().Get("status"), limit)
@@ -166,7 +162,6 @@ func (h *Handler) listApprovalsHTTP(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"approvals": out})
 }
 
-// getApprovalHTTP serves GET /approvals/{id}.
 func (h *Handler) getApprovalHTTP(w http.ResponseWriter, r *http.Request) {
 	a, err := h.Store.GetApproval(r.Context(), r.PathValue("id"))
 	if err != nil {

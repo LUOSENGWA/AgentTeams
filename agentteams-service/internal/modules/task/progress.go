@@ -68,7 +68,6 @@ func (s *Store) AppendProgress(ctx context.Context, taskID string, in ProgressIn
 	return out, nil
 }
 
-// progress serves POST /tasks/{id}/progress.
 func (h *Handler) progress(w http.ResponseWriter, r *http.Request) {
 	taskID := r.PathValue("id")
 	if err := h.authorizeTask(r.Context(), r, taskID, true); err != nil {
