@@ -69,9 +69,6 @@ func TestGetTaskMetaETagMatchesBodyDuringConcurrentWrite(t *testing.T) {
 			if edit["progress"] != "before" {
 				t.Fatalf("first read: %v", edit["progress"])
 			}
-			// U4-4: the controller no longer commits task meta, so the stale
-			// CAS that used to land here is gone; the read surface must track
-			// the store after the concurrent worker write instead.
 			req2 := httptest.NewRequest(http.MethodGet, "/api/v1/tasks/t1/meta", nil)
 			req2.SetPathValue("id", "t1")
 			rec2 := httptest.NewRecorder()

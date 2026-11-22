@@ -168,10 +168,6 @@ func TestTaskRecoveryFencesCheckpointAndProcess(t *testing.T) {
 	if r := call("checkpoint", "process-two", map[string]any{"version": 4, "completed_steps": []string{"one"}}); r.Code != 409 {
 		t.Fatalf("lost step two: %d %s", r.Code, r.Body)
 	}
-	// U4-4: the controller no longer has a generic task-meta commit path, so
-	// the execution fence cannot be erased through the API; recovery-side
-	// fence checks are covered by the claim/checkpoint assertions above and
-	// the U4-5 integration suite.
 	// Cancellation stays authoritative even for the current process.
 	task["status"] = "cancelled"
 	putTask(store, taskMetaKey, task)
