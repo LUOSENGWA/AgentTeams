@@ -171,7 +171,7 @@ func (s *taskStateMemoryStore) ListObjectsRecursive(_ context.Context, prefix, _
 // fileBackend runs against.
 type taskStateStrictOSS struct {
 	*taskStateMemoryStore
-	strictMatchCalls int
+	strictMatchCalls  int
 	strictAbsentCalls int
 }
 
@@ -262,7 +262,7 @@ func TestFileBackendCommitTaskMetaSuccess(t *testing.T) {
 	if err := store.PutObject(ctx, key, current); err != nil {
 		t.Fatal(err)
 	}
-	if err := backend.CommitTaskMeta(ctx, key, next, contentETag(current)); err != nil {
+	if _, err := backend.CommitTaskMeta(ctx, key, next, contentETag(current)); err != nil {
 		t.Fatalf("CommitTaskMeta (matching version): %v", err)
 	}
 	got, err := store.GetObject(ctx, key)
@@ -286,7 +286,7 @@ func TestFileBackendCommitTaskMetaConflict(t *testing.T) {
 	if err := store.PutObject(ctx, key, current); err != nil {
 		t.Fatal(err)
 	}
-	err := backend.CommitTaskMeta(ctx, key, []byte("status=submitted"), "stale-version")
+	_, err := backend.CommitTaskMeta(ctx, key, []byte("status=submitted"), "stale-version")
 	if !errors.Is(err, ErrTaskVersionConflict) {
 		t.Fatalf("CommitTaskMeta (stale version): want ErrTaskVersionConflict, got %v", err)
 	}
@@ -301,7 +301,7 @@ func TestFileBackendCommitTaskMetaUnsupported(t *testing.T) {
 	// refuse with oss.ErrConditionalUnsupported (503 at the handler), never
 	// fall back to an unconditional write.
 	backend := newFileTaskStateBackend(newTaskStateMemoryStore())
-	err := backend.CommitTaskMeta(context.Background(), "k/meta.json", []byte("x"), "v")
+	_, err := backend.CommitTaskMeta(context.Background(), "k/meta.json", []byte("x"), "v")
 	if !errors.Is(err, oss.ErrConditionalUnsupported) {
 		t.Fatalf("want oss.ErrConditionalUnsupported, got %v", err)
 	}
@@ -388,7 +388,7 @@ func TestFileBackendCreateTaskMetaNew(t *testing.T) {
 	ctx := context.Background()
 	key := "teams/a/shared/tasks/new/meta.json"
 	body := []byte("task-meta-body-v1")
-	if err := backend.CreateTaskMeta(ctx, key, body); err != nil {
+	if _, err := backend.CreateTaskMeta(ctx, key, body); err != nil {
 		t.Fatalf("CreateTaskMeta (new): %v", err)
 	}
 	got, err := store.GetObject(ctx, key)
@@ -409,7 +409,7 @@ func TestFileBackendCreateTaskMetaConflict(t *testing.T) {
 	if err := store.PutObject(ctx, key, existing); err != nil {
 		t.Fatal(err)
 	}
-	err := backend.CreateTaskMeta(ctx, key, []byte("other meta body"))
+	_, err := backend.CreateTaskMeta(ctx, key, []byte("other meta body"))
 	if !errors.Is(err, ErrTaskVersionConflict) {
 		t.Fatalf("CreateTaskMeta (existing): want ErrTaskVersionConflict, got %v", err)
 	}
@@ -421,7 +421,7 @@ func TestFileBackendCreateTaskMetaConflict(t *testing.T) {
 
 func TestFileBackendCreateTaskMetaUnsupported(t *testing.T) {
 	backend := newFileTaskStateBackend(newTaskStateMemoryStore())
-	err := backend.CreateTaskMeta(context.Background(), "k/meta.json", []byte("x"))
+	_, err := backend.CreateTaskMeta(context.Background(), "k/meta.json", []byte("x"))
 	if !errors.Is(err, oss.ErrConditionalUnsupported) {
 		t.Fatalf("want oss.ErrConditionalUnsupported, got %v", err)
 	}

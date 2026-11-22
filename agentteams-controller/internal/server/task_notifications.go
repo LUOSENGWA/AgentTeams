@@ -60,7 +60,7 @@ func (h *ProjectHandler) flushTaskNotification(ctx context.Context, key, kind st
 		intents[kind] = intent
 		task["task_notifications"], _ = json.Marshal(intents)
 		next, _ := json.Marshal(task)
-		if err := h.taskState.CommitTaskMeta(ctx, key, next, contentETag(body)); err != nil {
+		if _, err := h.taskState.CommitTaskMeta(ctx, key, next, contentETag(body)); err != nil {
 			if errors.Is(err, ErrTaskVersionConflict) {
 				continue
 			}

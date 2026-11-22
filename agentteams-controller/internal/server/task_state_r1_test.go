@@ -29,8 +29,8 @@ func TestTaskIDFromKey(t *testing.T) {
 	}{
 		{"teams/a/shared/tasks/t-1/meta.json", "t-1", true},
 		{"teams/team-x/shared/tasks/abc-123/meta.json", "abc-123", true},
-		{"teams/a/shared/plans/p-1/meta.json", "", false},  // plan doc key = not a task meta key
-		{"teams/a/shared/tasks/t-1/blob.json", "", false},  // not meta.json
+		{"teams/a/shared/plans/p-1/meta.json", "", false}, // plan doc key = not a task meta key
+		{"teams/a/shared/tasks/t-1/blob.json", "", false}, // not meta.json
 		{"shared/tasks/meta.json", "", false},             // empty task id dir
 	}
 	for _, c := range cases {
@@ -167,13 +167,13 @@ func TestR1BackendReadTaskNotFound(t *testing.T) {
 func TestR1BackendCommitTaskMeta(t *testing.T) {
 	b, rec := newR1TestBackend(t)
 	ctx := context.Background()
-	if err := b.CommitTaskMeta(ctx, "teams/a/shared/tasks/t-1/meta.json", []byte(`{"status":"submitted"}`), "7"); err != nil {
+	if _, err := b.CommitTaskMeta(ctx, "teams/a/shared/tasks/t-1/meta.json", []byte(`{"status":"submitted"}`), "7"); err != nil {
 		t.Fatalf("commit (matching version): %v", err)
 	}
 	if rec.ifMatch != "7" {
 		t.Fatalf("If-Match header = %q, want \"7\" (version-token passthrough)", rec.ifMatch)
 	}
-	conflict := b.CommitTaskMeta(ctx, "teams/a/shared/tasks/t-1/meta.json", []byte(`{"status":"submitted"}`), "6")
+	_, conflict := b.CommitTaskMeta(ctx, "teams/a/shared/tasks/t-1/meta.json", []byte(`{"status":"submitted"}`), "6")
 	if !errors.Is(conflict, ErrTaskVersionConflict) {
 		t.Fatalf("stale version: want ErrTaskVersionConflict (409), got %v", conflict)
 	}
@@ -183,7 +183,7 @@ func TestR1BackendCreateTaskMeta(t *testing.T) {
 	b, rec := newR1TestBackend(t)
 	ctx := context.Background()
 	doc := []byte(`{"task_id":"t-9","title":"New","spec":"SpecText","status":"planned","task_kind":"main","team_id":"team-y","tasks":[{"id":"n9"}]}`)
-	if err := b.CreateTaskMeta(ctx, "teams/a/shared/tasks/t-9/meta.json", doc); err != nil {
+	if _, err := b.CreateTaskMeta(ctx, "teams/a/shared/tasks/t-9/meta.json", doc); err != nil {
 		t.Fatalf("create (new id): %v", err)
 	}
 	var req map[string]any
@@ -200,7 +200,7 @@ func TestR1BackendCreateTaskMeta(t *testing.T) {
 		t.Fatalf("metadata_json must carry the WHOLE original document: %v", req["metadata_json"])
 	}
 	// create-if-absent: an existing row answers 409 = ErrTaskVersionConflict.
-	conflict := b.CreateTaskMeta(ctx, "teams/a/shared/tasks/t-1/meta.json", []byte(`{"task_id":"t-1"}`))
+	_, conflict := b.CreateTaskMeta(ctx, "teams/a/shared/tasks/t-1/meta.json", []byte(`{"task_id":"t-1"}`))
 	if !errors.Is(conflict, ErrTaskVersionConflict) {
 		t.Fatalf("existing row: want ErrTaskVersionConflict, got %v", conflict)
 	}

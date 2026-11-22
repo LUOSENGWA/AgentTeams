@@ -180,7 +180,7 @@ func (h *ProjectHandler) BeginTask(w http.ResponseWriter, r *http.Request) {
 			appendTaskOperationHistory(task, "assigned", "in_progress", "ack_task", authzActor(authpkg.CallerFromContext(r.Context())))
 			next, err := json.Marshal(task)
 			if err == nil {
-				err = h.taskState.CommitTaskMeta(r.Context(), key, next, currentVersion)
+				_, err = h.taskState.CommitTaskMeta(r.Context(), key, next, currentVersion)
 			}
 			if err != nil {
 				if errors.Is(err, ErrTaskVersionConflict) {

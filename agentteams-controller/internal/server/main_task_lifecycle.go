@@ -53,7 +53,7 @@ func (h *CoordinationHandler) registerHandoffTasks(ctx context.Context, e coordi
 			"task_notifications": map[string]taskNotificationIntent{"handoff": {Event: e, ActorRole: e.ActorRole, ActorName: e.ActorName, Team: e.Team, Status: "pending"}},
 		}
 		body, _ := json.Marshal(task)
-		if err := tsb.CreateTaskMeta(ctx, key, body); err != nil {
+		if _, err := tsb.CreateTaskMeta(ctx, key, body); err != nil {
 			if !errors.Is(err, ErrTaskVersionConflict) {
 				return err
 			}
@@ -155,7 +155,7 @@ func (h *ProjectHandler) advanceMainTaskExecution(ctx context.Context, childKey 
 				"action": "execution_" + nextStatus, "actor": "controller", "ts": time.Now().UTC().Format(time.RFC3339)})
 		}
 		updated, _ := json.Marshal(main)
-		if err := h.taskState.CommitTaskMeta(ctx, key, updated, version); err != nil {
+		if _, err := h.taskState.CommitTaskMeta(ctx, key, updated, version); err != nil {
 			if !errors.Is(err, ErrTaskVersionConflict) {
 				return err
 			}
