@@ -95,7 +95,7 @@ func (h *ProjectHandler) CancelMainTask(w http.ResponseWriter, r *http.Request) 
 				writeError(w, 413, "cancellation exceeds task record limit")
 				return
 			}
-			if err := h.taskState.CommitTaskMeta(r.Context(), key, next, bodyVersion); err != nil {
+			if _, err := h.taskState.CommitTaskMeta(r.Context(), key, next, bodyVersion); err != nil {
 				if errors.Is(err, ErrTaskVersionConflict) {
 					continue
 				}
@@ -168,7 +168,7 @@ func (h *ProjectHandler) reconcileTaskCancellation(ctx context.Context, key stri
 					if err != nil || len(next) > taskMetaCommitMaxBytes {
 						return fmt.Errorf("cancellation child exceeds record limit")
 					}
-					if err := h.taskState.CommitTaskMeta(ctx, childKey, next, dataVersion); err != nil {
+					if _, err := h.taskState.CommitTaskMeta(ctx, childKey, next, dataVersion); err != nil {
 						if errors.Is(err, ErrTaskVersionConflict) {
 							continue
 						}
@@ -194,7 +194,7 @@ func (h *ProjectHandler) reconcileTaskCancellation(ctx context.Context, key stri
 		if string(next) == string(body) {
 			return nil
 		}
-		if err := h.taskState.CommitTaskMeta(ctx, key, next, bodyVersion); err != nil {
+		if _, err := h.taskState.CommitTaskMeta(ctx, key, next, bodyVersion); err != nil {
 			if errors.Is(err, ErrTaskVersionConflict) {
 				continue
 			}

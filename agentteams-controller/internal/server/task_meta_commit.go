@@ -187,12 +187,16 @@ func (h *ProjectHandler) resolveTaskMetaCommitKey(
 	var hits []hit
 	for _, candidate := range prefixes {
 		candidateKey := candidate + taskID + "/meta.json"
-		if _, err := h.oss.StatMeta(ctx, candidateKey); err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
+		// Seam probe (S5-fix): the file backend stats the object (unchanged
+		// semantics); the R1 backend probes the service row by task id, so
+		// records whose object never existed in OSS resolve as well.
+		exists, err := h.taskState.ExistsTask(ctx, candidateKey)
+		if err != nil {
 			writeError(w, http.StatusInternalServerError, "stat task meta: "+err.Error())
 			return "", "", false
+		}
+		if !exists {
+			continue
 		}
 		hits = append(hits, hit{key: candidateKey, team: candidateTeam(candidate)})
 	}
@@ -540,7 +544,8 @@ func (h *ProjectHandler) PutTaskMeta(w http.ResponseWriter, r *http.Request) {
 	// project meta commit: a backend whose If-Match can degrade to
 	// compare-then-put — or that does not implement it — is rejected with
 	// 503, never an unconditional write.
-	if err := h.taskState.CommitTaskMeta(r.Context(), key, body, ifMatch); err != nil {
+	newVersion, err := h.taskState.CommitTaskMeta(r.Context(), key, body, ifMatch)
+	if err != nil {
 		switch {
 		case errors.Is(err, ErrTaskVersionConflict):
 			writeMetaConflict(w)
@@ -559,14 +564,15 @@ func (h *ProjectHandler) PutTaskMeta(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "execution committed; main task phase update needs retry")
 		return
 	}
-	committed, err := h.oss.StatMeta(r.Context(), key)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "stat task meta after commit: "+err.Error())
-		return
-	}
+	// The response ETag is the version token the backend reported at commit
+	// time (file backend: content ETag of the committed content — the same
+	// value the read-back StatMeta used to fetch; R1 backend: the
+	// tasks.version the service row carries — reading the object back
+	// through the storage client would miss an R1 record whose object never
+	// existed in OSS).
 	httputil.WriteJSON(w, http.StatusOK, struct {
 		ETag string `json:"etag"`
-	}{ETag: committed.ETag})
+	}{ETag: newVersion})
 }
 
 // putTaskMetaCreateIfAbsent commits the first creation of the task meta
@@ -651,21 +657,26 @@ func (h *ProjectHandler) putTaskMetaCreateIfAbsent(
 		return
 	}
 
-	// The object must not exist: an existing record (a concurrent create,
+	// The record must not exist: an existing record (a concurrent create,
 	// possibly already cancelled) is a conflict — the caller re-reads it
-	// versioned and converges on it.
-	if _, err := h.oss.StatMeta(ctx, key); err == nil {
-		writeMetaConflict(w)
-		return
-	} else if !errors.Is(err, os.ErrNotExist) {
+	// versioned and converges on it. The probe goes through the seam so the
+	// R1 backend checks the service row (an object-presence probe would miss
+	// an R1 record whose object never existed in OSS).
+	exists, err := h.taskState.ExistsTask(ctx, key)
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, "stat task meta: "+err.Error())
+		return
+	}
+	if exists {
+		writeMetaConflict(w)
 		return
 	}
 
 	// The unified exit is the STRICT create-if-absent write, exactly like
 	// the update path's strict If-Match write: a backend without it is
 	// rejected with 503, never a check-then-create.
-	if err := h.taskState.CreateTaskMeta(ctx, key, body); err != nil {
+	newVersion, err := h.taskState.CreateTaskMeta(ctx, key, body)
+	if err != nil {
 		switch {
 		case errors.Is(err, ErrTaskVersionConflict):
 			writeMetaConflict(w)
@@ -681,14 +692,13 @@ func (h *ProjectHandler) putTaskMetaCreateIfAbsent(
 		writeError(w, http.StatusServiceUnavailable, "execution created; main task phase update needs retry")
 		return
 	}
-	committed, err := h.oss.StatMeta(ctx, key)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "stat task meta after create: "+err.Error())
-		return
-	}
+	// The response ETag is the version token the backend reported at create
+	// time (file backend: content ETag of the written content — the same
+	// value the post-create StatMeta used to fetch; R1 backend: the
+	// tasks.version the created row carries).
 	httputil.WriteJSON(w, http.StatusOK, struct {
 		ETag string `json:"etag"`
-	}{ETag: committed.ETag})
+	}{ETag: newVersion})
 }
 
 // createIfAbsentWriter is the narrow backend capability the create path

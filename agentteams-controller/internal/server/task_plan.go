@@ -247,7 +247,7 @@ func (h *ProjectHandler) PlanTask(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 413, "plan exceeds task record limit")
 			return
 		}
-		if err := h.taskState.CommitTaskMeta(r.Context(), key, next, bodyVersion); err != nil {
+		if _, err := h.taskState.CommitTaskMeta(r.Context(), key, next, bodyVersion); err != nil {
 			if errors.Is(err, ErrTaskVersionConflict) {
 				continue
 			}

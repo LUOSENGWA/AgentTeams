@@ -1,20 +1,24 @@
 // TaskStateBackend — task/v1 protocol storage abstraction (design 33 §2.2).
 //
 // The task/v1 protocol operation surface (agt task CLI → /api/v1/tasks/*)
-// reduces to five storage primitives:
+// reduces to six storage primitives:
 //
 //   - ReadTask           ← task meta.json read (every GET surface)
 //   - CommitTaskMeta     ← CAS meta write (submit/complete/cancel/review/
-//                          begin/plan + PUT /tasks/{id}/meta)
+//     begin/plan + PUT /tasks/{id}/meta); returns
+//     the new version token after the write
 //   - CreateTaskMeta     ← strict create-if-absent meta creation (the
-//                          deterministic-key first write; an existing
-//                          object is a conflict, unlike blobs)
+//     deterministic-key first write; an existing
+//     object is a conflict, unlike blobs); returns
+//     the new version token after the write
+//   - ExistsTask         ← task record presence probe (create-path
+//     pre-check + key-resolution probes)
 //   - StoreCandidateBlob ← immutable report/spec blob, create-if-absent
-//                          (idempotent identity across retries — the
-//                          "persist the artifact before committing state"
-//                          protocol ordering)
+//     (idempotent identity across retries — the
+//     "persist the artifact before committing state"
+//     protocol ordering)
 //   - ReadBlob           ← blob read-back (post-store verification +
-//                          resource reads)
+//     resource reads)
 //
 // The design doc's QueueNotificationIntent/ReadDeliveries pair maps onto
 // ReadTask/CommitTaskMeta: task notifications and delivery receipts are
@@ -30,6 +34,7 @@ package server
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
@@ -56,19 +61,33 @@ type TaskStateBackend interface {
 
 	// CommitTaskMeta writes next to key only when the object's current
 	// version equals expectedVersion (ETag/If-Match ↔ R1 optimistic lock).
-	// ErrTaskVersionConflict on mismatch (no write);
-	// oss.ErrConditionalUnsupported when the storage backend cannot
-	// guarantee a strict conditional write (callers surface 503 — never an
-	// unconditional write).
-	CommitTaskMeta(ctx context.Context, key string, next []byte, expectedVersion string) error
+	// version is the new version token after the write (file backend:
+	// content ETag of next — the same token a subsequent read-back or
+	// StatMeta would report; R1 backend: the tasks.version the service
+	// row carries after the commit). ErrTaskVersionConflict on mismatch
+	// (no write); oss.ErrConditionalUnsupported when the storage backend
+	// cannot guarantee a strict conditional write (callers surface 503 —
+	// never an unconditional write).
+	CommitTaskMeta(ctx context.Context, key string, next []byte, expectedVersion string) (version string, err error)
 
 	// CreateTaskMeta commits the first creation of a task meta with strict
 	// create-if-absent semantics (If-None-Match: *). An existing object is
 	// ErrTaskVersionConflict (callers surface 409 and re-read the existing
 	// record). This differs from StoreCandidateBlob: meta carries identity,
 	// so "existing wins" idempotency would silently swallow a concurrent
-	// create, while content-addressed blobs must converge.
-	CreateTaskMeta(ctx context.Context, key string, data []byte) error
+	// create, while content-addressed blobs must converge. version is the
+	// new version token after the write (file backend: content ETag of
+	// data; R1 backend: the tasks.version the created row carries).
+	CreateTaskMeta(ctx context.Context, key string, data []byte) (version string, err error)
+
+	// ExistsTask reports whether a task record exists at key. File backend:
+	// object presence (the create-path pre-check and the key-resolution
+	// probes that walk the team prefixes). R1 backend: service row presence
+	// (the row is keyed by the task id embedded in key; the team prefix is
+	// not part of the row lookup — team attribution comes from the row's
+	// team_id field). os.ErrNotExist-style absence resolves to exists=false
+	// with a nil error.
+	ExistsTask(ctx context.Context, key string) (exists bool, err error)
 
 	// StoreCandidateBlob persists an immutable candidate/report/spec blob
 	// with create-if-absent semantics: when key already exists the existing
@@ -117,36 +136,54 @@ func (b *fileTaskStateBackend) ReadTask(ctx context.Context, key string) ([]byte
 	return data, contentETag(data), nil
 }
 
-func (b *fileTaskStateBackend) CommitTaskMeta(ctx context.Context, key string, next []byte, expectedVersion string) error {
+func (b *fileTaskStateBackend) CommitTaskMeta(ctx context.Context, key string, next []byte, expectedVersion string) (string, error) {
 	sc := b.client()
 	strict, ok := sc.(conditionalWriter)
 	if !ok {
 		// Same guarantee as the legacy commit path: a backend whose If-Match
 		// can degrade to compare-then-put is rejected, never downgraded.
-		return oss.ErrConditionalUnsupported
+		return "", oss.ErrConditionalUnsupported
 	}
 	if err := strict.PutObjectIfMatchStrict(ctx, key, next, expectedVersion); err != nil {
 		if errors.Is(err, oss.ErrPreconditionFailed) {
-			return ErrTaskVersionConflict
+			return "", ErrTaskVersionConflict
 		}
-		return err
+		return "", err
 	}
-	return nil
+	// The committed object's ETag is the content ETag of next (MinIO
+	// single-part PutObject semantics) — the same value the handler's
+	// read-back/StatMeta confirmation used to fetch separately.
+	return contentETag(next), nil
 }
 
-func (b *fileTaskStateBackend) CreateTaskMeta(ctx context.Context, key string, data []byte) error {
+func (b *fileTaskStateBackend) CreateTaskMeta(ctx context.Context, key string, data []byte) (string, error) {
 	sc := b.client()
 	creator, ok := sc.(createIfAbsentWriter)
 	if !ok {
-		return oss.ErrConditionalUnsupported
+		return "", oss.ErrConditionalUnsupported
 	}
 	if err := creator.PutObjectIfNoneMatchStrict(ctx, key, data); err != nil {
 		if errors.Is(err, oss.ErrPreconditionFailed) {
-			return ErrTaskVersionConflict
+			return "", ErrTaskVersionConflict
 		}
-		return err
+		return "", err
 	}
-	return nil
+	// The created object's ETag is the content ETag of data — the same
+	// value the handler's post-create StatMeta confirmation used to fetch.
+	return contentETag(data), nil
+}
+
+// ExistsTask probes the object's presence with the same client the rest of
+// the file backend addresses (stat is read-only and never mutates state).
+func (b *fileTaskStateBackend) ExistsTask(ctx context.Context, key string) (bool, error) {
+	_, err := b.client().StatMeta(ctx, key)
+	if err == nil {
+		return true, nil
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return false, err
 }
 
 func (b *fileTaskStateBackend) StoreCandidateBlob(ctx context.Context, key string, data []byte) (bool, string, error) {

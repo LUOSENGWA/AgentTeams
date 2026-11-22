@@ -179,7 +179,7 @@ func (h *ProjectHandler) ReviewTask(accepted bool) http.HandlerFunc {
 				writeError(w, 413, "review exceeds task record limit")
 				return
 			}
-			if err := h.taskState.CommitTaskMeta(r.Context(), key, next, bodyVersion); err != nil {
+			if _, err := h.taskState.CommitTaskMeta(r.Context(), key, next, bodyVersion); err != nil {
 				if errors.Is(err, ErrTaskVersionConflict) {
 					continue
 				}
@@ -338,7 +338,7 @@ func (h *ProjectHandler) projectTaskReview(ctx context.Context, key string, chil
 		if len(next) > taskMetaCommitMaxBytes {
 			return nil, fmt.Errorf("main task record limit exceeded")
 		}
-		if err := h.taskState.CommitTaskMeta(ctx, mainKey, next, bodyVersion); err != nil {
+		if _, err := h.taskState.CommitTaskMeta(ctx, mainKey, next, bodyVersion); err != nil {
 			if errors.Is(err, ErrTaskVersionConflict) {
 				continue
 			}

@@ -172,10 +172,49 @@ func (b *r1TaskStateBackend) ReadTask(ctx context.Context, key string) ([]byte, 
 	return data, strconv.FormatInt(row.Version, 10), nil
 }
 
-func (b *r1TaskStateBackend) CommitTaskMeta(ctx context.Context, key string, next []byte, expectedVersion string) error {
+// r1ConflictKind classifies a 409 response body from the service's task
+// routes. The meta-commit path answers two structurally different 409s:
+// "conflict_version" (problem+json, detail carries the version mismatch -
+// the CAS failure) and "conflict" (plain JSON, message carries
+// "no legal edge ..." - the status change is not a contract-table edge).
+// The in_progress -> completed edge is deliberately outside the contract
+// table (S4(D5); TestContractFileSync pins the table), so it lands in the
+// second class and is routed to the service-side complete action below.
+func r1ConflictKind(body []byte) string {
+	var p struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+		Detail  string `json:"detail"`
+	}
+	if json.Unmarshal(body, &p) != nil {
+		return ""
+	}
+	switch {
+	case p.Code == "conflict_version":
+		return "version"
+	case strings.Contains(p.Message, "no legal edge in_progress -> completed") || strings.Contains(p.Detail, "no legal edge in_progress -> completed"):
+		return "complete-edge"
+	default:
+		return "other"
+	}
+}
+
+// r1RowVersion extracts the tasks.version field from a service row view
+// (the 200/201 task bodies carry the full toView row, version included).
+func r1RowVersion(body []byte) (string, error) {
+	var row struct {
+		Version int64 `json:"version"`
+	}
+	if err := json.Unmarshal(body, &row); err != nil {
+		return "", err
+	}
+	return strconv.FormatInt(row.Version, 10), nil
+}
+
+func (b *r1TaskStateBackend) CommitTaskMeta(ctx context.Context, key string, next []byte, expectedVersion string) (string, error) {
 	id, err := taskIDFromKey(key)
 	if err != nil {
-		return err
+		return "", err
 	}
 	headers := http.Header{}
 	if expectedVersion != "" {
@@ -187,36 +226,147 @@ func (b *r1TaskStateBackend) CommitTaskMeta(ctx context.Context, key string, nex
 	c := b.client()
 	resp, err := c.DoWithHeaders(ctx, b.claims(), http.MethodPut, "/internal/v1/tasks/"+id+"/meta", nil, next, headers)
 	if err != nil {
-		return fmt.Errorf("taskstate: r1 commit %s: %w", id, err)
+		return "", fmt.Errorf("taskstate: r1 commit %s: %w", id, err)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return fmt.Errorf("taskstate: r1 commit %s: body: %w", id, err)
+		return "", fmt.Errorf("taskstate: r1 commit %s: body: %w", id, err)
 	}
 	switch {
 	case resp.StatusCode == http.StatusConflict:
-		return ErrTaskVersionConflict
+		switch r1ConflictKind(body) {
+		case "complete-edge":
+			// S4(D5): the service-side complete action is the authority for
+			// in_progress -> completed (report required; result_status SUCCESS
+			// rides the row's result fields). Run the action, then re-commit
+			// the document residual - the document's status field now equals
+			// the row's, so the meta path accepts it as a plain residual write.
+			return b.r1CompleteThenCommit(ctx, id, next, expectedVersion)
+		default:
+			// Version mismatch or any other 409 class: reload-and-retry for
+			// the protocol flow (same sentinel as the pre-fix behavior).
+			return "", ErrTaskVersionConflict
+		}
 	case resp.StatusCode == http.StatusNotFound:
-		return fmt.Errorf("taskstate: r1 commit %s: task row not found", id)
+		return "", fmt.Errorf("taskstate: r1 commit %s: task row not found", id)
 	case resp.StatusCode >= 200 && resp.StatusCode < 300:
-		return nil
+		v, verr := r1RowVersion(body)
+		if verr != nil {
+			return "", fmt.Errorf("taskstate: r1 commit %s: response version: %w", id, verr)
+		}
+		return v, nil
 	default:
-		return fmt.Errorf("taskstate: r1 commit %s: %s: %s", id, resp.Status, strings.TrimSpace(string(body)))
+		return "", fmt.Errorf("taskstate: r1 commit %s: %s: %s", id, resp.Status, strings.TrimSpace(string(body)))
 	}
 }
 
-func (b *r1TaskStateBackend) CreateTaskMeta(ctx context.Context, key string, data []byte) error {
+// r1CompleteThenCommit is the S4(D5) two-step completion of the R1 backend.
+// Step 1 runs the service-side complete action (row in_progress -> completed;
+// the final report rides the row's result fields, result_status SUCCESS).
+// Step 2 commits the protocol document's residual fields (task_completion
+// receipt, file registry, notification intents, operation history) against
+// the post-action row version - the document's status field now matches the
+// row's status, so the meta path accepts it without an edge.
+//
+// If step 1 conflicts (the row moved since the flow's read, or a retry after
+// a partial failure lands on an already-completed row), the operation
+// reports ErrTaskVersionConflict. The protocol flow's retry loop re-reads
+// and re-runs, and the re-run converges: row still in_progress -> the action
+// is re-attempted; row already completed -> the plain meta commit accepts
+// the document (status unchanged) and the residual lands directly.
+func (b *r1TaskStateBackend) r1CompleteThenCommit(ctx context.Context, id string, next []byte, expectedVersion string) (string, error) {
+	var nd struct {
+		Summary string `json:"summary"`
+	}
+	if json.Unmarshal(next, &nd) != nil || strings.TrimSpace(nd.Summary) == "" {
+		return "", fmt.Errorf("taskstate: r1 complete %s: completion document carries no final report (summary field)", id)
+	}
+	c := b.client()
+	headers := http.Header{}
+	if expectedVersion != "" {
+		headers.Set("If-Match", expectedVersion)
+	}
+	resp, err := c.DoWithHeaders(ctx, b.claims(), http.MethodPost, "/internal/v1/tasks/"+id+"/complete", nil, jsonBody(map[string]any{"report": nd.Summary}), headers)
+	if err != nil {
+		return "", fmt.Errorf("taskstate: r1 complete %s: %w", id, err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", fmt.Errorf("taskstate: r1 complete %s: body: %w", id, err)
+	}
+	switch resp.StatusCode {
+	case http.StatusConflict, http.StatusNotFound:
+		return "", ErrTaskVersionConflict
+	case http.StatusOK:
+		afterVersion, verr := r1RowVersion(body)
+		if verr != nil {
+			return "", fmt.Errorf("taskstate: r1 complete %s: response version: %w", id, verr)
+		}
+		h2 := http.Header{}
+		h2.Set("If-Match", afterVersion)
+		resp2, err := c.DoWithHeaders(ctx, b.claims(), http.MethodPut, "/internal/v1/tasks/"+id+"/meta", nil, next, h2)
+		if err != nil {
+			return "", fmt.Errorf("taskstate: r1 complete %s: residual commit: %w", id, err)
+		}
+		defer resp2.Body.Close()
+		body2, err := io.ReadAll(resp2.Body)
+		if err != nil {
+			return "", fmt.Errorf("taskstate: r1 complete %s: residual commit body: %w", id, err)
+		}
+		if resp2.StatusCode == http.StatusConflict {
+			return "", ErrTaskVersionConflict
+		}
+		if resp2.StatusCode < 200 || resp2.StatusCode >= 300 {
+			return "", fmt.Errorf("taskstate: r1 complete %s: residual commit: %s: %s", id, resp2.Status, strings.TrimSpace(string(body2)))
+		}
+		v2, verr := r1RowVersion(body2)
+		if verr != nil {
+			return "", fmt.Errorf("taskstate: r1 complete %s: residual commit version: %w", id, verr)
+		}
+		return v2, nil
+	default:
+		return "", fmt.Errorf("taskstate: r1 complete %s: %s: %s", id, resp.Status, strings.TrimSpace(string(body)))
+	}
+}
+
+// ExistsTask probes the service row's presence - the R1 counterpart of the
+// file backend's object-presence probe. The row is keyed by the task id
+// embedded in key, so the key's team prefix plays no part in the lookup
+// (team attribution belongs to the row's team_id field, which the
+// key-resolution filters in the handler apply to the hit set).
+func (b *r1TaskStateBackend) ExistsTask(ctx context.Context, key string) (bool, error) {
 	id, err := taskIDFromKey(key)
 	if err != nil {
-		return err
+		return false, err
+	}
+	resp, err := b.client().Do(ctx, b.claims(), http.MethodGet, "/internal/v1/tasks/"+id, nil, nil)
+	if err != nil {
+		return false, fmt.Errorf("taskstate: r1 exists %s: %w", id, err)
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, resp.Body)
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return true, nil
+	case http.StatusNotFound:
+		return false, nil
+	default:
+		return false, fmt.Errorf("taskstate: r1 exists %s: %s", id, resp.Status)
+	}
+}
+func (b *r1TaskStateBackend) CreateTaskMeta(ctx context.Context, key string, data []byte) (string, error) {
+	id, err := taskIDFromKey(key)
+	if err != nil {
+		return "", err
 	}
 	// Extract the typed fields from the protocol document; the WHOLE document
 	// also goes to metadata_json so the service-side residual is complete no
 	// matter which fields it mirrors into typed columns.
 	var doc map[string]any
 	if err := json.Unmarshal(data, &doc); err != nil {
-		return fmt.Errorf("taskstate: r1 create %s: document is not a JSON object: %w", id, err)
+		return "", fmt.Errorf("taskstate: r1 create %s: document is not a JSON object: %w", id, err)
 	}
 	req := map[string]any{"id": id}
 	for rowKey, docKey := range map[string]string{
@@ -238,22 +388,26 @@ func (b *r1TaskStateBackend) CreateTaskMeta(ctx context.Context, key string, dat
 	c := b.client()
 	resp, err := c.Do(ctx, b.claims(), http.MethodPost, "/internal/v1/tasks", nil, jsonBody(req))
 	if err != nil {
-		return fmt.Errorf("taskstate: r1 create %s: %w", id, err)
+		return "", fmt.Errorf("taskstate: r1 create %s: %w", id, err)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return fmt.Errorf("taskstate: r1 create %s: body: %w", id, err)
+		return "", fmt.Errorf("taskstate: r1 create %s: body: %w", id, err)
 	}
 	switch {
 	case resp.StatusCode == http.StatusCreated || resp.StatusCode == http.StatusOK:
-		return nil
+		v, verr := r1RowVersion(body)
+		if verr != nil {
+			return "", fmt.Errorf("taskstate: r1 create %s: response version: %w", id, verr)
+		}
+		return v, nil
 	case resp.StatusCode == http.StatusConflict:
 		// create-if-absent: the existing row wins (same sentinel as the file
 		// backend's If-None-Match miss).
-		return ErrTaskVersionConflict
+		return "", ErrTaskVersionConflict
 	default:
-		return fmt.Errorf("taskstate: r1 create %s: %s: %s", id, resp.Status, strings.TrimSpace(string(body)))
+		return "", fmt.Errorf("taskstate: r1 create %s: %s: %s", id, resp.Status, strings.TrimSpace(string(body)))
 	}
 }
 

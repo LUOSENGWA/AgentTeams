@@ -56,7 +56,7 @@ func (h *ProjectHandler) reconcileTaskPlan(ctx context.Context, key string) erro
 		}
 		main["room_id"] = room
 		next, _ := json.Marshal(main)
-		if err := h.taskState.CommitTaskMeta(ctx, key, next, contentETag(body)); err != nil {
+		if _, err := h.taskState.CommitTaskMeta(ctx, key, next, contentETag(body)); err != nil {
 			if errors.Is(err, ErrTaskVersionConflict) {
 				continue
 			}
@@ -174,7 +174,7 @@ func (h *ProjectHandler) dispatchTaskPlanNode(ctx context.Context, mainKey strin
 	if len(encoded) > taskMetaCommitMaxBytes {
 		return fmt.Errorf("execution record limit exceeded")
 	}
-	if err := h.taskState.CreateTaskMeta(ctx, key, encoded); err != nil && !errors.Is(err, ErrTaskVersionConflict) {
+	if _, err := h.taskState.CreateTaskMeta(ctx, key, encoded); err != nil && !errors.Is(err, ErrTaskVersionConflict) {
 		return err
 	}
 	for attempt := 0; attempt < 3; attempt++ {
@@ -217,7 +217,7 @@ func (h *ProjectHandler) dispatchTaskPlanNode(ctx context.Context, mainKey strin
 		child["status"] = "assigned"
 		appendTaskOperationHistory(child, "prepared", "assigned", "assign_task", "task-system")
 		next, _ := json.Marshal(child)
-		if err := h.taskState.CommitTaskMeta(ctx, key, next, contentETag(body)); err != nil {
+		if _, err := h.taskState.CommitTaskMeta(ctx, key, next, contentETag(body)); err != nil {
 			if errors.Is(err, ErrTaskVersionConflict) {
 				continue
 			}
@@ -265,7 +265,7 @@ func (h *ProjectHandler) assignTaskPlanNode(ctx context.Context, key, planID, id
 			appendTaskOperationHistory(main, "planned", "assigned", "assign_task", "task-system")
 		}
 		next, _ := json.Marshal(main)
-		if err := h.taskState.CommitTaskMeta(ctx, key, next, contentETag(body)); err != nil {
+		if _, err := h.taskState.CommitTaskMeta(ctx, key, next, contentETag(body)); err != nil {
 			if errors.Is(err, ErrTaskVersionConflict) {
 				continue
 			}
