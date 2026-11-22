@@ -101,6 +101,23 @@ type Task struct {
 	ChecklistTotal int
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
+	// S4 (G1(c), DECISION-BATCH-20261121-NIGHT): retry lineage pointer
+	// (column since 0053-tasks-retry-of.sql, wired into the row here). The
+	// multi-round new-row creation site stays controller-side
+	// (task_plan_dispatch.go revision_of -> CreateTaskMeta); the service
+	// keeps the column writable and accepts it on create only.
+	RetryOfTaskID string
+	// S4 (G2(b)): origin-family columns (0059-tasks-s4-columns.sql).
+	// App-level immutability: only the create path may write them — no
+	// UPDATE statement in the module sets them, so the guarantee is
+	// structural. Server-owned; the meta-commit endpoints never write them.
+	SourceEventID      string
+	FinalRecipientType string
+	FinalRecipientID   string
+	DispatchAgentID    string
+	// S4 (D4): the opaque residual task meta document (tasks.metadata_json).
+	// Read and written by the meta-commit endpoint only.
+	MetadataJSON json.RawMessage
 }
 
 // Actor carries the caller identity written to events and audit rows.
@@ -155,6 +172,10 @@ type TransitionOpts struct {
 	UnblockKind string
 	UnblockRef  string
 	UnblockAt   string
+	// S4 (D5): the complete action's final report (required) and artifact
+	// references (each must resolve to a registered task_artifacts row).
+	Report    string
+	Artifacts []string
 }
 
 // Store is the work-schema task store.
@@ -185,7 +206,7 @@ func (s *Store) now() time.Time {
 	return time.Now().UTC()
 }
 
-const taskColumns = "id, project_uid, parent_task_id, executing_team_id, title, description, status, priority, assignee_type, assignee_id, creator_type, creator_id, blocked_reason, submission_id, attempt, version, COALESCE(decision_class,''), COALESCE(submitted_by_type,''), COALESCE(submitted_by_id,''), submitted_at, COALESCE(result_status,''), COALESCE(result_json,'null'), COALESCE(result_digest,''), COALESCE(cancel_reason,''), COALESCE(replacement_task_id,''), cancelled_at, COALESCE(decision_status,''), created_at, updated_at, lease_id, lease_holder_type, lease_holder_id, lease_until, checklist_json, checklist_done, checklist_total, COALESCE(task_kind,'main'), COALESCE(team_id,''), COALESCE(main_task_id,''), COALESCE(scope_type,'team'), COALESCE(scope_id,''), COALESCE(reviewers_json,'[]'), max_review_rounds, COALESCE(review_status,'none'), review_round, COALESCE(workflow_instance_id,''), COALESCE(workflow_node_key,'')"
+const taskColumns = "id, project_uid, parent_task_id, executing_team_id, title, description, status, priority, assignee_type, assignee_id, creator_type, creator_id, blocked_reason, submission_id, attempt, version, COALESCE(decision_class,''), COALESCE(submitted_by_type,''), COALESCE(submitted_by_id,''), submitted_at, COALESCE(result_status,''), COALESCE(result_json,'null'), COALESCE(result_digest,''), COALESCE(cancel_reason,''), COALESCE(replacement_task_id,''), cancelled_at, COALESCE(decision_status,''), created_at, updated_at, lease_id, lease_holder_type, lease_holder_id, lease_until, checklist_json, checklist_done, checklist_total, COALESCE(task_kind,'main'), COALESCE(team_id,''), COALESCE(main_task_id,''), COALESCE(scope_type,'team'), COALESCE(scope_id,''), COALESCE(reviewers_json,'[]'), max_review_rounds, COALESCE(review_status,'none'), review_round, COALESCE(workflow_instance_id,''), COALESCE(workflow_node_key,''), COALESCE(metadata_json,'null'), COALESCE(retry_of_task_id,''), COALESCE(source_event_id,''), COALESCE(final_recipient_type,''), COALESCE(final_recipient_id,''), COALESCE(dispatch_agent_id,'')"
 
 // Create inserts a planned task and its first event in one transaction.
 func (s *Store) Create(ctx context.Context, t *Task, a Actor) (*Task, error) {
@@ -233,10 +254,14 @@ func (s *Store) Create(ctx context.Context, t *Task, a Actor) (*Task, error) {
 		if err := s.checkAllowlist(ctx, t.ProjectUID, t.ExecutingTeamID, t.AssigneeID); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO tasks (id, project_uid, parent_task_id, executing_team_id, task_kind, team_id, main_task_id, scope_type, scope_id, title, description, status, priority, assignee_type, assignee_id, creator_type, creator_id, decision_class, version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+		// S4 (G1(c)/G2(b)): the retry lineage pointer and the four
+		// origin-family columns are written ONLY here — the create path is
+		// the only write authority for them (app-level immutability).
+		_, err := tx.ExecContext(ctx, `INSERT INTO tasks (id, project_uid, parent_task_id, executing_team_id, task_kind, team_id, main_task_id, scope_type, scope_id, title, description, status, priority, assignee_type, assignee_id, creator_type, creator_id, decision_class, version, created_at, updated_at, retry_of_task_id, source_event_id, final_recipient_type, final_recipient_id, dispatch_agent_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`,
 			t.ID, nullStr(t.ProjectUID), nullStr(t.ParentTaskID), nullStr(t.ExecutingTeamID), t.TaskKind,
 			nullStr(t.TeamID), nullStr(t.MainTaskID), t.ScopeType, nullStr(t.ScopeID), t.Title, nullStr(t.Description), string(t.Status), t.Priority,
-			nullStr(t.AssigneeType), nullStr(t.AssigneeID), nullStr(t.CreatorType), nullStr(t.CreatorID), t.DecisionClass, now, now)
+			nullStr(t.AssigneeType), nullStr(t.AssigneeID), nullStr(t.CreatorType), nullStr(t.CreatorID), t.DecisionClass, now, now,
+			nullStr(t.RetryOfTaskID), nullStr(t.SourceEventID), nullStr(t.FinalRecipientType), nullStr(t.FinalRecipientID), nullStr(t.DispatchAgentID))
 		if err != nil {
 			return fmt.Errorf("task: create %q: %w", t.ID, err)
 		}
@@ -425,6 +450,11 @@ func (s *Store) Transition(ctx context.Context, id string, action Action, a Acto
 				}
 			}
 		}
+		// S4 (D5): the final report is the contract of complete — a task
+		// without one is an invalid request, not a state conflict.
+		if action == ActionComplete && strings.TrimSpace(o.Report) == "" {
+			return invalidRequest("task: complete requires a final report")
+		}
 		switch action {
 		case ActionRestore:
 			approvalErr := checkRestoreApproval(ctx, tx, id, o.ApprovalID)
@@ -436,6 +466,39 @@ func (s *Store) Transition(ctx context.Context, id string, action Action, a Acto
 				}
 				return fmt.Errorf("task: transition %q: %w", id, err)
 			}
+		case ActionComplete:
+			// S4 (D5): in_progress -> completed, validated here (the action
+			// is outside the contract transition table on purpose).
+			if t.Status != StateInProgress {
+				return fmt.Errorf("task: transition %q: %w", id, &TransitionError{From: t.Status, Action: action})
+			}
+			for _, ref := range o.Artifacts {
+				ref = strings.TrimSpace(ref)
+				if ref == "" {
+					return invalidRequest("task: complete: artifact references must be non-empty")
+				}
+				var n int
+				if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM task_artifacts WHERE task_id = ? AND (artifact_id = ? OR name = ?)", id, ref, ref).Scan(&n); err != nil {
+					return fmt.Errorf("task: complete artifact check %q: %w", ref, err)
+				}
+				if n == 0 {
+					return fmt.Errorf("%w: %q is not registered for this task", ErrArtifactInvalid, ref)
+				}
+			}
+			// Upstream complete semantics (agentteams-controller
+			// task_complete.go): the final report is the result and the
+			// task completes with result_status SUCCESS.
+			next = StateCompleted
+			t.ResultStatus = "SUCCESS"
+			resultDoc := map[string]any{"report": strings.TrimSpace(o.Report)}
+			if len(o.Artifacts) > 0 {
+				resultDoc["artifacts"] = o.Artifacts
+			}
+			raw, err := json.Marshal(resultDoc)
+			if err != nil {
+				return fmt.Errorf("task: complete result doc: %w", err)
+			}
+			t.ResultJSON, t.ResultDigest = raw, ResultDigest(raw)
 		default:
 			next, err = Apply(t.Status, action)
 			if err != nil {
@@ -495,6 +558,13 @@ func (s *Store) Transition(ctx context.Context, id string, action Action, a Acto
 		if action == ActionSubmit {
 			if _, err := tx.ExecContext(ctx, "UPDATE tasks SET result_status = ?, result_json = ?, result_digest = ?, submitted_by_type = ?, submitted_by_id = ?, submitted_at = ? WHERE id = ?",
 				t.ResultStatus, []byte(t.ResultJSON), t.ResultDigest, nullStr(t.SubmittedByType), nullStr(t.SubmittedByID), t.SubmittedAt, id); err != nil {
+				return fmt.Errorf("task: transition %q result fence: %w", id, err)
+			}
+		}
+		if action == ActionComplete {
+			// S4 (D5): persist the final result the same way submit does.
+			if _, err := tx.ExecContext(ctx, "UPDATE tasks SET result_status = ?, result_json = ?, result_digest = ? WHERE id = ?",
+				t.ResultStatus, []byte(t.ResultJSON), t.ResultDigest, id); err != nil {
 				return fmt.Errorf("task: transition %q result fence: %w", id, err)
 			}
 		}
@@ -669,12 +739,15 @@ func scanTask(r rowScanner) (*Task, error) {
 	var cancelledAt sql.NullTime
 	var taskKind, teamID, mainTaskID, scopeType, scopeID sql.NullString
 	var wfInstance, wfNodeKey sql.NullString
+	// S4 (G1(c)/G2(b)/D4): lineage, origin-family and meta-residual columns.
+	var retryOf, sourceEventID, finalRecipientType, finalRecipientID, dispatchAgentID sql.NullString
+	var metadataJSON []byte
 	var checklistJSON []byte
 	var reviewersJSON []byte
 	var maxRounds, reviewRound int
 	var reviewStatus string
 	var status string
-	err := r.Scan(&t.ID, &projectUID, &parentID, &execTeam, &t.Title, &desc, &status, &t.Priority, &at, &aid, &ct, &cid, &blocked, &submission, &t.Attempt, &t.Version, &decisionClass, &submittedByType, &submittedByID, &submittedAt, &resultStatus, &resultJSON, &resultDigest, &cancelReason, &replacementTaskID, &cancelledAt, &decisionStatus, &t.CreatedAt, &t.UpdatedAt, &leaseID, &leaseHT, &leaseHI, &leaseUntil, &checklistJSON, &t.ChecklistDone, &t.ChecklistTotal, &taskKind, &teamID, &mainTaskID, &scopeType, &scopeID, &reviewersJSON, &maxRounds, &reviewStatus, &reviewRound, &wfInstance, &wfNodeKey)
+	err := r.Scan(&t.ID, &projectUID, &parentID, &execTeam, &t.Title, &desc, &status, &t.Priority, &at, &aid, &ct, &cid, &blocked, &submission, &t.Attempt, &t.Version, &decisionClass, &submittedByType, &submittedByID, &submittedAt, &resultStatus, &resultJSON, &resultDigest, &cancelReason, &replacementTaskID, &cancelledAt, &decisionStatus, &t.CreatedAt, &t.UpdatedAt, &leaseID, &leaseHT, &leaseHI, &leaseUntil, &checklistJSON, &t.ChecklistDone, &t.ChecklistTotal, &taskKind, &teamID, &mainTaskID, &scopeType, &scopeID, &reviewersJSON, &maxRounds, &reviewStatus, &reviewRound, &wfInstance, &wfNodeKey, &metadataJSON, &retryOf, &sourceEventID, &finalRecipientType, &finalRecipientID, &dispatchAgentID)
 	if err != nil {
 		return nil, err
 	}
@@ -705,6 +778,11 @@ func scanTask(r rowScanner) (*Task, error) {
 	}
 	t.TaskKind, t.TeamID, t.MainTaskID, t.ScopeType, t.ScopeID = taskKind.String, teamID.String, mainTaskID.String, scopeType.String, scopeID.String
 	t.WorkflowInstanceID, t.WorkflowNodeKey = wfInstance.String, wfNodeKey.String
+	if len(metadataJSON) > 0 && string(metadataJSON) != "null" {
+		t.MetadataJSON = append(json.RawMessage(nil), metadataJSON...)
+	}
+	t.RetryOfTaskID, t.SourceEventID = retryOf.String, sourceEventID.String
+	t.FinalRecipientType, t.FinalRecipientID, t.DispatchAgentID = finalRecipientType.String, finalRecipientID.String, dispatchAgentID.String
 	if t.TaskKind == "" {
 		t.TaskKind = "main"
 	}

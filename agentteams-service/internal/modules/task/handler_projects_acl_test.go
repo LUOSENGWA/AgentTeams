@@ -61,7 +61,8 @@ func TestGetProjectEnforcesReadACL(t *testing.T) {
 					WillReturnRows(sqlmock.NewRows([]string{
 						"project_uid", "project_key", "owner_scope", "owner_team_id", "name", "status",
 						"created_by_type", "created_by_id", "pause_sources_json", "version", "created_at", "updated_at",
-					}).AddRow(uid, "key-t", "team", "team-1", "name-t", "active", "team", "", []byte{}, int64(1), now, now))
+						"metadata_json",
+					}).AddRow(uid, "key-t", "team", "team-1", "name-t", "active", "team", "", []byte{}, int64(1), now, now, []byte("{}")))
 			}
 
 			req := httptest.NewRequest(http.MethodGet, "/internal/v1/projects/"+uid, nil)

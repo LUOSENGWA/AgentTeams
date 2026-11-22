@@ -20,7 +20,8 @@ func lifecycleProjectRow(status string, raw string, version int) *sqlmock.Rows {
 	return sqlmock.NewRows([]string{
 		"project_uid", "project_key", "owner_scope", "owner_team_id", "name", "status",
 		"created_by_type", "created_by_id", "pause_sources_json", "version", "created_at", "updated_at",
-	}).AddRow("prj1", "prj-key", "team", "team-a", "Proj", status, "user", "owner-1", raw, version, lifecycleNow, lifecycleNow)
+		"metadata_json",
+	}).AddRow("prj1", "prj-key", "team", "team-a", "Proj", status, "user", "owner-1", raw, version, lifecycleNow, lifecycleNow, []byte("{}"))
 }
 
 // pauseCascadeSequence mocks a ProjectAction whose instance cascade runs:

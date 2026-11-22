@@ -98,6 +98,8 @@ func (h *Handler) RegisterAt(m *http.ServeMux, prefix string) {
 	add("POST "+prefix+"/projects/{uid}/complete", func(w http.ResponseWriter, r *http.Request) { h.projectAction(w, r, "complete") })
 	add("POST "+prefix+"/projects/{uid}/replan", func(w http.ResponseWriter, r *http.Request) { h.projectAction(w, r, "replan") })
 	add("POST "+prefix+"/projects/{uid}/cancel", func(w http.ResponseWriter, r *http.Request) { h.projectAction(w, r, "cancel") })
+	// S4 (D7): generic CAS commit of the project meta document.
+	add("PUT "+prefix+"/projects/{uid}/meta", h.putProjectMeta)
 	add("POST "+prefix+"/imports/legacy", h.createLegacyImport)
 	add("GET "+prefix+"/imports", h.listLegacyImports)
 	add("GET "+prefix+"/imports/{id}", h.getLegacyImport)
@@ -129,6 +131,9 @@ func (h *Handler) RegisterAt(m *http.ServeMux, prefix string) {
 	add("GET "+prefix+"/tasks/{id}/artifacts", h.artifacts)
 	add("POST "+prefix+"/tasks/{id}/artifacts", h.idempotent(h.registerArtifact))
 	add("POST "+prefix+"/tasks/{id}/claim", h.claim)
+	// S4 (D4): generic CAS commit of the task meta document. If-Match is
+	// the expected tasks.version (decimal); the endpoint never blind-writes.
+	add("PUT "+prefix+"/tasks/{id}/meta", h.putTaskMeta)
 	for action := range actionRoutes {
 		a := action
 		add("POST "+prefix+"/tasks/{id}/"+string(a), h.idempotent(func(w http.ResponseWriter, r *http.Request) {
@@ -150,6 +155,8 @@ var actionRoutes = map[Action]bool{
 	ActionPrepare: true, ActionAssign: true, ActionStart: true,
 	ActionSubmit: true, ActionAccept: true, ActionReject: true,
 	ActionCancel: true, ActionBlock: true, ActionRestore: true,
+	// S4 (D5): the service-side completion action.
+	ActionComplete: true,
 }
 
 type taskView struct {
@@ -187,6 +194,16 @@ type taskView struct {
 	Version           int64           `json:"version"`
 	CreatedAt         time.Time       `json:"created_at"`
 	UpdatedAt         time.Time       `json:"updated_at"`
+	// S4 (G1(c)): lineage + origin-family fields (create-path only, G2(b)).
+	RetryOfTaskID      string `json:"retry_of_task_id,omitempty"`
+	SourceEventID      string `json:"source_event_id,omitempty"`
+	FinalRecipientType string `json:"final_recipient_type,omitempty"`
+	FinalRecipientID   string `json:"final_recipient_id,omitempty"`
+	DispatchAgentID    string `json:"dispatch_agent_id,omitempty"`
+	// S4 (D4): the residual metadata document. r1Backend.ReadTask rebuilds
+	// the protocol meta.json from the typed fields + metadata_json, so the
+	// GET response must carry it (lead coordination 2026-11-21).
+	MetadataJSON json.RawMessage `json:"metadata_json,omitempty"`
 }
 
 func toView(t *Task) taskView {
@@ -200,6 +217,9 @@ func toView(t *Task) taskView {
 		CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt,
 		TaskKind: t.TaskKind, TeamID: t.TeamID, MainTaskID: t.MainTaskID, ScopeType: t.ScopeType, ScopeID: t.ScopeID,
 		ReviewStatus: t.ReviewStatus, ReviewRound: t.ReviewRound, MaxReviewRounds: t.MaxReviewRounds, Reviewers: t.ReviewersJSON,
+		RetryOfTaskID: t.RetryOfTaskID, SourceEventID: t.SourceEventID,
+		FinalRecipientType: t.FinalRecipientType, FinalRecipientID: t.FinalRecipientID,
+		DispatchAgentID: t.DispatchAgentID, MetadataJSON: t.MetadataJSON,
 	}
 	if !t.LeaseUntil.IsZero() {
 		v.LeaseUntil = t.LeaseUntil
@@ -353,6 +373,9 @@ func (h *Handler) transition(w http.ResponseWriter, r *http.Request, action Acti
 		Result            json.RawMessage `json:"result"`
 		AcceptanceRef     string          `json:"acceptance_ref"`
 		ReplacementTaskID string          `json:"replacement_task_id"`
+		// S4 (D5): the complete action's final report + artifact refs.
+		Report    string   `json:"report"`
+		Artifacts []string `json:"artifacts"`
 		Unblock           *struct {
 			Kind    string `json:"kind"`
 			RefID   string `json:"ref_id"`
@@ -378,7 +401,7 @@ func (h *Handler) transition(w http.ResponseWriter, r *http.Request, action Acti
 		writeTaskError(w, ErrForbidden)
 		return
 	}
-	ops := TransitionOpts{ExpectedVersion: or, SubmissionID: body.SubmissionID, Reason: body.Reason, ApprovalID: body.ApprovalID, ResultStatus: body.ResultStatus, ResultJSON: body.Result, AcceptanceRef: body.AcceptanceRef, ReplacementTaskID: body.ReplacementTaskID, ProtocolEnforce: h.ProtocolEnforce}
+	ops := TransitionOpts{ExpectedVersion: or, SubmissionID: body.SubmissionID, Reason: body.Reason, ApprovalID: body.ApprovalID, ResultStatus: body.ResultStatus, ResultJSON: body.Result, AcceptanceRef: body.AcceptanceRef, ReplacementTaskID: body.ReplacementTaskID, ProtocolEnforce: h.ProtocolEnforce, Report: body.Report, Artifacts: body.Artifacts}
 	if body.Unblock != nil {
 		ops.UnblockKind, ops.UnblockRef, ops.UnblockAt = body.Unblock.Kind, body.Unblock.RefID, body.Unblock.ReadyAt
 	}

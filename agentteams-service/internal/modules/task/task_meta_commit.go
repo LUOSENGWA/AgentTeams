@@ -1,0 +1,383 @@
+package task
+
+// S4 (D4, DECISION-BATCH-20261121-NIGHT + lead coordination 2026-11-21):
+// the service-side generic CAS commit of the task meta document. The
+// controller's r1Backend (S4-controller) implements its CommitTaskMeta on
+// this endpoint, the service-side twin of the pre-U4-4 controller
+// PutTaskMeta (state/r1-2/tmp/task_meta_commit_orig.go).
+//
+// Contract (lead-aligned):
+//   - body = the FULL protocol meta.json document (raw JSON object);
+//   - If-Match = the expected tasks.version as a decimal string (the
+//     service version-CAS idiom, mirroring parseIfMatch on every typed
+//     endpoint). Missing If-Match = 428 (the endpoint never blind-writes);
+//     an unparseable value = 400 invalid_request; a stale version =
+//     409 conflict_version (ErrVersionConflict mapping);
+//   - the service extracts the writable typed fields
+//     (taskMetaWritableKeys): status goes through the live state machine
+//     (canonical state + a legal edge from the current state; terminal
+//     states have no outgoing edge, an illegal edge = 409 conflict), the
+//     rest are validated and written to their columns;
+//   - every other body key NOT backed by a tasks column is the opaque
+//     residual and is stored verbatim in tasks.metadata_json (REPLACE
+//     semantics — the body is the full document, mirroring the
+//     pre-U4-4 controller meta commit);
+//   - typed keys that are server-owned (id, project_uid, creator_*,
+//     review_*, lease_*, decision_*, the G2(b) origin family, ...) are
+//     carried in the document for round-trip fidelity but ignored in the
+//     commit (U4-4: the typed endpoints own those columns);
+//   - a commit that changes nothing is a no-op returning the current row
+//     without bumping the version;
+//   - success = UPDATE tasks row + version + 1 + task_events row
+//     (kind task.meta_committed) + audit row + outbox row, returning the
+//     updated taskView (with the new version + metadata_json) and the new
+//     document ETag (MD5 of the canonical document bytes) in the ETag
+//     header.
+
+import (
+	"bytes"
+	"context"
+	"crypto/md5"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+)
+
+// ErrMetaCommitConflict marks a meta commit whose status change has no
+// legal state-machine edge out of the current state. The handler answers
+// 409 with the conflict envelope.
+var ErrMetaCommitConflict = errors.New("task: meta commit conflict")
+
+// taskMetaCommitMaxBytes is the document body limit (the controller's
+// 1 MiB meta-document limit).
+const taskMetaCommitMaxBytes = 1 << 20
+
+// taskMetaTypedKeys are the document keys backed by tasks columns. They are
+// carried in the document for round-trip fidelity; only
+// taskMetaWritableKeys of them are written by the commit, the rest are
+// server-owned. Every other key in the commit body is opaque residual
+// stored in tasks.metadata_json.
+var taskMetaTypedKeys = map[string]bool{
+	"id": true, "project_uid": true, "parent_task_id": true, "executing_team_id": true,
+	"task_kind": true, "team_id": true, "main_task_id": true, "scope_type": true, "scope_id": true,
+	"review_status": true, "review_round": true, "max_review_rounds": true, "reviewers": true,
+	"title": true, "description": true, "status": true, "priority": true,
+	"assignee_type": true, "assignee_id": true, "creator_type": true, "creator_id": true,
+	"blocked_reason": true, "submission_id": true, "cancel_reason": true,
+	"replacement_task_id": true, "cancelled_at": true, "decision_status": true,
+	"lease_holder_type": true, "lease_holder_id": true, "lease_until": true,
+	"attempt": true, "version": true, "created_at": true, "updated_at": true,
+	// S4 origin-family fields: server-owned, create-path only (G2(b)).
+	"retry_of_task_id": true, "source_event_id": true, "final_recipient_type": true,
+	"final_recipient_id": true, "dispatch_agent_id": true,
+}
+
+// taskMetaWritableKeys is the typed field set the meta commit may write
+// (lead coordination 2026-11-21): status goes through the state machine,
+// the rest are validated and written to their columns. Absent = unchanged.
+var taskMetaWritableKeys = map[string]bool{
+	"status": true, "title": true, "description": true,
+	"task_kind": true, "team_id": true, "main_task_id": true,
+	"assignee_type": true, "assignee_id": true,
+	"submission_id": true, "priority": true,
+}
+
+// MetaDocument builds the canonical task meta document from the row: the
+// typed fields plus the residual metadata fields at top level. A Go map
+// marshals with sorted keys, which is what makes the document — and its
+// ETag — deterministic. Residual keys shadowing a typed key are dropped:
+// the typed column wins.
+func (t *Task) MetaDocument() map[string]any {
+	doc := map[string]any{
+		"id": t.ID, "project_uid": t.ProjectUID, "parent_task_id": t.ParentTaskID,
+		"executing_team_id": t.ExecutingTeamID, "task_kind": t.TaskKind,
+		"team_id": t.TeamID, "main_task_id": t.MainTaskID,
+		"scope_type": t.ScopeType, "scope_id": t.ScopeID,
+		"review_status": t.ReviewStatus, "review_round": t.ReviewRound,
+		"max_review_rounds": t.MaxReviewRounds,
+		"title": t.Title, "description": t.Description, "status": string(t.Status),
+		"priority": t.Priority,
+		"assignee_type": t.AssigneeType, "assignee_id": t.AssigneeID,
+		"creator_type": t.CreatorType, "creator_id": t.CreatorID,
+		"blocked_reason": t.BlockedReason, "submission_id": t.SubmissionID,
+		"cancel_reason": t.CancelReason, "replacement_task_id": t.ReplacementTaskID,
+		"decision_status": t.DecisionStatus,
+		"lease_holder_type": t.LeaseHolderType, "lease_holder_id": t.LeaseHolderID,
+		"attempt": t.Attempt, "version": t.Version,
+		"created_at": t.CreatedAt.Format(timeFormat), "updated_at": t.UpdatedAt.Format(timeFormat),
+		"retry_of_task_id": t.RetryOfTaskID, "source_event_id": t.SourceEventID,
+		"final_recipient_type": t.FinalRecipientType,
+		"final_recipient_id": t.FinalRecipientID, "dispatch_agent_id": t.DispatchAgentID,
+	}
+	if !t.CancelledAt.IsZero() {
+		doc["cancelled_at"] = t.CancelledAt.Format(timeFormat)
+	}
+	if !t.LeaseUntil.IsZero() {
+		doc["lease_until"] = t.LeaseUntil.Format(timeFormat)
+	}
+	if len(t.ReviewersJSON) > 0 {
+		doc["reviewers"] = json.RawMessage(t.ReviewersJSON)
+	}
+	var residual map[string]any
+	if len(t.MetadataJSON) > 0 {
+		_ = json.Unmarshal(t.MetadataJSON, &residual)
+	}
+	for k, v := range residual {
+		if taskMetaTypedKeys[k] {
+			continue
+		}
+		doc[k] = v
+	}
+	return doc
+}
+
+// contentETag is the document ETag: the MD5 hex digest of the canonical
+// JSON bytes (Go maps marshal with sorted keys, which is what makes the
+// bytes — and the digest — deterministic). Both the task meta commit (D4)
+// and the project meta commit (D7) return it as the ETag header.
+func contentETag(doc map[string]any) string {
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		return ""
+	}
+	sum := md5.Sum(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+// stateHasEdgeTo reports whether the live transition table has any edge
+// from current to target (decides whether a meta-commit status change is
+// legal; terminal states have no outgoing edges).
+func stateHasEdgeTo(current, target State) bool {
+	for _, to := range Targets(current) {
+		if to == target {
+			return true
+		}
+	}
+	return false
+}
+
+// extractMetaCommitFields validates the writable typed fields of the
+// document and returns the next values for every writable column
+// (absent fields keep the current row value).
+func extractMetaCommitFields(t *Task, body map[string]any) (nextStatus State, nextTitle, nextDesc, nextKind, nextTeam, nextMain, nextAssigneeType, nextAssigneeID, nextSubmission string, nextPriority int, err error) {
+	nextTitle, nextDesc = t.Title, t.Description
+	nextKind, nextTeam, nextMain = t.TaskKind, t.TeamID, t.MainTaskID
+	nextAssigneeType, nextAssigneeID, nextSubmission = t.AssigneeType, t.AssigneeID, t.SubmissionID
+	nextPriority = t.Priority
+	statusVal, ok := body["status"].(string)
+	if !ok || strings.TrimSpace(statusVal) == "" {
+		return State(""), "", "", "", "", "", "", "", "", 0, invalidRequest("task: meta commit: status is required")
+	}
+	if !ValidState(State(statusVal)) {
+		return State(""), "", "", "", "", "", "", "", "", 0, invalidRequest("task: meta commit: status " + statusVal + " is not a canonical state")
+	}
+	if State(statusVal) != t.Status && !stateHasEdgeTo(t.Status, State(statusVal)) {
+		return State(""), "", "", "", "", "", "", "", "", 0,
+			fmt.Errorf("task: meta commit: %w (no legal edge %s -> %s)", ErrMetaCommitConflict, t.Status, statusVal)
+	}
+	nextStatus = State(statusVal)
+	if v, ok := body["title"].(string); ok {
+		if strings.TrimSpace(v) == "" {
+			return State(""), "", "", "", "", "", "", "", "", 0, invalidRequest("task: meta commit: title must be non-empty")
+		}
+		nextTitle = strings.TrimSpace(v)
+	}
+	if v, ok := body["description"].(string); ok {
+		nextDesc = v
+	}
+	if v, ok := body["task_kind"].(string); ok {
+		if v == "" {
+			v = t.TaskKind
+		} else if e := validateTaskKind(v); e != nil {
+			return State(""), "", "", "", "", "", "", "", "", 0, e
+		}
+		nextKind = v
+	}
+	if v, ok := body["team_id"].(string); ok {
+		nextTeam = v
+	}
+	if v, ok := body["main_task_id"].(string); ok {
+		nextMain = v
+	}
+	if v, ok := body["assignee_type"].(string); ok {
+		nextAssigneeType = v
+	}
+	if v, ok := body["assignee_id"].(string); ok {
+		nextAssigneeID = v
+	}
+	if v, ok := body["submission_id"].(string); ok {
+		nextSubmission = v
+	}
+	if v, ok := body["priority"]; ok {
+		n, ok := v.(float64)
+		if !ok || n != float64(int64(n)) || int64(n) < 0 {
+			return State(""), "", "", "", "", "", "", "", "", 0, invalidRequest("task: meta commit: priority must be a non-negative integer")
+		}
+		nextPriority = int(n)
+	}
+	return nextStatus, nextTitle, nextDesc, nextKind, nextTeam, nextMain, nextAssigneeType, nextAssigneeID, nextSubmission, nextPriority, nil
+}
+
+// CommitTaskMeta applies one CAS meta commit under a row lock. body is the
+// full task meta document, expectedVersion the tasks.version the client
+// read (the If-Match header value). Returns the updated task and its new
+// document ETag.
+func (s *Store) CommitTaskMeta(ctx context.Context, id string, body map[string]any, expectedVersion int64, a Actor) (*Task, string, error) {
+	if idBody, ok := body["id"].(string); ok && strings.TrimSpace(idBody) != "" && idBody != id {
+		return nil, "", invalidRequest("task: meta commit: document id does not match the task")
+	}
+	now := s.now()
+	var out *Task
+	var newETag string
+	err := s.withTx(ctx, func(tx *sql.Tx) error {
+		row := tx.QueryRowContext(ctx, "SELECT "+taskColumns+" FROM tasks WHERE id = ? FOR UPDATE", id)
+		t, err := scanTask(row)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("task: meta commit %q: %w", id, ErrNotFound)
+		}
+		if err != nil {
+			return fmt.Errorf("task: meta commit %q: %w", id, err)
+		}
+		if projBody, ok := body["project_uid"].(string); ok && strings.TrimSpace(projBody) != "" && projBody != t.ProjectUID {
+			return invalidRequest("task: meta commit: document project_uid does not match the task")
+		}
+		if expectedVersion > 0 && t.Version != expectedVersion {
+			return fmt.Errorf("task: meta commit %q: %w", id, ErrVersionConflict)
+		}
+		nextStatus, nextTitle, nextDesc, nextKind, nextTeam, nextMain, nextAssigneeType, nextAssigneeID, nextSubmission, nextPriority, err :=
+			extractMetaCommitFields(t, body)
+		if err != nil {
+			return err
+		}
+		// Residual = every key not backed by a tasks column, stored
+		// verbatim. It REPLACES tasks.metadata_json (the body is the full
+		// document).
+		residual := map[string]any{}
+		for k, v := range body {
+			if taskMetaTypedKeys[k] {
+				continue
+			}
+			residual[k] = v
+		}
+		newMeta := []byte("{}")
+		if len(residual) > 0 {
+			raw, err := json.Marshal(residual)
+			if err != nil {
+				return fmt.Errorf("task: meta commit %q residual: %w", id, err)
+			}
+			newMeta = raw
+		}
+		currentDoc := t.MetaDocument()
+		currentResidual := map[string]any{}
+		for k, v := range currentDoc {
+			if !taskMetaTypedKeys[k] {
+				currentResidual[k] = v
+			}
+		}
+		curRaw, _ := json.Marshal(currentResidual)
+		metaChanged := !bytes.Equal(curRaw, newMeta)
+		typedChanged := nextStatus != t.Status || nextTitle != t.Title || nextDesc != t.Description ||
+			nextKind != t.TaskKind || nextTeam != t.TeamID || nextMain != t.MainTaskID ||
+			nextAssigneeType != t.AssigneeType || nextAssigneeID != t.AssigneeID ||
+			nextSubmission != t.SubmissionID || nextPriority != t.Priority
+		if !typedChanged && !metaChanged {
+			// Nothing to write: return the current row untouched.
+			out = t
+			newETag = contentETag(currentDoc)
+			return nil
+		}
+		var metaArg any
+		if len(residual) > 0 {
+			metaArg = string(newMeta)
+		}
+		res, err := tx.ExecContext(ctx, "UPDATE tasks SET status = ?, title = ?, description = ?, task_kind = ?, team_id = ?, main_task_id = ?, assignee_type = ?, assignee_id = ?, submission_id = ?, priority = ?, metadata_json = ?, version = version + 1, updated_at = ? WHERE id = ? AND version = ?",
+			string(nextStatus), nextTitle, nullStr(nextDesc), nextKind, nullStr(nextTeam), nullStr(nextMain),
+			nullStr(nextAssigneeType), nullStr(nextAssigneeID), nullStr(nextSubmission), nextPriority,
+			metaArg, now, id, t.Version)
+		if err != nil {
+			return fmt.Errorf("task: meta commit %q update: %w", id, err)
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return fmt.Errorf("task: meta commit %q: %w", id, ErrVersionConflict)
+		}
+		// Event + audit + outbox in the same tx; the notify publisher
+		// drops the uncatalogued kind gracefully (notify.go dispatch).
+		if err := insertEvent(ctx, tx, t, t.Status, nextStatus, "task.meta_committed", Action("meta_commit"), a, "", now); err != nil {
+			return err
+		}
+		if err := auditRecord(ctx, tx, t, a, "task.meta_commit", now); err != nil {
+			return err
+		}
+		if err := insertTaskOutboxRow(ctx, tx, t.ProjectUID, id, "task.meta_committed", map[string]any{"status": string(nextStatus), "version": t.Version + 1}, now); err != nil {
+			return err
+		}
+		t.Status, t.Title, t.Description = nextStatus, nextTitle, nextDesc
+		t.TaskKind, t.TeamID, t.MainTaskID = nextKind, nextTeam, nextMain
+		t.AssigneeType, t.AssigneeID, t.SubmissionID, t.Priority = nextAssigneeType, nextAssigneeID, nextSubmission, nextPriority
+		if len(residual) > 0 {
+			t.MetadataJSON = json.RawMessage(newMeta)
+		} else {
+			t.MetadataJSON = nil
+		}
+		t.Version++
+		t.UpdatedAt = now
+		out = t
+		newETag = contentETag(t.MetaDocument())
+		return nil
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	return out, newETag, nil
+}
+
+// putTaskMeta serves PUT /tasks/{id}/meta (S4 D4).
+func (h *Handler) putTaskMeta(w http.ResponseWriter, r *http.Request) {
+	v := strings.TrimSpace(r.Header.Get("If-Match"))
+	if v == "" {
+		// The endpoint never blind-writes (pre-U4-4 semantics).
+		writeJSON(w, http.StatusPreconditionRequired, map[string]string{
+			"code":    "precondition_required",
+			"message": "If-Match with the task version is required",
+		})
+		return
+	}
+	v = strings.Trim(v, string(rune(34)))
+	expectedVersion, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || expectedVersion < 0 {
+		writeTaskError(w, invalidRequest("task: invalid If-Match"))
+		return
+	}
+	var body map[string]any
+	if err := decodeBodyLimit(r, &body, taskMetaCommitMaxBytes); err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	if len(body) == 0 {
+		writeTaskError(w, invalidRequest("task: meta commit: body must be a non-empty JSON object"))
+		return
+	}
+	if err := h.authorizeTask(r.Context(), r, r.PathValue("id"), true); err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	t, etag, err := h.Store.CommitTaskMeta(r.Context(), r.PathValue("id"), body, expectedVersion, actorOf(r))
+	if err != nil {
+		if errors.Is(err, ErrMetaCommitConflict) {
+			writeJSON(w, http.StatusConflict, map[string]string{
+				"code":    "conflict",
+				"message": "task meta commit: " + err.Error(),
+			})
+			return
+		}
+		writeTaskError(w, err)
+		return
+	}
+	w.Header().Set("ETag", etag)
+	writeJSON(w, http.StatusOK, toView(t))
+}

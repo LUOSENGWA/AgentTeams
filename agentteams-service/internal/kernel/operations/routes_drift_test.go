@@ -19,11 +19,13 @@ func normalize(pattern string) string {
 	return pathParam.ReplaceAllString(pattern, "{}")
 }
 
-// dynamicTaskActions are the nine task transitions served by one wildcard route
-// (mux: POST /internal/v1/tasks/{id}/{action}).
+// dynamicTaskActions are the ten task transitions served by one wildcard route
+// (mux: POST /internal/v1/tasks/{id}/{action}). S4 (D5) adds the
+// service-side completion action.
 var dynamicTaskActions = map[string]bool{
 	"prepare": true, "assign": true, "start": true, "submit": true, "accept": true,
 	"reject": true, "cancel": true, "block": true, "restore": true,
+	"complete": true,
 }
 
 // catalogRoute maps a catalog operation onto the internal mux route that serves
