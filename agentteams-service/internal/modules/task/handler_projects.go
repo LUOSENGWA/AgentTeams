@@ -1,6 +1,7 @@
 package task
 
 import (
+	"encoding/json"
 	"net/http"
 	"strconv"
 	"strings"
@@ -52,10 +53,23 @@ func (h *Handler) createTask(w http.ResponseWriter, r *http.Request) {
 		FinalRecipientType string `json:"final_recipient_type"`
 		FinalRecipientID   string `json:"final_recipient_id"`
 		DispatchAgentID    string `json:"dispatch_agent_id"`
+		// S4 (lossless-migration pin): the whole protocol meta.json document
+		// arrives as the initial metadata_json residual (r1Backend.CreateTaskMeta
+		// sends it verbatim). The create path must persist it: the residual is
+		// the round-trip base, so a dropped residual makes the first read-back
+		// lossy (create → read → commit would silently truncate the document).
+		MetadataJSON json.RawMessage `json:"metadata_json"`
 	}
 	if err := decodeBody(r, &body); err != nil {
 		writeTaskError(w, err)
 		return
+	}
+	if len(body.MetadataJSON) > 0 && string(body.MetadataJSON) != "null" {
+		var probe map[string]any
+		if err := json.Unmarshal(body.MetadataJSON, &probe); err != nil {
+			writeTaskError(w, invalidRequest("task: create: metadata_json must be a JSON object"))
+			return
+		}
 	}
 	if body.ID == "" {
 		body.ID = NewID()
@@ -89,7 +103,7 @@ func (h *Handler) createTask(w http.ResponseWriter, r *http.Request) {
 		CreatorType: a.Type, CreatorID: a.ID,
 		RetryOfTaskID: body.RetryOfTaskID, SourceEventID: body.SourceEventID,
 		FinalRecipientType: body.FinalRecipientType, FinalRecipientID: body.FinalRecipientID,
-		DispatchAgentID: body.DispatchAgentID,
+		DispatchAgentID: body.DispatchAgentID, MetadataJSON: body.MetadataJSON,
 	}
 	if t.TeamID == "" {
 		t.TeamID = ownerTeam

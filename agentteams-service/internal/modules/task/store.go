@@ -257,11 +257,19 @@ func (s *Store) Create(ctx context.Context, t *Task, a Actor) (*Task, error) {
 		// S4 (G1(c)/G2(b)): the retry lineage pointer and the four
 		// origin-family columns are written ONLY here — the create path is
 		// the only write authority for them (app-level immutability).
-		_, err := tx.ExecContext(ctx, `INSERT INTO tasks (id, project_uid, parent_task_id, executing_team_id, task_kind, team_id, main_task_id, scope_type, scope_id, title, description, status, priority, assignee_type, assignee_id, creator_type, creator_id, decision_class, version, created_at, updated_at, retry_of_task_id, source_event_id, final_recipient_type, final_recipient_id, dispatch_agent_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`,
+		// S4 (lossless-migration pin): the initial metadata_json residual is
+		// written ONLY here (create path = the only write authority, same
+		// app-level immutability as the origin-family columns above). Empty
+		// residual stores NULL (scanTask maps NULL back to nil).
+		var metaArg any
+		if len(t.MetadataJSON) > 0 && string(t.MetadataJSON) != "null" {
+			metaArg = string(t.MetadataJSON)
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO tasks (id, project_uid, parent_task_id, executing_team_id, task_kind, team_id, main_task_id, scope_type, scope_id, title, description, status, priority, assignee_type, assignee_id, creator_type, creator_id, decision_class, version, created_at, updated_at, retry_of_task_id, source_event_id, final_recipient_type, final_recipient_id, dispatch_agent_id, metadata_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			t.ID, nullStr(t.ProjectUID), nullStr(t.ParentTaskID), nullStr(t.ExecutingTeamID), t.TaskKind,
 			nullStr(t.TeamID), nullStr(t.MainTaskID), t.ScopeType, nullStr(t.ScopeID), t.Title, nullStr(t.Description), string(t.Status), t.Priority,
 			nullStr(t.AssigneeType), nullStr(t.AssigneeID), nullStr(t.CreatorType), nullStr(t.CreatorID), t.DecisionClass, now, now,
-			nullStr(t.RetryOfTaskID), nullStr(t.SourceEventID), nullStr(t.FinalRecipientType), nullStr(t.FinalRecipientID), nullStr(t.DispatchAgentID))
+			nullStr(t.RetryOfTaskID), nullStr(t.SourceEventID), nullStr(t.FinalRecipientType), nullStr(t.FinalRecipientID), nullStr(t.DispatchAgentID), metaArg)
 		if err != nil {
 			return fmt.Errorf("task: create %q: %w", t.ID, err)
 		}
