@@ -481,11 +481,12 @@ func TestPutTaskMetaContract(t *testing.T) {
 			t.Fatalf("unmet expectations: %v", err)
 		}
 	})
-	t.Run("document ETag If-Match (current) commits via the row version", func(t *testing.T) {
-		// Dual-mode If-Match (S4 a2): the workbench sends back the document
-		// ETag it read from GET /tasks/{id}/meta. The handler resolves the
-		// current document digest, accepts a match, and commits against the
-		// true row version (the row-lock CAS stays the authoritative guard).
+	t.Run("view ETag If-Match (current) commits via the row version", func(t *testing.T) {
+		// Dual-mode If-Match (S4 a2): the workbench sends back the task
+		// view ETag it read from GET /tasks/{id}/meta (MD5 of the response
+		// bytes). The handler resolves the current row's view digest,
+		// accepts a match, and commits against the true row version (the
+		// row-lock CAS stays the authoritative guard).
 		db, mock, err := sqlmock.New()
 		if err != nil {
 			t.Fatal(err)
@@ -493,14 +494,17 @@ func TestPutTaskMetaContract(t *testing.T) {
 		t.Cleanup(func() { db.Close() })
 		h := &Handler{Store: metaStore(t, db)}
 		// Pre-read through the store's own scan path so the test holds the
-		// exact document digest the handler will compare against.
+		// exact view digest the handler will compare against.
 		mock.ExpectQuery("SELECT id, project_uid, parent_task_id, .* FROM tasks WHERE id").
 			WillReturnRows(taskRow("in_progress", 5))
 		cur, gerr := h.Store.Get(context.Background(), "task-1")
 		if gerr != nil {
 			t.Fatalf("pre-read: %v", gerr)
 		}
-		docETag := contentETag(cur.MetaDocument())
+		docETag, verr := taskViewETag(cur)
+		if verr != nil {
+			t.Fatalf("taskViewETag: %v", verr)
+		}
 		mux := http.NewServeMux()
 		h.RegisterAt(mux, "/internal/v1")
 		mock.ExpectQuery("SELECT id, project_uid, parent_task_id, .* FROM tasks WHERE id").
@@ -529,7 +533,7 @@ func TestPutTaskMetaContract(t *testing.T) {
 			t.Fatalf("unmet expectations: %v", err)
 		}
 	})
-	t.Run("document ETag If-Match (stale) is 409 conflict", func(t *testing.T) {
+	t.Run("view ETag If-Match (stale) is 409 conflict", func(t *testing.T) {
 		db, mock, err := sqlmock.New()
 		if err != nil {
 			t.Fatal(err)

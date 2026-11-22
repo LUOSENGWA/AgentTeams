@@ -138,8 +138,11 @@ func (t *Task) MetaDocument() map[string]any {
 
 // contentETag is the document ETag: the MD5 hex digest of the canonical
 // JSON bytes (Go maps marshal with sorted keys, which is what makes the
-// bytes — and the digest — deterministic). Both the task meta commit (D4)
-// and the project meta commit (D7) return it as the ETag header.
+// bytes — and the digest — deterministic). The project meta commit (D7)
+// returns it as the ETag header because its GET response bytes ARE the
+// document bytes. The task meta commit (D4) instead returns
+// taskViewETag — its response bytes are the taskView serialization,
+// and the client-visible ETag must be the MD5 of what GET returned.
 func contentETag(doc map[string]any) string {
 	raw, err := json.Marshal(doc)
 	if err != nil {
@@ -163,6 +166,23 @@ func isContentETag(v string) bool {
 		}
 	}
 	return true
+}
+
+// taskViewETag is the ETag of a task row's taskView serialization: the
+// MD5 of the exact bytes GET /tasks/{id} returns (writeJSON marshals
+// toView without a trailing newline). The controller cutover read of
+// GET /tasks/{id}/meta sets the client-visible ETag to the MD5 of those
+// same response bytes, so the view-CAS branch of putTaskMeta compares
+// the client's If-Match against THIS digest — not against the
+// MetaDocument digest, which serializes a different (internal) shape
+// and would never equal what the client read.
+func taskViewETag(t *Task) (string, error) {
+	raw, err := json.Marshal(toView(t))
+	if err != nil {
+		return "", err
+	}
+	sum := md5.Sum(raw)
+	return hex.EncodeToString(sum[:]), nil
 }
 
 // stateHasEdgeTo reports whether the live transition table has any edge
@@ -304,7 +324,11 @@ func (s *Store) CommitTaskMeta(ctx context.Context, id string, body map[string]a
 		if !typedChanged && !metaChanged {
 			// Nothing to write: return the current row untouched.
 			out = t
-			newETag = contentETag(currentDoc)
+			etag, verr := taskViewETag(t)
+			if verr != nil {
+				return fmt.Errorf("task: meta commit %q view ETag: %w", id, verr)
+			}
+			newETag = etag
 			return nil
 		}
 		var metaArg any
@@ -343,7 +367,11 @@ func (s *Store) CommitTaskMeta(ctx context.Context, id string, body map[string]a
 		t.Version++
 		t.UpdatedAt = now
 		out = t
-		newETag = contentETag(t.MetaDocument())
+		etag, verr := taskViewETag(t)
+		if verr != nil {
+			return fmt.Errorf("task: meta commit %q view ETag: %w", id, verr)
+		}
+		newETag = etag
 		return nil
 	})
 	if err != nil {
@@ -366,13 +394,15 @@ func (h *Handler) putTaskMeta(w http.ResponseWriter, r *http.Request) {
 	v = strings.Trim(v, string(rune(34)))
 	expectedVersion, perr := strconv.ParseInt(v, 10, 64)
 	if perr != nil || expectedVersion < 0 {
-		// Dual-mode If-Match (S4 a2): a client that read the document ETag
-		// (MD5 of the canonical document bytes) from GET /tasks/{id}/meta
-		// sends that digest back as If-Match instead of the decimal row
-		// version. Accept it as document-CAS mode: compare it against the
-		// current document digest, reject a mismatch with 409/conflict, and
-		// commit against the true row version so a concurrent writer still
-		// loses exactly one row-lock CAS (no TOCTOU — the version check in
+		// Dual-mode If-Match (S4 a2): a client that read the task view ETag
+		// (MD5 of the bytes GET /tasks/{id} returns — the controller
+		// cutover read of /tasks/{id}/meta sets the client ETag to the MD5
+		// of exactly those response bytes) sends that digest back as
+		// If-Match instead of the decimal row version. Accept it as
+		// view-CAS mode: compare it against the digest of the current
+		// row's taskView, reject a mismatch with 409/conflict, and commit
+		// against the true row version so a concurrent writer still loses
+		// exactly one row-lock CAS (no TOCTOU — the version check in
 		// CommitTaskMeta remains the authoritative guard). A value that is
 		// neither a non-negative decimal nor a 32-hex digest is rejected.
 		if !isContentETag(v) {
@@ -384,10 +414,15 @@ func (h *Handler) putTaskMeta(w http.ResponseWriter, r *http.Request) {
 			writeTaskError(w, gerr)
 			return
 		}
-		if contentETag(cur.MetaDocument()) != v {
+		viewETag, verr := taskViewETag(cur)
+		if verr != nil {
+			writeTaskError(w, verr)
+			return
+		}
+		if viewETag != v {
 			writeJSON(w, http.StatusConflict, map[string]string{
 				"code":    "conflict",
-				"message": "task meta commit: If-Match does not match the current document ETag",
+				"message": "task meta commit: If-Match does not match the current task view ETag",
 			})
 			return
 		}
