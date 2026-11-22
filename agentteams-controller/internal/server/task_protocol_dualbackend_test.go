@@ -177,7 +177,6 @@ func mutateSyncSeq99(data []byte) []byte {
 	return out
 }
 
-
 // ---------------------------------------------------------------------------
 // Case 1+2: begin (assigned -> in_progress ACK commit)
 // ---------------------------------------------------------------------------
@@ -202,6 +201,7 @@ func runBeginTask(t *testing.T, backend string, armConflict bool) beginOutcome {
 		"status":      "assigned",
 		"assigned_to": "dev",
 		"task_kind":   "execution",
+		"team_id":     "alpha-team",
 		"project_id":  "",
 		"execution": map[string]any{
 			"generation":  1,
@@ -427,13 +427,13 @@ func TestTaskProtocolComplete_DualBackend(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 type cancelOutcome struct {
-	code      int
-	body      string
-	status    string
-	receiptID string
+	code       int
+	body       string
+	status     string
+	receiptID  string
 	projection string
-	conflicts int
-	finalMain map[string]any
+	conflicts  int
+	finalMain  map[string]any
 	finalChild map[string]any
 }
 
@@ -448,13 +448,13 @@ func runCancelMainTask(t *testing.T, backend string, armConflict bool) cancelOut
 		"tasks":     []map[string]any{{"task_id": "t1", "assigned_to": "dev", "status": "in_progress"}},
 	}
 	childDoc := map[string]any{
-		"task_id":     "t1",
+		"task_id":      "t1",
 		"main_task_id": "main",
-		"task_kind":   "execution",
-		"team_id":     "alpha-team",
-		"status":      "in_progress",
-		"assigned_to": "dev",
-		"project_id":  "",
+		"task_kind":    "execution",
+		"team_id":      "alpha-team",
+		"status":       "in_progress",
+		"assigned_to":  "dev",
+		"project_id":   "",
 	}
 	putTask(store, dualCancelMainKey, mainDoc)
 	putTask(store, dualCancelChildKey, childDoc)
@@ -725,7 +725,10 @@ func TestTaskProtocolCreateMainTaskConflict_DualBackend(t *testing.T) {
 		t.Fatalf("create-conflict status parity broken: file=%d %s / r1=%d %s",
 			fw.Code, fw.Body.String(), rw.Code, rw.Body.String())
 	}
-	for _, side := range []struct{ name string; body string }{{"file", fw.Body.String()}, {"r1", rw.Body.String()}} {
+	for _, side := range []struct {
+		name string
+		body string
+	}{{"file", fw.Body.String()}, {"r1", rw.Body.String()}} {
 		if !strings.Contains(side.body, "project meta changed since the read") {
 			t.Fatalf("%s side create-conflict body must be the standard conflict body: %s", side.name, side.body)
 		}

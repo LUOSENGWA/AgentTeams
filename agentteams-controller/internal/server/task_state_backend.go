@@ -83,10 +83,13 @@ type TaskStateBackend interface {
 	// ExistsTask reports whether a task record exists at key. File backend:
 	// object presence (the create-path pre-check and the key-resolution
 	// probes that walk the team prefixes). R1 backend: service row presence
-	// (the row is keyed by the task id embedded in key; the team prefix is
-	// not part of the row lookup — team attribution comes from the row's
-	// team_id field). os.ErrNotExist-style absence resolves to exists=false
-	// with a nil error.
+	// with team attribution enforced — the record exists at key iff the row
+	// exists AND row.team_id matches the key's team segment (a
+	// teams/<team>/... key requires the row's team_id == <team>; the
+	// global-scope shared/tasks/... key requires the row to be team-less).
+	// An id-only probe would hit every candidate prefix and key resolution
+	// would always end ambiguous. os.ErrNotExist-style absence resolves to
+	// exists=false with a nil error.
 	ExistsTask(ctx context.Context, key string) (exists bool, err error)
 
 	// StoreCandidateBlob persists an immutable candidate/report/spec blob
