@@ -1,5 +1,3 @@
-// Package policy evaluates the config.policy rows the kernel modules
-// execute (quota now; allowlist/approval next).
 package policy
 
 import (

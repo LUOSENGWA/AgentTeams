@@ -166,7 +166,6 @@ type ContentRef struct {
 	SHA256     string `json:"sha256,omitempty"`
 }
 
-// --- public response shapes (1412-02 §4.2) ---
 
 // Scope is one scopes[] entry: what the dashboard/workbench scope switcher
 // needs. capabilities is caller-dependent (reindex only for L1).

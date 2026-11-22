@@ -18,7 +18,6 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/identity"
 )
 
-// --- fakes ---
 
 var hTestNow = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 
@@ -201,7 +200,6 @@ func (f *fakeAuditor) snapshot() []denyCall {
 	return out
 }
 
-// --- fixtures ---
 
 func hSeedWorker(name, team string) *Worker {
 	return &Worker{
@@ -317,7 +315,6 @@ func hAssertError(t *testing.T, rec *httptest.ResponseRecorder, status int, code
 	return env
 }
 
-// --- tests: authentication / authorization matrix ---
 
 func TestHandlerUnauthenticated(t *testing.T) {
 	h, _, _, _ := defaultTestHandler()
@@ -391,7 +388,6 @@ func TestHandlerAuthorizationMatrix(t *testing.T) {
 	}
 }
 
-// --- tests: create ---
 
 func TestHandlerCreate(t *testing.T) {
 	t.Run("201 defaults", func(t *testing.T) {
@@ -563,7 +559,6 @@ func TestHandlerCreate(t *testing.T) {
 	})
 }
 
-// --- tests: idempotency ---
 
 func TestHandlerIdempotency(t *testing.T) {
 	h, store, idem, _ := defaultTestHandler()
@@ -656,7 +651,6 @@ func TestHandlerIdempotencyBestEffort(t *testing.T) {
 	})
 }
 
-// --- tests: list fields / filtering ---
 
 func hDecodeList(t *testing.T, rec *httptest.ResponseRecorder) (rows []map[string]json.RawMessage, total int) {
 	t.Helper()
@@ -807,7 +801,6 @@ func TestHandlerListFiltering(t *testing.T) {
 	})
 }
 
-// --- tests: ETag ---
 
 func TestHandlerListETag(t *testing.T) {
 	h, _, _, _ := defaultTestHandler()
@@ -858,7 +851,6 @@ func TestHandlerListETag(t *testing.T) {
 	}
 }
 
-// --- tests: get ---
 
 func TestHandlerGet(t *testing.T) {
 	h, _, _, aud := defaultTestHandler()
@@ -908,7 +900,6 @@ func TestHandlerListStoreFailure(t *testing.T) {
 	hAssertError(t, rec, http.StatusInternalServerError, httputil.CodeInternal)
 }
 
-// --- tests: L3 MCP sanitization through the handlers ---
 
 func TestHandlerL3SanitizesMCP(t *testing.T) {
 	dirty := json.RawMessage(`[{"name":"m","url":"https://user:pass@mcp.example.com/mcp?api_key=secret#frag","transport":"http"}]`)
@@ -953,7 +944,6 @@ func TestHandlerL3SanitizesMCP(t *testing.T) {
 	}
 }
 
-// --- tests: no identity -> 401 for all routes is covered above ---
 
 func TestHandlerNilAuditor(t *testing.T) {
 	h, _, _, _ := defaultTestHandler()
@@ -975,7 +965,6 @@ func TestHandlerMethodRouting(t *testing.T) {
 	}
 }
 
-// --- tests: get-by-name cache-aside refresh ---
 
 type refreshStore struct {
 	*fakeStore

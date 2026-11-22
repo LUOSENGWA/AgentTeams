@@ -18,7 +18,6 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/identity"
 )
 
-// --- fake store ---
 //
 // proxyStore implements the three Store calls the proxy makes (Get,
 // UpdateSpec, SoftDelete) and rejects the rest: a proxy must never create,
@@ -134,7 +133,6 @@ func (s *proxyStore) SoftDelete(_ context.Context, name string, expectedVersion 
 	return nil
 }
 
-// --- controller fixture ---
 
 // capturedRequest records what the controller received. The handler runs in
 // the httptest server goroutine, so the capture is mutex-guarded.
@@ -229,7 +227,6 @@ func sealedProxyWorker(name string) *Worker {
 	return w
 }
 
-// --- tests: PUT ---
 
 func TestProxyPutForwardsAndSyncsSpec(t *testing.T) {
 	store := newProxyStore(sealedProxyWorker("w1"))
@@ -465,7 +462,6 @@ func TestProxyPutResponseTooLarge(t *testing.T) {
 	}
 }
 
-// --- tests: DELETE ---
 
 func TestProxyDeleteMirrorsStatus(t *testing.T) {
 	const conflictBody = `{"message":"worker is a member of team team-a; remove via PUT/DELETE /api/v1/teams/team-a"}`

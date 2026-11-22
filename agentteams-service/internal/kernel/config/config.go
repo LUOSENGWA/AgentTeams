@@ -33,7 +33,6 @@ const (
 	OutboxBackoffCap  = 5 * time.Minute
 )
 
-// Environment variable names.
 const (
 	EnvListenAddr           = EnvPrefix + "_LISTEN_ADDR"
 	EnvUDS                  = EnvPrefix + "_UDS"
