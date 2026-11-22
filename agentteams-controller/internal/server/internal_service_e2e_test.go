@@ -205,7 +205,6 @@ func TestServiceControllerE2E(t *testing.T) {
 		return code == http.StatusNotFound
 	})
 
-	// Graceful shutdown.
 	if err := svc.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatalf("signal: %v", err)
 	}

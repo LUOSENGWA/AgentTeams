@@ -11,7 +11,6 @@ import (
 // pathPlaceholder matches one operation path parameter ({id}, {uid}, ...).
 var pathPlaceholder = regexp.MustCompile("\\{[a-zA-Z0-9_]+\\}")
 
-// parseKVFlags turns repeated "k=v" flags into a map.
 func parseKVFlags(values []string) (map[string]string, error) {
 	out := map[string]string{}
 	for _, raw := range values {
