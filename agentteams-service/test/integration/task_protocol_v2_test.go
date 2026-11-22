@@ -61,7 +61,6 @@ func TestProtocolV2ReviewAndResultFences(t *testing.T) {
 	if code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id+"/accept", `{"submission_id":"sub1","result_status":"BLOCKED"}`, hdr("critic1")); code != http.StatusConflict {
 		t.Fatalf("status fence = %d %v", code, body)
 	}
-	// seed the approved r1 acceptance approval, then accept
 	if _, err := s.DB.ExecContext(ctx, "INSERT INTO approvals (approval_id, subject_type, subject_id, action, requested_by_uid, approver_uid, status, resolved_role, version, created_at) VALUES ('appr1', 'task', ?, 'accept', 'leader1', 'h1', 'approved', 'human', 1, NOW(6))", id); err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +93,6 @@ func TestProtocolResubmissionReviewFenceAndConflict(t *testing.T) {
 	submit := func(id, sub, summary string) (int, map[string]any) {
 		return httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id+"/submit", `{"submission_id":"`+sub+`","result_status":"SUCCESS","result":{"status":"SUCCESS","summary":"`+summary+`"}}`, nil)
 	}
-	// exact vs changed resubmission
 	id := mk()
 	if code, body := submit(id, "subA", "one"); code != http.StatusOK {
 		t.Fatalf("submit = %d %v", code, body)
@@ -107,7 +105,6 @@ func TestProtocolResubmissionReviewFenceAndConflict(t *testing.T) {
 	if code, body := submit(id, "subA", "one"); code != http.StatusOK {
 		t.Fatalf("exact resubmit = %d %v", code, body)
 	}
-	// accept after pass review works for r4
 	if code, body := httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id+"/reviews", `{"verdict":"pass"}`, map[string]string{"X-Atf-Actor-Type": "human", "X-Atf-Actor": "critic"}); code != http.StatusOK {
 		t.Fatalf("review = %d %v", code, body)
 	}

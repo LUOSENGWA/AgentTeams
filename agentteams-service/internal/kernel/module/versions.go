@@ -48,7 +48,6 @@ func activeAt(status string, now time.Time) any {
 	return nil
 }
 
-// digest is the lowercase hex sha256 of raw.
 func digest(raw []byte) string {
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])

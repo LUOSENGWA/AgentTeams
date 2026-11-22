@@ -83,11 +83,9 @@ func TestSchedulerIntervalOccurrences(t *testing.T) {
 	if err != nil || len(its) != 1 || its[0].N != 1 {
 		t.Fatalf("iterations = %+v %v", its, err)
 	}
-	// same window is idempotent
 	if stats, err := sched.Tick(ctx); err != nil || stats.Created != 0 {
 		t.Fatalf("idempotent tick = %+v %v", stats, err)
 	}
-	// pause blocks new windows
 	if _, err := s.LoopAction(ctx, l.ID, "pause", "user"); err != nil {
 		t.Fatalf("pause: %v", err)
 	}
@@ -98,7 +96,6 @@ func TestSchedulerIntervalOccurrences(t *testing.T) {
 	if _, err := s.LoopAction(ctx, l.ID, "resume", "user"); err != nil {
 		t.Fatalf("resume: %v", err)
 	}
-	// resume catches up the missed window once
 	if stats, err := sched.Tick(ctx); err != nil || stats.Created != 1 {
 		t.Fatalf("resume tick = %+v %v", stats, err)
 	}
@@ -122,7 +119,6 @@ func TestSchedulerIntervalOccurrences(t *testing.T) {
 	if kicks != 3 {
 		t.Fatalf("kicks = %d, want 3", kicks)
 	}
-	// single writer: a second holder cannot acquire while s1 holds it
 	sched2 := task.NewScheduler(s, ls)
 	sched2.Clock = func() time.Time { return now }
 	sched2.Holder = "s2"
@@ -148,7 +144,6 @@ func TestSchedulerCronAndHTTPTrigger(t *testing.T) {
 	sched := task.NewScheduler(s, ls)
 	sched.Clock = func() time.Time { return now }
 	sched.Holder = "cron-holder"
-	// first cron window is 10:05
 	now = time.Date(2026, 11, 14, 10, 7, 0, 0, time.UTC)
 	if stats, err := sched.Tick(ctx); err != nil || stats.Created != 1 || stats.Dispatched != 1 {
 		t.Fatalf("cron tick = %+v %v", stats, err)
@@ -157,7 +152,6 @@ func TestSchedulerCronAndHTTPTrigger(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("occurrences = %d", code)
 	}
-	// manual trigger through the API, then dispatched by the next tick
 	code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/loops/"+loopID+"/trigger", `{}`, nil)
 	if code != http.StatusOK || body["created"] != true {
 		t.Fatalf("trigger = %d %v", code, body)

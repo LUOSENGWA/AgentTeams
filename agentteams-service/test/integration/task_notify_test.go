@@ -82,7 +82,6 @@ func TestNotifyPublisherDispatchDeliverRetry(t *testing.T) {
 	if len(eventID) != 19 || eventID[:3] != "ev_" {
 		t.Fatalf("event id = %q, want ev_ + 16 hex", eventID)
 	}
-	// second attempt after backoff
 	now = base.Add(3 * time.Second)
 	if st, err = pub.PublishOnce(ctx); err != nil || st.Sent != 1 {
 		t.Fatalf("pass2 = %+v %v", st, err)

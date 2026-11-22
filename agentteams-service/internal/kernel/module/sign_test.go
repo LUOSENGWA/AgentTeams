@@ -49,7 +49,6 @@ func TestManagerRequiresSignature(t *testing.T) {
 	if _, err := m.Install(ctx, dir, manPath); err != nil {
 		t.Fatalf("signed install: %v", err)
 	}
-	// a different key must reject the same bundle
 	otherPub, _, err := GenerateKeypair()
 	if err != nil {
 		t.Fatal(err)

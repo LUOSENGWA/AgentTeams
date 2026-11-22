@@ -62,7 +62,6 @@ func TestLegacyImportDryRunAndRollback(t *testing.T) {
 	if tasks != 2 {
 		t.Fatalf("tasks = %d", tasks)
 	}
-	// rollback removes the imported tasks and marks the batch
 	if err := s.RollbackImportBatch(ctx, rep.BatchID, task.Actor{Type: "system", ID: "importer"}); err != nil {
 		t.Fatalf("rollback: %v", err)
 	}

@@ -46,13 +46,11 @@ func TestResolveAttentionValidationBeforeWrites(t *testing.T) {
 	if _, err := store.ResolveAttention(ctx, "t1", ResolveAttentionRequest{}, Actor{Type: "system", ID: "stg-admin", Human: true}); !errors.Is(err, ErrInvalidRequest) {
 		t.Fatalf("system+human caller: err=%v, want ErrInvalidRequest (past the human gate)", err)
 	}
-	// Plain system/admin without the attestation stays rejected.
 	if _, err := store.ResolveAttention(ctx, "t1", ResolveAttentionRequest{Resolution: "a"}, Actor{Type: "system", ID: "admin"}); !errors.Is(err, ErrAttentionResolveRequiresHuman) {
 		t.Fatalf("system caller: err=%v, want ErrAttentionResolveRequiresHuman", err)
 	}
 }
 
-// attentionHasOption is the structured-answer validation set.
 func TestAttentionHasOption(t *testing.T) {
 	record := &AttentionRecord{Options: []AttentionOption{{ID: "a"}, {ID: "b"}}}
 	if !attentionHasOption(record, "a") || attentionHasOption(record, "c") {

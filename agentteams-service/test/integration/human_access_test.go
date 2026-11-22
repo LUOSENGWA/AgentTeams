@@ -44,7 +44,6 @@ func TestHumanAccessAndProjectRole(t *testing.T) {
 		t.Fatalf("access = %+v", access)
 	}
 
-	// Re-import with a narrower scope removes the old rows.
 	human2 := json.RawMessage(`{"metadata":{"name":"alice"},"spec":{"displayName":"Alice","permissionLevel":2,"accessibleTeams":["team-b"],"accessibleWorkers":["w2"]},"status":{"phase":"Active"}}`)
 	if _, err := h.store.ImportHumans(ctx, []json.RawMessage{human2}); err != nil {
 		t.Fatalf("re-import human: %v", err)

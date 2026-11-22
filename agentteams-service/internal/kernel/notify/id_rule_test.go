@@ -32,7 +32,6 @@ func TestSignalEventIDDeterministic(t *testing.T) {
 			t.Fatalf("field %d did not change the id", i+1)
 		}
 	}
-	// Rejection family appends the action|from|to discriminator.
 	reject := in
 	reject.EventType, reject.Discriminator = "SIG-MISMATCH", "reject|submitted|revision"
 	if SignalEventID(reject) == SignalEventID(in) {
@@ -47,12 +46,10 @@ func TestOutboxEventIDUsesOperationIdentity(t *testing.T) {
 	if b := outboxEventID(sig, "team1", "proj1", "t1", payload); a != b {
 		t.Fatalf("not deterministic: %q vs %q", a, b)
 	}
-	// A second committed operation instance (audit_seq+1) must not share the id.
 	payload2 := []byte(`{"task_id":"t1","iteration":2,"attempt":1,"audit_seq":4,"status":"blocked"}`)
 	if b := outboxEventID(sig, "team1", "proj1", "t1", payload2); a == b {
 		t.Fatal("audit_seq change did not change the id")
 	}
-	// SIG-MISMATCH rejections use action|from|to as the discriminator.
 	mismatch := Signal{Type: "SIG-MISMATCH", SourceEvent: "task.reject"}
 	rp := []byte(`{"action":"reject","from":"submitted","to":"revision"}`)
 	rp2 := []byte(`{"action":"reject","from":"in_progress","to":"revision"}`)

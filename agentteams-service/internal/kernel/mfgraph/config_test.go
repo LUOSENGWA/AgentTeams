@@ -71,7 +71,6 @@ func TestProcessEnv(t *testing.T) {
 			t.Fatalf("process env misses %q:\n%s", want, env)
 		}
 	}
-	// The migration env is minimal: DSN + module id, no token/tenant/socket.
 	mig := strings.Join(c.MigrationEnv(), "\n")
 	if !strings.Contains(mig, "MFGRAPH_DSN="+c.DSN) || !strings.Contains(mig, "MODULE_ID=mfgraph") {
 		t.Fatalf("migration env = %q", mig)

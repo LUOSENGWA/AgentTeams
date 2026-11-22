@@ -63,7 +63,6 @@ func TestScannerFragmentation(t *testing.T) {
 	if !json.Valid([]byte(payload)) {
 		t.Fatalf("payload = %s", payload)
 	}
-	// deduped within the window
 	stats, err = sc.ScanOnce(ctx)
 	if err != nil {
 		t.Fatal(err)

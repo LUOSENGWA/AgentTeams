@@ -100,7 +100,6 @@ func TestWorkflowOpsHTTP(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("list templates = %d", code)
 	}
-	// two templates exist: tpl-ap (the approval gate fixture) + tpl1.
 	if ts2, _ := body["templates"].([]any); len(ts2) != 2 {
 		t.Fatalf("templates = %v", body["templates"])
 	}

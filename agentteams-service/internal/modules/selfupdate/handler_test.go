@@ -120,7 +120,6 @@ func TestUpdateSignatureRequired(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("signed update = %d %v", code, body)
 	}
-	// a bundle without bundle.sig is rejected
 	dir2, man2 := writeBundle(t, root, "2.1.0", "two")
 	if code, body = doJSON(t, ts, http.MethodPost, "/internal/v1/self/update", map[string]any{"bundle_dir": dir2, "manifest_path": man2}); code != http.StatusBadRequest {
 		t.Fatalf("unsigned = %d %v", code, body)

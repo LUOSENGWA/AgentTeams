@@ -79,12 +79,10 @@ func TestACLEnforcementHTTP(t *testing.T) {
 			t.Fatalf("task %s: %v", id, err)
 		}
 	}
-	// owner team can write
 	code, body := httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/t1/start", "", aclHeaders("worker", "w1", "team-owner"))
 	if code != http.StatusOK {
 		t.Fatalf("owner start = %d %v", code, body)
 	}
-	// read-only team can read but not write
 	code, _ = httpJSON(t, http.MethodGet, ts.URL+"/api/v1/tasks/t2", "", aclHeaders("worker", "w2", "team-ro"))
 	if code != http.StatusOK {
 		t.Fatalf("ro read = %d", code)
@@ -93,22 +91,18 @@ func TestACLEnforcementHTTP(t *testing.T) {
 	if code != http.StatusForbidden {
 		t.Fatalf("ro write = %d", code)
 	}
-	// stranger denies read and write
 	code, _ = httpJSON(t, http.MethodGet, ts.URL+"/api/v1/tasks/t2", "", aclHeaders("worker", "w3", "team-x"))
 	if code != http.StatusForbidden {
 		t.Fatalf("stranger read = %d", code)
 	}
-	// rw team writes
 	code, _ = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/t3/start", "", aclHeaders("worker", "w4", "team-rw"))
 	if code != http.StatusOK {
 		t.Fatalf("rw start = %d", code)
 	}
-	// admin bypass
 	code, _ = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/t2/start", "", aclHeaders("system", "controller", ""))
 	if code != http.StatusOK {
 		t.Fatalf("admin start = %d", code)
 	}
-	// list without project scope is admin-only
 	code, _ = httpJSON(t, http.MethodGet, ts.URL+"/api/v1/tasks", "", aclHeaders("worker", "w1", "team-owner"))
 	if code != http.StatusForbidden {
 		t.Fatalf("unscoped list = %d", code)
@@ -117,7 +111,6 @@ func TestACLEnforcementHTTP(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("scoped list = %d", code)
 	}
-	// project pause follows the same matrix
 	code, _ = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/projects/"+project+"/pause", `{"source":"user"}`, aclHeaders("worker", "w2", "team-ro"))
 	if code != http.StatusForbidden {
 		t.Fatalf("ro pause = %d", code)
@@ -126,7 +119,6 @@ func TestACLEnforcementHTTP(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("rw pause = %d", code)
 	}
-	// project create is limited to the caller team
 	code, _ = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/projects", `{"project_key":"acl2","name":"ACL2","owner_team_id":"team-rw"}`, aclHeaders("worker", "w1", "team-rw"))
 	if code != http.StatusCreated {
 		t.Fatalf("own-team create = %d", code)

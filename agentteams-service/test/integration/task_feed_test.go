@@ -46,7 +46,6 @@ func TestTaskFeedLoopsEventsApprovals(t *testing.T) {
 	if code != http.StatusNotFound {
 		t.Fatalf("missing loop = %d", code)
 	}
-	// events feed
 	code, body = httpJSON(t, http.MethodGet, ts.URL+"/api/v1/events?task_id="+taskID, "", nil)
 	if code != http.StatusOK {
 		t.Fatalf("events = %d %v", code, body)
@@ -54,7 +53,6 @@ func TestTaskFeedLoopsEventsApprovals(t *testing.T) {
 	if evs, _ := body["events"].([]any); len(evs) < 1 {
 		t.Fatalf("events = %v", body["events"])
 	}
-	// approvals: request restore, list, get, decide via the canonical :decide path
 	code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+taskID+"/approvals", "", nil)
 	if code != http.StatusOK {
 		t.Fatalf("request restore = %d %v", code, body)

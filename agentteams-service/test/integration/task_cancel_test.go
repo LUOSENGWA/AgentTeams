@@ -71,7 +71,6 @@ func TestCancelDurabilityAndDependents(t *testing.T) {
 	if code != http.StatusOK || retry["version"].(float64) != version {
 		t.Fatalf("idempotent cancel = %d %v", code, retry)
 	}
-	// A different cancellation conflicts with the committed one.
 	code, conflict := httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+t1+"/cancel", `{"reason":"other"}`, nil)
 	if code != http.StatusConflict {
 		t.Fatalf("conflicting cancel = %d %v", code, conflict)

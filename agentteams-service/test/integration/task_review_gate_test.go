@@ -16,7 +16,6 @@ func TestTaskReviewGateA5(t *testing.T) {
 	admin := aclHeaders("system", "controller", "")
 	jm := func(v any) string { b, _ := json.Marshal(v); return string(b) }
 
-	// 1. team task.
 	code, body := httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks",
 		jm(map[string]any{"title": "gate task", "team_id": myTeam}), aclHeaders("worker", "w1", myTeam))
 	if code != http.StatusCreated {
@@ -24,7 +23,6 @@ func TestTaskReviewGateA5(t *testing.T) {
 	}
 	id, _ := body["id"].(string)
 
-	// 2. configure the gate: two human reviewers, budget 2.
 	code, body = httpJSON(t, http.MethodPut, ts.URL+"/api/v1/tasks/"+id+"/review-gate",
 		jm(map[string]any{"reviewers": []any{map[string]any{"type": "human", "id": "u1"}, map[string]any{"type": "human", "id": "u2"}}, "max_review_rounds": 2}), aclHeaders("worker", "w1", myTeam))
 	if code != http.StatusOK {
@@ -34,7 +32,6 @@ func TestTaskReviewGateA5(t *testing.T) {
 		t.Fatalf("configured view = %v", body)
 	}
 
-	// 3. invalid configurations.
 	if code, _ = httpJSON(t, http.MethodPut, ts.URL+"/api/v1/tasks/"+id+"/review-gate",
 		jm(map[string]any{"reviewers": []any{}, "max_review_rounds": 2}), aclHeaders("worker", "w1", myTeam)); code != http.StatusBadRequest {
 		t.Fatalf("empty reviewers = %d, want 400", code)
@@ -50,7 +47,6 @@ func TestTaskReviewGateA5(t *testing.T) {
 		t.Fatalf("stranger configure = %d, want 404", code)
 	}
 
-	// 5. start round 1; gate visible to members.
 	code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id+"/review-gate/start", "", aclHeaders("worker", "w1", myTeam))
 	if code != http.StatusOK || body["review_status"] != "in_review" || body["review_round"] != float64(1) {
 		t.Fatalf("start = %d %v", code, body)
@@ -59,13 +55,11 @@ func TestTaskReviewGateA5(t *testing.T) {
 	if code != http.StatusOK || len(body["votes"].([]any)) != 0 {
 		t.Fatalf("gate get = %d %v", code, body)
 	}
-	// the task view carries the gate state too
 	code, body = httpJSON(t, http.MethodGet, ts.URL+"/api/v1/tasks/"+id, "", aclHeaders("worker", "w2", myTeam))
 	if code != http.StatusOK || body["review_status"] != "in_review" || body["review_round"] != float64(1) {
 		t.Fatalf("task view gate = %d %v", code, body)
 	}
 
-	// 6. vote rights: non-listed member 403, bad verdict 400, listed approves.
 	if code, _ = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id+"/review-gate/votes",
 		jm(map[string]any{"verdict": "approve"}), aclHeaders("worker", "w2", myTeam)); code != http.StatusForbidden {
 		t.Fatalf("non-reviewer vote = %d, want 403", code)
@@ -79,13 +73,11 @@ func TestTaskReviewGateA5(t *testing.T) {
 	if code != http.StatusOK || body["review_status"] != "approved" {
 		t.Fatalf("approve = %d %v", code, body)
 	}
-	// settled: another vote is a conflict
 	if code, _ = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id+"/review-gate/votes",
 		jm(map[string]any{"verdict": "reject"}), aclHeaders("human", "u2", myTeam)); code != http.StatusConflict {
 		t.Fatalf("post-settle vote = %d, want 409", code)
 	}
 
-	// 7. second task: reject x2 then escalation (budget 2).
 	code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks",
 		jm(map[string]any{"title": "gate task 2", "team_id": myTeam}), aclHeaders("worker", "w1", myTeam))
 	id2, _ := body["id"].(string)
@@ -105,17 +97,14 @@ func TestTaskReviewGateA5(t *testing.T) {
 			t.Fatalf("reject round %d = %d %v", round+1, code, body)
 		}
 	}
-	// third start exceeds the budget -> escalated
 	code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id2+"/review-gate/start", "", aclHeaders("worker", "w1", myTeam))
 	if code != http.StatusOK || body["review_status"] != "escalated" || body["review_round"] != float64(3) {
 		t.Fatalf("escalate = %d %v", code, body)
 	}
-	// votes on an escalated gate are a conflict
 	if code, _ = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id2+"/review-gate/votes",
 		jm(map[string]any{"verdict": "approve"}), aclHeaders("human", "u1", myTeam)); code != http.StatusConflict {
 		t.Fatalf("vote on escalated = %d, want 409", code)
 	}
-	// only admin may decide
 	if code, _ = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id2+"/review-gate/decide",
 		jm(map[string]any{"verdict": "approve"}), aclHeaders("human", "u1", myTeam)); code != http.StatusForbidden {
 		t.Fatalf("non-admin decide = %d, want 403", code)
@@ -145,7 +134,6 @@ func TestTaskReviewGateA5(t *testing.T) {
 		t.Fatalf("admin bypass vote = %d %v", code, body)
 	}
 
-	// 9. starting before configuring is a conflict.
 	code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks",
 		jm(map[string]any{"title": "no gate", "team_id": myTeam}), aclHeaders("worker", "w1", myTeam))
 	id4, _ := body["id"].(string)
@@ -153,7 +141,6 @@ func TestTaskReviewGateA5(t *testing.T) {
 		t.Fatalf("start unconfigured = %d, want 409 %v", code, body)
 	}
 
-	// 10. vote history lists one cast per round.
 	code, body = httpJSON(t, http.MethodGet, ts.URL+"/api/v1/tasks/"+id2+"/review-gate", "", aclHeaders("worker", "w1", myTeam))
 	if code != http.StatusOK {
 		t.Fatalf("gate get 2 = %d", code)

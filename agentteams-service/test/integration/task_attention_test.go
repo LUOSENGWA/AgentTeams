@@ -91,7 +91,6 @@ func TestAttentionStallChainAndFrozen(t *testing.T) {
 	if got := body["attention"].(map[string]any)["stall_count"].(float64); got != 0 {
 		t.Fatalf("resolved stall = %v", got)
 	}
-	// history: blocked, frozen, refused, then open (approval unfreeze)
 	rows, err := s.DB.QueryContext(ctx, "SELECT from_status, to_status, COALESCE(refused_status,'') FROM decision_status_history WHERE task_id = ? ORDER BY created_at", id)
 	if err != nil {
 		t.Fatal(err)
@@ -123,7 +122,6 @@ func TestAttentionStallChainAndFrozen(t *testing.T) {
 	if overdue != 2 {
 		t.Fatalf("attention_overdue outbox rows = %d, want 2", overdue)
 	}
-	// validation
 	if code, body = httpJSON(t, http.MethodPost, url, `{"kind":"decision","options":[`+options11()+`]}`, worker); code != http.StatusBadRequest {
 		t.Fatalf("11 options = %d %v", code, body)
 	}

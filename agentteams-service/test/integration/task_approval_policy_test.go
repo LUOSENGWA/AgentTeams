@@ -15,7 +15,6 @@ func TestApprovalPolicySemantics(t *testing.T) {
 	ctx := context.Background()
 	ts, s := newTaskHTTP(t)
 	mustTask(t, s, "ap1")
-	// requester is h-requester; a worker cannot decide
 	code, body := httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/ap1/approvals", `{"reason":"rollback"}`, map[string]string{"X-Atf-Actor-Type": "human", "X-Atf-Actor": "h-requester"})
 	if code != http.StatusOK || body["status"] != "pending" {
 		t.Fatalf("request = %d %v", code, body)
@@ -24,22 +23,18 @@ func TestApprovalPolicySemantics(t *testing.T) {
 		t.Fatalf("policy fields = %v", body)
 	}
 	id := body["approval_id"].(string)
-	// requester cannot self-approve
 	code, _ = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/approvals/"+id+"/decide", `{"decision":"approve"}`, map[string]string{"X-Atf-Actor-Type": "human", "X-Atf-Actor": "h-requester"})
 	if code != http.StatusForbidden {
 		t.Fatalf("self approve = %d", code)
 	}
-	// worker cannot decide
 	code, _ = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/approvals/"+id+"/decide", `{"decision":"approve"}`, map[string]string{"X-Atf-Actor-Type": "worker", "X-Atf-Actor": "w1"})
 	if code != http.StatusForbidden {
 		t.Fatalf("worker approve = %d", code)
 	}
-	// stale If-Match conflicts
 	code, _ = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/approvals/"+id+"/decide", `{"decision":"approve"}`, map[string]string{"X-Atf-Actor-Type": "human", "X-Atf-Actor": "h-approver", "If-Match": "99"})
 	if code != http.StatusConflict {
 		t.Fatalf("stale if-match = %d", code)
 	}
-	// an allowed approver resolves it and provenance is stored
 	code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/approvals/"+id+"/decide", `{"decision":"approve","comment":"ok"}`, map[string]string{"X-Atf-Actor-Type": "human", "X-Atf-Actor": "h-approver"})
 	if code != http.StatusOK || body["status"] != "approved" {
 		t.Fatalf("approve = %d %v", code, body)
@@ -77,7 +72,6 @@ func TestApprovalTimeoutScanner(t *testing.T) {
 	if a.ExpiresAt.IsZero() {
 		t.Fatal("approval has no expiry")
 	}
-	// not yet due
 	n, err := s.ExpireApprovals(ctx, base)
 	if err != nil || n != 0 {
 		t.Fatalf("premature expiry = %d, %v", n, err)
@@ -92,7 +86,6 @@ func TestArtifactRegisterAndDependencyGate(t *testing.T) {
 	ts, s := newTaskHTTP(t)
 	mustTask(t, s, "dep1")
 	mustTask(t, s, "dep2")
-	// dep2 depends on dep1; accepting dep2 before dep1 completes fails.
 	if _, err := s.DB.ExecContext(ctx, "INSERT INTO task_dependencies (task_id, depends_on_task_id, state, updated_at) VALUES ('dep2', 'dep1', 'pending', NOW(6))"); err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +102,6 @@ func TestArtifactRegisterAndDependencyGate(t *testing.T) {
 	if e, _ := body["error"].(map[string]any); e["code"] != "dependency_not_satisfied" {
 		t.Fatalf("dependency code = %v", body)
 	}
-	// artifact validation
 	code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/dep1/artifacts", `{"name":"r.md","object_key":"../escape","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`, nil)
 	if code != http.StatusUnprocessableEntity {
 		t.Fatalf("unsafe artifact = %d %v", code, body)

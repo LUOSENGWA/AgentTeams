@@ -253,7 +253,6 @@ func TestHandlerListQueryParamsReachStore(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 	}
-	// subject_type + subject_id filters for grants.
 	mock.ExpectQuery(regexp.QuoteMeta(grantListBothSQL)).WithArgs("worker", "w9").WillReturnRows(grantRows())
 	w = doReq(t, mux, http.MethodGet, testCfgPrefix+"/grants?subject_type=worker&subject_id=w9", "")
 	if w.Code != http.StatusOK {

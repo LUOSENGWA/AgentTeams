@@ -61,7 +61,6 @@ func TestLoopPlanA2A3(t *testing.T) {
 	h3TeamB := aclHeaders("human", "h3", "teamB")
 	admin := map[string]string{"X-Atf-Actor-Type": "system", "X-Atf-Actor": "svc-admin"}
 
-	// 1. independent plan: no project/team, owner is the principal.
 	code, body := do(http.MethodPost, "/api/v1/loops", jm(map[string]any{"name": "plan-h1"}), h1)
 	if code != http.StatusCreated {
 		t.Fatalf("independent plan create = %d, body=%s", code, body)
@@ -90,7 +89,6 @@ func TestLoopPlanA2A3(t *testing.T) {
 		t.Fatalf("h2 get h1 plan = %d, want 404", code)
 	}
 
-	// 3. team-only plan: own team allowed, foreign team is a 403 on create.
 	code, body = do(http.MethodPost, "/api/v1/loops", jm(map[string]any{"name": "plan-teamA", "team_uid": "teamA"}), h1TeamA)
 	if code != http.StatusCreated {
 		t.Fatalf("team-only plan create = %d, body=%s", code, body)
@@ -111,7 +109,6 @@ func TestLoopPlanA2A3(t *testing.T) {
 		t.Fatalf("foreign team plan read = %d, want 404", code)
 	}
 
-	// 4. target-configured plan + manual trigger + scheduler tick.
 	// A4 (13/30 section 6): an independent plan (no task_id) creates one
 	// execution task per trigger; a task-bound loop would only wake its own
 	// task and never create one.
@@ -158,7 +155,6 @@ func TestLoopPlanA2A3(t *testing.T) {
 		t.Fatalf("occurrence identity = room %q sender %q owner %q/%q task %q", occ.RoomID, occ.SenderID, occ.OwnerType, occ.OwnerID, occ.TaskID)
 	}
 	execTaskID := occ.TaskID
-	// the loop.trigger outbox event carries both delivery segments.
 	var payload string
 	if err := s.DB.QueryRowContext(ctx, "SELECT payload_json FROM task_outbox WHERE event_kind = 'loop.trigger' AND payload_json LIKE ?", "%"+occID+"%").Scan(&payload); err != nil {
 		t.Fatalf("loop.trigger row: %v", err)
@@ -177,7 +173,6 @@ func TestLoopPlanA2A3(t *testing.T) {
 		t.Fatalf("dispatch segment = %v", trigEvent.Dispatch)
 	}
 
-	// 5. delivery state machine: non-admin rejected, admin delivered/answered.
 	statusPath := "/api/v1/loops/" + targetID + "/occurrences/" + occID + "/status"
 	if code, _ := do(http.MethodPost, statusPath, jm(map[string]any{"status": "delivered"}), h1TeamA); code != http.StatusForbidden {
 		t.Fatalf("non-admin delivered = %d, want 403", code)
@@ -215,7 +210,6 @@ func TestLoopPlanA2A3(t *testing.T) {
 	if !strings.Contains(body, "occurrence_transition") {
 		t.Fatalf("want occurrence_transition code, body=%s", body)
 	}
-	// history lists the single accepted occurrence of the plan.
 	code, body = do(http.MethodGet, "/api/v1/loops/"+targetID+"/occurrences", "", admin)
 	if code != http.StatusOK || !strings.Contains(body, occID) {
 		t.Fatalf("occurrence list = %d body=%s", code, body)

@@ -77,7 +77,6 @@ func TestWorkerImport(t *testing.T) {
 		t.Fatalf("bad item = %+v err=%v", res, err)
 	}
 
-	// A soft-deleted row is not resurrected by import.
 	if _, err := h.store.Create(ctx, worker("deleted-w"), meta("worker.create")); err != nil {
 		t.Fatalf("create deleted-w: %v", err)
 	}

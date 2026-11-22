@@ -36,7 +36,6 @@ func TestTeamImportMemberships(t *testing.T) {
 		t.Fatalf("memberships = %d, want 2", got)
 	}
 
-	// Drop the leader from team C: the membership disappears.
 	docC2 := json.RawMessage(`{"metadata":{"name":"mem-c","uid":"crd-c"},"spec":{"workerMembers":[{"name":"w-worker","role":"worker"}]},"status":{"phase":"Active"}}`)
 	if _, err := h.store.ImportTeams(ctx, []json.RawMessage{docC2}); err != nil {
 		t.Fatalf("re-import c: %v", err)
@@ -45,7 +44,6 @@ func TestTeamImportMemberships(t *testing.T) {
 		t.Fatalf("removed leader membership = %+v err=%v", m, err)
 	}
 
-	// Move w-worker to team D.
 	docD := json.RawMessage(`{"metadata":{"name":"mem-d","uid":"crd-d"},"spec":{"workerMembers":[{"name":"w-worker","role":"team_leader"}]},"status":{"phase":"Pending"}}`)
 	if _, err := h.store.ImportTeams(ctx, []json.RawMessage{docD}); err != nil {
 		t.Fatalf("import d: %v", err)

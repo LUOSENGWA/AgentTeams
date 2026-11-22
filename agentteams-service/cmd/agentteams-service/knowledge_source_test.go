@@ -8,7 +8,6 @@ import (
 	"testing"
 )
 
-// discardLogger keeps the wiring test output silent.
 func discardLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
