@@ -49,7 +49,11 @@ func decisionClassOf(t *Task) string {
 	return t.DecisionClass
 }
 
-var allowedResultStatuses = map[string]bool{"SUCCESS": true, "SUCCESS_WITH_NOTES": true, "REVISION_NEEDED": true, "BLOCKED": true}
+// S4 (D6): INTERRUPTED is the fifth protocol result status
+// (agentteams-controller task_submit.go L61-67; protocol spec L181 — an
+// INTERRUPTED submit value routes to the blocked terminal handling). The
+// service accepts it verbatim as the stored result_status.
+var allowedResultStatuses = map[string]bool{"SUCCESS": true, "SUCCESS_WITH_NOTES": true, "REVISION_NEEDED": true, "BLOCKED": true, "INTERRUPTED": true}
 
 // ValidateResultStatus defaults to SUCCESS and rejects unknown values.
 func ValidateResultStatus(v string) (string, error) {

@@ -45,6 +45,13 @@ func (h *Handler) createTask(w http.ResponseWriter, r *http.Request) {
 		AssigneeType    string `json:"assignee_type"`
 		AssigneeID      string `json:"assignee_id"`
 		DecisionClass   string `json:"decision_class"`
+		// S4 (G1(c)/G2(b)): lineage + origin family, writable only here
+		// (the create path is the only write authority for these columns).
+		RetryOfTaskID      string `json:"retry_of_task_id"`
+		SourceEventID      string `json:"source_event_id"`
+		FinalRecipientType string `json:"final_recipient_type"`
+		FinalRecipientID   string `json:"final_recipient_id"`
+		DispatchAgentID    string `json:"dispatch_agent_id"`
 	}
 	if err := decodeBody(r, &body); err != nil {
 		writeTaskError(w, err)
@@ -80,6 +87,9 @@ func (h *Handler) createTask(w http.ResponseWriter, r *http.Request) {
 		Title: body.Title, Description: body.Description, Priority: body.Priority,
 		AssigneeType: body.AssigneeType, AssigneeID: body.AssigneeID, DecisionClass: body.DecisionClass,
 		CreatorType: a.Type, CreatorID: a.ID,
+		RetryOfTaskID: body.RetryOfTaskID, SourceEventID: body.SourceEventID,
+		FinalRecipientType: body.FinalRecipientType, FinalRecipientID: body.FinalRecipientID,
+		DispatchAgentID: body.DispatchAgentID,
 	}
 	if t.TeamID == "" {
 		t.TeamID = ownerTeam
@@ -181,6 +191,13 @@ func (h *Handler) listProjects(w http.ResponseWriter, r *http.Request) {
 }
 
 // getProject serves GET /projects/{uid}.
+//
+// S4 (D7): the response is the FULL project meta document (the PUT
+// /projects/{uid}/meta round-trip shape: typed fields + residual metadata
+// fields) with the document ETag in the ETag header, so a client can
+// read-modify-write the document with If-Match CAS. The document is a
+// superset of the previous projectView (same keys, plus the residual
+// metadata fields), so existing consumers keep working.
 func (h *Handler) getProject(w http.ResponseWriter, r *http.Request) {
 	// Project metadata is read-gated like every other project-scoped route
 	// (P0-10 matrix): callers need at least read access on the project.
@@ -193,7 +210,9 @@ func (h *Handler) getProject(w http.ResponseWriter, r *http.Request) {
 		writeTaskError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, toProjectView(p))
+	doc := p.MetaDocument()
+	w.Header().Set("ETag", contentETag(doc))
+	writeJSON(w, http.StatusOK, doc)
 }
 
 // projectAction serves POST /projects/{uid}/{action}.

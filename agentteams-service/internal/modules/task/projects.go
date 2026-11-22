@@ -26,6 +26,18 @@ type Project struct {
 	Version       int64
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
+	// S4 (D7): residual metadata document (projects.metadata_json),
+	// merged by CommitProjectMeta and carried in MetaDocument.
+	Metadata map[string]any
+}
+
+// unmarshalMetadata loads a metadata_json column value into a map, skipping
+// NULL/empty/'{}' payloads (S4 D7).
+func unmarshalMetadata(raw []byte, dst *map[string]any) {
+	if len(raw) == 0 || string(raw) == "{}" || string(raw) == "null" {
+		return
+	}
+	_ = json.Unmarshal(raw, dst)
 }
 
 // ErrProjectNotFound marks a missing project row.
@@ -34,7 +46,9 @@ var ErrProjectNotFound = errors.New("task: project not found")
 // ErrTerminalTask marks a mutation on a terminal task.
 var ErrTerminalTask = errors.New("task: task is terminal")
 
-const projectColumns = "project_uid, project_key, owner_scope, COALESCE(owner_team_id, ''), name, status, created_by_type, created_by_id, pause_sources_json, version, created_at, updated_at"
+// S4 (D7): metadata_json is the residual document carrier of the project
+// meta commit; COALESCE to '{}' keeps the scan non-NULL.
+const projectColumns = "project_uid, project_key, owner_scope, COALESCE(owner_team_id, ''), name, status, created_by_type, created_by_id, pause_sources_json, version, created_at, updated_at, COALESCE(metadata_json, '{}')"
 
 // CreateProject inserts an active project.
 func (s *Store) CreateProject(ctx context.Context, p *Project, a Actor) (*Project, error) {
@@ -65,10 +79,10 @@ func (s *Store) CreateProject(ctx context.Context, p *Project, a Actor) (*Projec
 // GetProject reads one project.
 func (s *Store) GetProject(ctx context.Context, uid string) (*Project, error) {
 	var p Project
-	var raw []byte
+	var raw, metaRaw []byte
 	var cbType, cbID sql.NullString
 	err := s.DB.QueryRowContext(ctx, "SELECT "+projectColumns+" FROM projects WHERE project_uid = ?", uid).
-		Scan(&p.UID, &p.Key, &p.OwnerScope, &p.OwnerTeamID, &p.Name, &p.Status, &cbType, &cbID, &raw, &p.Version, &p.CreatedAt, &p.UpdatedAt)
+		Scan(&p.UID, &p.Key, &p.OwnerScope, &p.OwnerTeamID, &p.Name, &p.Status, &cbType, &cbID, &raw, &p.Version, &p.CreatedAt, &p.UpdatedAt, &metaRaw)
 	p.CreatedByType, p.CreatedByID = cbType.String, cbID.String
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrProjectNotFound
@@ -79,6 +93,7 @@ func (s *Store) GetProject(ctx context.Context, uid string) (*Project, error) {
 	if len(raw) > 0 {
 		_ = json.Unmarshal(raw, &p.PauseSources)
 	}
+	unmarshalMetadata(metaRaw, &p.Metadata)
 	return &p, nil
 }
 
@@ -112,15 +127,16 @@ func (s *Store) ListProjects(ctx context.Context, ownerScope, ownerTeamID, statu
 	var out []*Project
 	for rows.Next() {
 		var p Project
-		var raw []byte
+		var raw, metaRaw []byte
 		var cbType, cbID sql.NullString
-		if err := rows.Scan(&p.UID, &p.Key, &p.OwnerScope, &p.OwnerTeamID, &p.Name, &p.Status, &cbType, &cbID, &raw, &p.Version, &p.CreatedAt, &p.UpdatedAt); err != nil {
+		if err := rows.Scan(&p.UID, &p.Key, &p.OwnerScope, &p.OwnerTeamID, &p.Name, &p.Status, &cbType, &cbID, &raw, &p.Version, &p.CreatedAt, &p.UpdatedAt, &metaRaw); err != nil {
 			return nil, err
 		}
 		p.CreatedByType, p.CreatedByID = cbType.String, cbID.String
 		if len(raw) > 0 {
 			_ = json.Unmarshal(raw, &p.PauseSources)
 		}
+		unmarshalMetadata(metaRaw, &p.Metadata)
 		out = append(out, &p)
 	}
 	return out, rows.Err()
@@ -144,10 +160,10 @@ func (s *Store) ProjectAction(ctx context.Context, uid, action, source string, e
 	var out *Project
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
 		var p Project
-		var raw []byte
+		var raw, metaRaw []byte
 		var cbType, cbID sql.NullString
 		err := tx.QueryRowContext(ctx, "SELECT "+projectColumns+" FROM projects WHERE project_uid = ? FOR UPDATE", uid).
-			Scan(&p.UID, &p.Key, &p.OwnerScope, &p.OwnerTeamID, &p.Name, &p.Status, &cbType, &cbID, &raw, &p.Version, &p.CreatedAt, &p.UpdatedAt)
+			Scan(&p.UID, &p.Key, &p.OwnerScope, &p.OwnerTeamID, &p.Name, &p.Status, &cbType, &cbID, &raw, &p.Version, &p.CreatedAt, &p.UpdatedAt, &metaRaw)
 		p.CreatedByType, p.CreatedByID = cbType.String, cbID.String
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrProjectNotFound
@@ -161,6 +177,7 @@ func (s *Store) ProjectAction(ctx context.Context, uid, action, source string, e
 		if len(raw) > 0 {
 			_ = json.Unmarshal(raw, &p.PauseSources)
 		}
+		unmarshalMetadata(metaRaw, &p.Metadata)
 		sources := p.PauseSources
 		status := p.Status
 		switch action {

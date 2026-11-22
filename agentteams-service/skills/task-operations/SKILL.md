@@ -38,6 +38,7 @@ Regenerate with: go run ./cmd/gen-operations -module task
 | `project.create` | POST | `/api/v1/projects` | create/project | yes | Create a project |
 | `project.get` | GET | `/api/v1/projects/{id}` | get/project | no | Get one project |
 | `project.list` | GET | `/api/v1/projects` | list/project | no | List projects |
+| `project.meta_commit` | PUT | `/api/v1/projects/{id}/meta` | update/project | yes | CAS commit of the full project meta document (S4 D7; If-Match = document ETag, residual fields merge into projects.metadata_json, response is the updated document + new ETag) |
 | `project.pause` | POST | `/api/v1/projects/{id}/pause` | update/project | yes | Pause a project |
 | `project.replan` | POST | `/api/v1/projects/{id}/replan` | update/project | yes | Emit a project replan intent event (no lifecycle state change) |
 | `project.resume` | POST | `/api/v1/projects/{id}/resume` | update/project | yes | Resume a project |
@@ -58,9 +59,11 @@ Regenerate with: go run ./cmd/gen-operations -module task
 | `task.checkpoints.list` | GET | `/api/v1/tasks/{id}/checkpoints` | get/checkpoint | no | List task checkpoints |
 | `task.checkpoints.restore` | POST | `/api/v1/tasks/{id}/checkpoints/{cid}:restore` | update/task | yes | Restore a checkpoint (dry_run supported) |
 | `task.claim` | POST | `/api/v1/tasks/{id}/claim` | update/task | yes | Claim a task lease |
+| `task.complete` | POST | `/api/v1/tasks/{id}/complete` | update/task | yes | Complete an in-progress task with its final report and artifacts (S4 D5) |
 | `task.create` | POST | `/api/v1/tasks` | create/task | yes | Create a task in a project |
 | `task.get` | GET | `/api/v1/tasks/{id}` | get/task | no | Get one task |
 | `task.list` | GET | `/api/v1/tasks` | list/task | no | List tasks (project_uid required for non-admin) |
+| `task.meta_commit` | PUT | `/api/v1/tasks/{id}/meta` | update/task | yes | CAS commit of the full task meta document (S4 D4; typed fields extracted, residual stored in tasks.metadata_json, response is the taskView with the new version + ETag) |
 | `task.prepare` | POST | `/api/v1/tasks/{id}/prepare` | update/task | yes | planned -> prepared |
 | `task.progress` | POST | `/api/v1/tasks/{id}/progress` | update/task | yes | Record a progress report on an assigned or in_progress task |
 | `task.reassign` | POST | `/api/v1/tasks/{id}/reassign` | update/task | yes | Change the assignee with a version CAS |
@@ -182,6 +185,10 @@ Regenerate with: go run ./cmd/gen-operations -module task
 - `owner_team_id` (query) — Team filter
 - `status` (query) — active|paused
 
+### project.meta_commit
+
+- `If-Match` (header) (required) — Document ETag from GET /api/v1/projects/{id}; 428 when missing, 409 conflict on mismatch
+
 ### project.pause
 
 - `source` (body) — Pause source
@@ -258,6 +265,11 @@ Regenerate with: go run ./cmd/gen-operations -module task
 - `holder_id` (body) (required) — Holder id
 - `ttl_seconds` (body) — Lease seconds
 
+### task.complete
+
+- `report` (body) (required) — Final report text (required)
+- `artifacts` (body) — Artifact refs (each must already be registered on the task)
+
 ### task.create
 
 - `project_uid` (body) (required) — Project uid
@@ -271,6 +283,10 @@ Regenerate with: go run ./cmd/gen-operations -module task
 - `status` (query) — Filter by state
 - `assignee_id` (query) — Filter by assignee
 - `limit` (query) — Page size
+
+### task.meta_commit
+
+- `If-Match` (header) (required) — Expected tasks.version (decimal); 428 when missing, 409 conflict_version on a stale version
 
 ### task.progress
 
@@ -326,7 +342,7 @@ Regenerate with: go run ./cmd/gen-operations -module task
 
 - `submission_id` (body) (required) — Idempotent submission id
 - `summary` (body) — Result summary
-- `result_status` (body) — SUCCESS|SUCCESS_WITH_NOTES|REVISION_NEEDED|BLOCKED (default SUCCESS)
+- `result_status` (body) — SUCCESS|SUCCESS_WITH_NOTES|REVISION_NEEDED|BLOCKED|INTERRUPTED (default SUCCESS)
 - `result` (body) — Structured result JSON (digest-fenced)
 
 ### task.timeline

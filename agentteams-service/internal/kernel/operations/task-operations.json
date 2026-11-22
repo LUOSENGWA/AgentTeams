@@ -1,5 +1,5 @@
 {
- "version": "1.2.9",
+ "version": "1.2.10",
  "module": "task",
  "operations": [
   {
@@ -192,7 +192,7 @@
      "name": "result_status",
      "in": "body",
      "required": false,
-     "description": "SUCCESS|SUCCESS_WITH_NOTES|REVISION_NEEDED|BLOCKED (default SUCCESS)"
+     "description": "SUCCESS|SUCCESS_WITH_NOTES|REVISION_NEEDED|BLOCKED|INTERRUPTED (default SUCCESS)"
     },
     {
      "name": "result",
@@ -1847,6 +1847,66 @@
      "in": "body",
      "required": false,
      "description": "Event payload object"
+    }
+   ]
+  },
+  {
+   "name": "task.complete",
+   "group": "tasks",
+   "method": "POST",
+   "path": "/api/v1/tasks/{id}/complete",
+   "action": "update",
+   "kind": "task",
+   "audit": true,
+   "description": "Complete an in-progress task with its final report and artifacts (S4 D5)",
+   "params": [
+    {
+     "name": "report",
+     "in": "body",
+     "required": true,
+     "description": "Final report text (required)"
+    },
+    {
+     "name": "artifacts",
+     "in": "body",
+     "required": false,
+     "description": "Artifact refs (each must already be registered on the task)"
+    }
+   ]
+  },
+  {
+   "name": "task.meta_commit",
+   "group": "tasks",
+   "method": "PUT",
+   "path": "/api/v1/tasks/{id}/meta",
+   "action": "update",
+   "kind": "task",
+   "audit": true,
+   "description": "CAS commit of the full task meta document (S4 D4; typed fields extracted, residual stored in tasks.metadata_json, response is the taskView with the new version + ETag)",
+   "params": [
+    {
+     "name": "If-Match",
+     "in": "header",
+     "required": true,
+     "description": "Expected tasks.version (decimal); 428 when missing, 409 conflict_version on a stale version"
+    }
+   ]
+  },
+  {
+   "name": "project.meta_commit",
+   "group": "projects",
+   "method": "PUT",
+   "path": "/api/v1/projects/{id}/meta",
+   "action": "update",
+   "kind": "project",
+   "audit": true,
+   "description": "CAS commit of the full project meta document (S4 D7; If-Match = document ETag, residual fields merge into projects.metadata_json, response is the updated document + new ETag)",
+   "params": [
+    {
+     "name": "If-Match",
+     "in": "header",
+     "required": true,
+     "description": "Document ETag from GET /api/v1/projects/{id}; 428 when missing, 409 conflict on mismatch"
     }
    ]
   }

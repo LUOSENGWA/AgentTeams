@@ -34,6 +34,13 @@ const (
 	ActionBlock   Action = "block"
 	ActionCancel  Action = "cancel"
 	ActionRestore Action = "restore"
+	// ActionComplete is the S4 (D5) main-task completion edge
+	// in_progress -> completed with the final report + artifacts. Like
+	// restore it is deliberately NOT in the contract transition table
+	// (TestContractFileSync pins the table to
+	// plugins/teamharness/contracts/task-transitions.json): Apply always
+	// rejects it and the store Transition path validates it instead.
+	ActionComplete Action = "complete"
 	// ActionReopen is the 1.2.8 terminal-reopen event action. It is NOT a
 	// contract transition: Apply always rejects it; only the reopen store
 	// path (B13-1) uses it as the audit/event action label.
@@ -47,7 +54,7 @@ var allStates = []State{
 
 var allActions = []Action{
 	ActionPrepare, ActionAssign, ActionStart, ActionSubmit, ActionAccept,
-	ActionReject, ActionBlock, ActionCancel, ActionRestore,
+	ActionReject, ActionBlock, ActionCancel, ActionRestore, ActionComplete,
 }
 
 var terminal = map[State]bool{
@@ -153,6 +160,12 @@ func Apply(from State, action Action) (State, error) {
 		return "", fmt.Errorf("%w: %q", ErrUnknownAction, action)
 	}
 	if action == ActionRestore {
+		return "", &TransitionError{From: from, Action: action}
+	}
+	if action == ActionComplete {
+		// S4 (D5): complete is validated in the store Transition path
+		// (in_progress -> completed with a final report), not in the
+		// contract table.
 		return "", &TransitionError{From: from, Action: action}
 	}
 	next, ok := transitions[from][action]
