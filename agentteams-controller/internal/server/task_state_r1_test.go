@@ -164,6 +164,34 @@ func TestR1BackendReadTaskNotFound(t *testing.T) {
 	}
 }
 
+func TestR1BackendExistsTaskTeamAttribution(t *testing.T) {
+	b, _ := newR1TestBackend(t)
+	ctx := context.Background()
+	// Row t-1 belongs to team-x. The matching team prefix resolves; a
+	// foreign team prefix must NOT resolve (file-backend semantics: a
+	// record "exists at key" only where its team wrote it), otherwise the
+	// key-resolution walk hits every candidate prefix and always ends
+	// ambiguous_task.
+	exists, err := b.ExistsTask(ctx, "teams/team-x/shared/tasks/t-1/meta.json")
+	if err != nil || !exists {
+		t.Fatalf("ExistsTask(team-x key) = %v, %v; want true, nil", exists, err)
+	}
+	exists, err = b.ExistsTask(ctx, "teams/other/shared/tasks/t-1/meta.json")
+	if err != nil || exists {
+		t.Fatalf("ExistsTask(other-team key) = %v, %v; want false, nil (team attribution enforced)", exists, err)
+	}
+	exists, err = b.ExistsTask(ctx, "teams/team-x/shared/tasks/missing/meta.json")
+	if err != nil || exists {
+		t.Fatalf("ExistsTask(missing row) = %v, %v; want false, nil", exists, err)
+	}
+	// Global-scope key: hits only a team-less row. Row t-1 belongs to
+	// team-x, so the global probe must miss.
+	exists, err = b.ExistsTask(ctx, "shared/tasks/t-1/meta.json")
+	if err != nil || exists {
+		t.Fatalf("ExistsTask(global key, team-scoped row) = %v, %v; want false, nil", exists, err)
+	}
+}
+
 func TestR1BackendCommitTaskMeta(t *testing.T) {
 	b, rec := newR1TestBackend(t)
 	ctx := context.Background()

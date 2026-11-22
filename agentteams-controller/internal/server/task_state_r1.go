@@ -331,11 +331,18 @@ func (b *r1TaskStateBackend) r1CompleteThenCommit(ctx context.Context, id string
 	}
 }
 
-// ExistsTask probes the service row's presence - the R1 counterpart of the
-// file backend's object-presence probe. The row is keyed by the task id
-// embedded in key, so the key's team prefix plays no part in the lookup
-// (team attribution belongs to the row's team_id field, which the
-// key-resolution filters in the handler apply to the hit set).
+// ExistsTask probes service-row presence, ENFORCING the team attribution
+// embedded in the key. The file backend's probe is team-scoped by
+// construction (the object key contains the team prefix and the object can
+// only exist where it was written); the service row store is global (one
+// row per task id), so an id-only probe would hit on EVERY team-prefix
+// candidate and key resolution would always end "ambiguous_task". A record
+// "exists at key" iff the row exists AND row.team_id matches the team
+// prefix of the key (teams/<team>/shared/tasks/<id>/meta.json); the
+// global-scope key (shared/tasks/<id>/meta.json, no team segment) hits
+// iff the row is itself team-less (row.team_id == "") — mirroring the
+// file backend, where the global object and each team's object are
+// distinct keys.
 func (b *r1TaskStateBackend) ExistsTask(ctx context.Context, key string) (bool, error) {
 	id, err := taskIDFromKey(key)
 	if err != nil {
@@ -346,12 +353,28 @@ func (b *r1TaskStateBackend) ExistsTask(ctx context.Context, key string) (bool, 
 		return false, fmt.Errorf("taskstate: r1 exists %s: %w", id, err)
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, resp.Body)
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return false, fmt.Errorf("taskstate: r1 exists %s: body: %w", id, err)
+	}
 	switch resp.StatusCode {
-	case http.StatusOK:
-		return true, nil
 	case http.StatusNotFound:
 		return false, nil
+	case http.StatusOK:
+		team := ""
+		if idx := strings.Index(key, "teams/"); idx >= 0 {
+			rest := key[idx+len("teams/"):]
+			if slash := strings.Index(rest, "/"); slash >= 0 {
+				team = rest[:slash]
+			}
+		}
+		var row struct {
+			TeamID string `json:"team_id"`
+		}
+		if jerr := json.Unmarshal(body, &row); jerr != nil {
+			return false, fmt.Errorf("taskstate: r1 exists %s: row view: %w", id, jerr)
+		}
+		return row.TeamID == team, nil
 	default:
 		return false, fmt.Errorf("taskstate: r1 exists %s: %s", id, resp.Status)
 	}
