@@ -42,6 +42,7 @@ Regenerate with: go run ./cmd/gen-operations -module task
 | `project.pause` | POST | `/api/v1/projects/{id}/pause` | update/project | yes | Pause a project |
 | `project.replan` | POST | `/api/v1/projects/{id}/replan` | update/project | yes | Emit a project replan intent event (no lifecycle state change) |
 | `project.resume` | POST | `/api/v1/projects/{id}/resume` | update/project | yes | Resume a project |
+| `project.rooms` | GET | `/api/v1/projects/{id}/rooms` | get/project | no | List a project room bindings (uid or key addressed) |
 | `task.accept` | POST | `/api/v1/tasks/{id}/accept` | update/task | yes | Accept submitted work |
 | `task.approvals.request` | POST | `/api/v1/tasks/{id}/approvals` | update/task | yes | Request a restore approval |
 | `task.artifacts` | GET | `/api/v1/tasks/{id}/artifacts` | get/task | no | List task artifacts |

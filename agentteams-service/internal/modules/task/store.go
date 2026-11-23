@@ -184,6 +184,10 @@ type Store struct {
 	// Ops is the ops pool used for the task-write Idempotency-Key ledger
 	// (ops.idempotency_keys). nil disables replay.
 	Ops *sql.DB
+	// Res is the resources-schema pool (D1 L1 rooms endpoint reads the
+	// res.project_rooms bindings). nil keeps single-schema test stores
+	// (ListResProjectRooms then returns an empty list).
+	Res *sql.DB
 	// Policies, when set, enforces config.policy quota (kind=quota) on task
 	// creation. nil disables enforcement.
 	Policies QuotaPolicySource

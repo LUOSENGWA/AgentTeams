@@ -29,6 +29,10 @@ type Project struct {
 	// S4 (D7): residual metadata document (projects.metadata_json),
 	// merged by CommitProjectMeta and carried in MetaDocument.
 	Metadata map[string]any
+	// D1 L1: the Matrix room the project originated from
+	// (projects.origin_room_id). Populated by GetProjectByRef only —
+	// the rooms endpoint reads it; no other project read needs it yet.
+	OriginRoomID string
 }
 
 // unmarshalMetadata loads a metadata_json column value into a map, skipping
@@ -95,6 +99,111 @@ func (s *Store) GetProject(ctx context.Context, uid string) (*Project, error) {
 	}
 	unmarshalMetadata(metaRaw, &p.Metadata)
 	return &p, nil
+}
+
+// projectColumnsRoom extends projectColumns with origin_room_id — the D1
+// L1 rooms endpoint reads the project's origin room, no other project read
+// needs the column yet (keeping projectColumns unchanged keeps every
+// existing scan site intact).
+const projectColumnsRoom = projectColumns + ", COALESCE(origin_room_id, '')"
+
+// scanProjectRowWithRoom scans one projects row selected through
+// projectColumnsRoom into p (the shared tail of GetProjectByRef).
+func scanProjectRowWithRoom(p *Project, raw, metaRaw []byte, cbType, cbID sql.NullString) {
+	p.CreatedByType, p.CreatedByID = cbType.String, cbID.String
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &p.PauseSources)
+	}
+	unmarshalMetadata(metaRaw, &p.Metadata)
+}
+
+// GetProjectByRef resolves a project reference that may be either the
+// project UID or the project key (D1 L1: the rooms endpoint — and the
+// detail endpoint — accept both addressing forms). The UID lookup wins;
+// only on a miss is the key addressed, so a UID-addressed request behaves
+// exactly like GetProject. An unknown ref returns ErrProjectNotFound.
+func (s *Store) GetProjectByRef(ctx context.Context, ref string) (*Project, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return nil, ErrProjectNotFound
+	}
+	var p Project
+	var raw, metaRaw []byte
+	var cbType, cbID sql.NullString
+	scan := func(row interface{ Scan(...any) error }) error {
+		return row.Scan(&p.UID, &p.Key, &p.OwnerScope, &p.OwnerTeamID, &p.Name, &p.Status, &cbType, &cbID, &raw, &p.Version, &p.CreatedAt, &p.UpdatedAt, &metaRaw, &p.OriginRoomID)
+	}
+	if err := scan(s.DB.QueryRowContext(ctx, "SELECT "+projectColumnsRoom+" FROM projects WHERE project_uid = ?", ref)); err == nil {
+		scanProjectRowWithRoom(&p, raw, metaRaw, cbType, cbID)
+		return &p, nil
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("task: get project by ref %q: %w", ref, err)
+	}
+	if err := scan(s.DB.QueryRowContext(ctx, "SELECT "+projectColumnsRoom+" FROM projects WHERE project_key = ?", ref)); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrProjectNotFound
+		}
+		return nil, fmt.Errorf("task: get project by ref %q: %w", ref, err)
+	}
+	scanProjectRowWithRoom(&p, raw, metaRaw, cbType, cbID)
+	return &p, nil
+}
+
+// ResProjectRoom is one res.project_rooms binding row of the project (D1 L1
+// rooms endpoint). Role is the res schema role enum value
+// (project|task|review|handoff|notification).
+type ResProjectRoom struct {
+	RoomID string
+	Role   string
+}
+
+// ListResProjectRooms reads the res.project_rooms rows bound to the project.
+// The res pool is optional (nil Res keeps single-schema test stores): it
+// returns an empty list, never an error.
+func (s *Store) ListResProjectRooms(ctx context.Context, uid string) ([]ResProjectRoom, error) {
+	if s.Res == nil {
+		return nil, nil
+	}
+	rows, err := s.Res.QueryContext(ctx, "SELECT room_id, role FROM project_rooms WHERE project_uid = ?", uid)
+	if err != nil {
+		return nil, fmt.Errorf("task: list res project rooms: %w", err)
+	}
+	defer rows.Close()
+	out := make([]ResProjectRoom, 0, 4)
+	for rows.Next() {
+		var b ResProjectRoom
+		if err := rows.Scan(&b.RoomID, &b.Role); err != nil {
+			return nil, fmt.Errorf("task: scan res project room: %w", err)
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+// TaskProjectRoom is one task's origin-room binding (work.tasks.
+// origin_room_id) under the project (D1 L1 rooms endpoint).
+type TaskProjectRoom struct {
+	TaskID string
+	Title  string
+	RoomID string
+}
+
+// ListProjectTaskRooms reads the project's tasks that declare an origin room.
+func (s *Store) ListProjectTaskRooms(ctx context.Context, uid string) ([]TaskProjectRoom, error) {
+	rows, err := s.DB.QueryContext(ctx, "SELECT id, COALESCE(title, ''), COALESCE(origin_room_id, '') FROM tasks WHERE project_uid = ? AND origin_room_id IS NOT NULL AND origin_room_id <> ''", uid)
+	if err != nil {
+		return nil, fmt.Errorf("task: list project task rooms: %w", err)
+	}
+	defer rows.Close()
+	out := make([]TaskProjectRoom, 0, 4)
+	for rows.Next() {
+		var t TaskProjectRoom
+		if err := rows.Scan(&t.TaskID, &t.Title, &t.RoomID); err != nil {
+			return nil, fmt.Errorf("task: scan project task room: %w", err)
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
 }
 
 // ListProjects lists projects (optional owner/status filters).

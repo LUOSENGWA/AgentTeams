@@ -218,13 +218,15 @@ type WorkflowReadFunc func(ctx context.Context, projectUID string) (*DBWorkflowV
 // SetWorkflowRead installs the W3 read-cutover hook (nil disables it).
 func (h *ProjectHandler) SetWorkflowRead(fn WorkflowReadFunc) { h.workflowRead = fn }
 
-// TaskForgeReader serves the U4-3 service-backed reads (detail cutover).
-// The handler injects the request's claims into ctx before calling; any
-// error (including ErrNotFound) means the service did not answer
-// authoritatively and the caller falls back to the legacy meta object.
+// TaskForgeReader serves the U4-3 service-backed reads (detail cutover)
+// and the D1 L1 room bindings (rooms cutover). The handler injects the
+// request's claims into ctx before calling; any error (including
+// ErrNotFound) means the service did not answer authoritatively and the
+// caller falls back to the legacy meta object.
 type TaskForgeReader interface {
 	GetProjectMeta(ctx context.Context, projectUID string) ([]byte, error)
 	GetTaskMeta(ctx context.Context, taskID string) ([]byte, error)
+	GetProjectRooms(ctx context.Context, projectUID string) ([]byte, error)
 }
 
 // SetTaskForgeReader installs the U4-3 meta-cutover reader (nil disables
@@ -1113,6 +1115,79 @@ func (h *ProjectHandler) GetProjectWorkflow(w http.ResponseWriter, r *http.Reque
 	includeTasks := r.URL.Query().Get("includeTasks") == "true"
 	format := r.URL.Query().Get("format")
 	teamFilter := r.URL.Query().Get("team")
+
+	// D1 L1 workflow cutover: service-first, 404-fallback-legacy (same
+	// shape as the U4-3 meta cutover). The service row doubles as the
+	// existence probe and the data source: its residual metadata fields
+	// (tasks/loop/room_id/source_room_id/plan_type/status) unmarshal onto
+	// the legacy projectMeta shape and buildWorkflow renders them exactly
+	// like the legacy snapshot path. X-Workflow-Source: service marks a
+	// service-row response; on ErrNotFound the request falls through to
+	// the legacy chain below, byte-identical to the pre-change behavior.
+	if h.taskForgeReader != nil && caller != nil {
+		ctx := taskforge.WithClaims(r.Context(), taskForgeClaims(caller, r, h.taskForgeClaimsAudience))
+		svc, rerr := h.taskForgeReader.GetProjectMeta(ctx, projectID)
+		if rerr == nil {
+			var doc struct {
+				ProjectUID   string            `json:"project_uid"`
+				ProjectKey   string            `json:"project_key"`
+				OwnerTeamID  string            `json:"owner_team_id"`
+				Name         string            `json:"name"`
+				Status       string            `json:"status"`
+				RoomID       string            `json:"room_id"`
+				SourceRoomID string            `json:"source_room_id"`
+				PlanType     string            `json:"plan_type"`
+				Tasks        []projectTaskMeta `json:"tasks"`
+				Loop         *loopMeta         `json:"loop"`
+			}
+			if json.Unmarshal(svc, &doc) != nil {
+				slog.Warn("D1 L1 workflow cutover: undecodable service row; falling back to legacy workflow", "project", projectID)
+			} else {
+				meta := projectMeta{
+					ProjectID:    doc.ProjectUID,
+					Title:        doc.Name,
+					Status:       doc.Status,
+					PlanType:     doc.PlanType,
+					TeamID:       doc.OwnerTeamID,
+					RoomID:       doc.RoomID,
+					SourceRoomID: doc.SourceRoomID,
+					Tasks:        doc.Tasks,
+					Loop:         doc.Loop,
+				}
+				if meta.ProjectID == "" {
+					meta.ProjectID = doc.ProjectKey
+				}
+				if format == "mermaid" {
+					resp := h.buildWorkflow(&meta, meta.TeamID, false, time.Time{})
+					snap := workflow.Snapshot{Next: resp.Next}
+					snap.Nodes = make([]workflow.Node, len(resp.Nodes))
+					for i, n := range resp.Nodes {
+						snap.Nodes[i] = workflow.Node{ID: n.ID, Name: n.Name, Status: n.Status, Assignee: n.Assignee}
+					}
+					snap.Edges = make([]workflow.Edge, len(resp.Edges))
+					for i, e := range resp.Edges {
+						snap.Edges[i] = workflow.Edge{Source: e.Source, Target: e.Target, Conditional: e.Conditional}
+					}
+					w.Header().Set("X-Workflow-Source", "service")
+					w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+					w.WriteHeader(http.StatusOK)
+					fmt.Fprint(w, workflow.RenderMermaid(&snap))
+					return
+				}
+				if format != "" {
+					httputil.WriteError(w, http.StatusBadRequest, fmt.Sprintf("unsupported format %q: allowed: mermaid", format))
+					return
+				}
+				resp := h.buildWorkflow(&meta, meta.TeamID, includeTasks, time.Time{})
+				w.Header().Set("X-Workflow-Source", "service")
+				httputil.WriteJSON(w, http.StatusOK, resp)
+				return
+			}
+		}
+		if !errors.Is(rerr, taskforge.ErrNotFound) {
+			slog.Warn("D1 L1 workflow cutover: service read failed; falling back to legacy workflow", "project", projectID, "err", rerr)
+		}
+	}
 
 	// Single K8s List for both meta resolution and the access check (O1).
 	prefixes, crToEffective, err := h.teamProjectPrefixes(r.Context())
@@ -2313,6 +2388,30 @@ func (h *ProjectHandler) GetProjectRooms(w http.ResponseWriter, r *http.Request)
 	}
 	caller := authpkg.CallerFromContext(r.Context())
 	teamFilter := r.URL.Query().Get("team")
+
+	// D1 L1 rooms cutover: service-first, 404-fallback-legacy (same shape
+	// as the U4-3 meta cutover). The path segment may be the project UID
+	// or the project key; the service resolves both. A service hit serves
+	// the service row body verbatim with X-Workflow-Source: service; on
+	// ErrNotFound the request falls through to the legacy chain below,
+	// which stays byte-identical to the pre-change behavior (the legacy
+	// rooms response carries no source header).
+	if h.taskForgeReader != nil && caller != nil {
+		ctx := taskforge.WithClaims(r.Context(), taskForgeClaims(caller, r, h.taskForgeClaimsAudience))
+		svc, rerr := h.taskForgeReader.GetProjectRooms(ctx, projectID)
+		if rerr == nil {
+			etag := contentETag(svc)
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.Header().Set("ETag", etag)
+			w.Header().Set("X-Workflow-Source", "service")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(svc)
+			return
+		}
+		if !errors.Is(rerr, taskforge.ErrNotFound) {
+			slog.Warn("D1 L1 rooms cutover: service read failed; falling back to legacy rooms", "project", projectID, "err", rerr)
+		}
+	}
 
 	prefixes, crToEffective, err := h.teamProjectPrefixes(r.Context())
 	if err != nil {

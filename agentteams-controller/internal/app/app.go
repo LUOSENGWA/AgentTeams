@@ -1076,6 +1076,10 @@ func (a *appTaskForgeMetaReader) GetTaskMeta(ctx context.Context, id string) ([]
 	return a.client.GetTaskMeta(ctx, a.claims(ctx), id)
 }
 
+func (a *appTaskForgeMetaReader) GetProjectRooms(ctx context.Context, uid string) ([]byte, error) {
+	return a.client.GetProjectRooms(ctx, a.claims(ctx), uid)
+}
+
 func toProjectSnapshot(snap server.TaskSyncSnapshot) taskforge.ProjectSnapshot {
 	mirror := taskforge.ProjectSnapshot{
 		ProjectUID: snap.ProjectUID, ProjectKey: snap.ProjectKey, Title: snap.Title,

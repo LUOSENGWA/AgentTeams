@@ -93,6 +93,8 @@ func (h *Handler) RegisterAt(m *http.ServeMux, prefix string) {
 	add("POST "+prefix+"/projects", h.createProject)
 	add("GET "+prefix+"/projects", h.listProjects)
 	add("GET "+prefix+"/projects/{uid}", h.getProject)
+	// D1 L1: service-side room bindings of one project (uid or key addressed).
+	add("GET "+prefix+"/projects/{uid}/rooms", h.getProjectRooms)
 	add("POST "+prefix+"/projects/{uid}/pause", func(w http.ResponseWriter, r *http.Request) { h.projectAction(w, r, "pause") })
 	add("POST "+prefix+"/projects/{uid}/resume", func(w http.ResponseWriter, r *http.Request) { h.projectAction(w, r, "resume") })
 	add("POST "+prefix+"/projects/{uid}/complete", func(w http.ResponseWriter, r *http.Request) { h.projectAction(w, r, "complete") })
