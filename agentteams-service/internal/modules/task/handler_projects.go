@@ -2,6 +2,7 @@ package task
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -206,21 +207,114 @@ func (h *Handler) listProjects(w http.ResponseWriter, r *http.Request) {
 // read-modify-write the document with If-Match CAS. The document is a
 // superset of the previous projectView (same keys, plus the residual
 // metadata fields), so existing consumers keep working.
+// D1 L1: the path segment may be the project UID or the project key —
+// key-addressed detail reads were 404s before this (the Store resolved
+// uid only). The row is read-gated on the RESOLVED uid, so a denied read of
+// an existing project keeps its 403 and unknown refs stay 404; a
+// UID-addressed request behaves exactly like before.
 func (h *Handler) getProject(w http.ResponseWriter, r *http.Request) {
-	// Project metadata is read-gated like every other project-scoped route
-	// (P0-10 matrix): callers need at least read access on the project.
-	if err := h.authorizeProject(r.Context(), r, r.PathValue("uid"), false); err != nil {
-		writeTaskError(w, err)
-		return
-	}
-	p, err := h.Store.GetProject(r.Context(), r.PathValue("uid"))
+	p, err := h.Store.GetProjectByRef(r.Context(), r.PathValue("uid"))
 	if err != nil {
 		writeTaskError(w, err)
 		return
 	}
+	// Project metadata is read-gated like every other project-scoped route
+	// (P0-10 matrix): callers need at least read access on the project.
+	if h.ACL != nil {
+		if err := h.ACL.Authorize(r.Context(), p.UID, CallerFromRequest(r), false); err != nil {
+			writeTaskError(w, err)
+			return
+		}
+	}
 	doc := p.MetaDocument()
 	w.Header().Set("ETag", contentETag(doc))
 	writeJSON(w, http.StatusOK, doc)
+}
+
+// projectRoom / projectRoomsResponse mirror the controller's legacy rooms
+// shape field-for-field (D1 L1: the workbench renders both project
+// generations through the same contract).
+type projectRoom struct {
+	RoomID string `json:"room_id"`
+	Kind   string `json:"kind"`
+	TaskID string `json:"task_id,omitempty"`
+	Title  string `json:"title,omitempty"`
+}
+
+type projectRoomsResponse struct {
+	ProjectID string        `json:"project_id"`
+	TeamID    string        `json:"team_id,omitempty"`
+	Rooms     []projectRoom `json:"rooms"`
+}
+
+// getProjectRooms serves GET {prefix}/projects/{uid}/rooms (D1 L1 rooms
+// cutover). The path segment may be the project UID or the project key.
+// Room data comes only from the service DB's authoritative fields:
+// projects.metadata_json (the committed legacy meta document's room_id /
+// source_room_id), projects.origin_room_id, res.project_rooms role
+// bindings, and tasks.origin_room_id. Duplicate room ids collapse first-
+// wins in the order project > source > task. A denied read of an existing
+// project answers 404 not_found — never 403 — so project refs stay
+// non-enumerable (the W4 hiding contract, stronger here than on the detail
+// endpoint).
+func (h *Handler) getProjectRooms(w http.ResponseWriter, r *http.Request) {
+	ref := strings.TrimSpace(r.PathValue("uid"))
+	if ref == "" {
+		writeTaskError(w, invalidRequest("task: rooms requires a project uid or key"))
+		return
+	}
+	p, err := h.Store.GetProjectByRef(r.Context(), ref)
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	if h.ACL != nil {
+		if err := h.ACL.Authorize(r.Context(), p.UID, CallerFromRequest(r), false); err != nil {
+			if errors.Is(err, ErrForbidden) {
+				// W4 hiding contract: a denied read of an existing project
+				// is indistinguishable from a missing one.
+				writeTaskError(w, ErrProjectNotFound)
+				return
+			}
+			writeTaskError(w, err)
+			return
+		}
+	}
+	rooms := make([]projectRoom, 0, 4)
+	seen := make(map[string]bool)
+	addRoom := func(roomID, kind, taskID, title string) {
+		roomID = strings.TrimSpace(roomID)
+		if roomID == "" || seen[roomID] {
+			return
+		}
+		seen[roomID] = true
+		rooms = append(rooms, projectRoom{RoomID: roomID, Kind: kind, TaskID: taskID, Title: title})
+	}
+	// 1. The committed legacy meta document's own room fields
+	// (metaString tolerates absent or non-string values).
+	if p.Metadata != nil {
+		addRoom(metaString(p.Metadata, "room_id"), "project", "", p.Name)
+		addRoom(metaString(p.Metadata, "source_room_id"), "source", "", p.Name)
+	}
+	// 2. The project's origin room column.
+	addRoom(p.OriginRoomID, "source", "", p.Name)
+	// 3. res.project_rooms role bindings (kind = role).
+	if bings, berr := h.Store.ListResProjectRooms(r.Context(), p.UID); berr == nil {
+		for _, b := range bings {
+			addRoom(b.RoomID, b.Role, "", p.Name)
+		}
+	}
+	// 4. Task origin rooms (kind "task" with the task id + title).
+	if trooms, terr := h.Store.ListProjectTaskRooms(r.Context(), p.UID); terr == nil {
+		for _, t := range trooms {
+			title := strings.TrimSpace(t.Title)
+			if title == "" {
+				title = t.TaskID
+			}
+			addRoom(t.RoomID, "task", t.TaskID, title)
+		}
+	}
+	writeJSON(w, http.StatusOK, projectRoomsResponse{ProjectID: p.UID, TeamID: p.OwnerTeamID, Rooms: rooms})
 }
 
 func (h *Handler) projectAction(w http.ResponseWriter, r *http.Request, action string) {

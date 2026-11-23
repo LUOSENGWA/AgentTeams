@@ -36,6 +36,8 @@ var Routes = []Route{
 	{Method: "GET", Pattern: "/internal/v1/projects"},
 	{Method: "POST", Pattern: "/internal/v1/projects"},
 	{Method: "GET", Pattern: "/internal/v1/projects/{uid}"},
+	// D1 L1: service-side room bindings of one project (uid or key addressed).
+	{Method: "GET", Pattern: "/internal/v1/projects/{uid}/rooms"},
 	// S4 (D7): generic CAS commit of the project meta document.
 	{Method: "PUT", Pattern: "/internal/v1/projects/{uid}/meta"},
 	{Method: "POST", Pattern: "/internal/v1/projects/{uid}/pause"},

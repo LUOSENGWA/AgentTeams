@@ -462,6 +462,9 @@ func run(args []string) int {
 		if pools.Work != nil {
 			taskStore := task.NewStore(pools.Work)
 			taskStore.Ops = pools.Ops
+			// D1 L1 rooms endpoint: the res.project_rooms bindings live in the
+			// resources schema.
+			taskStore.Res = pools.Res
 			if pools.Cfg != nil {
 				// config.policy enforcement (quota + approval) for in-process
 				// task routes.

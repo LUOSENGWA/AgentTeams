@@ -248,6 +248,18 @@ func (c *Client) GetTaskMeta(ctx context.Context, cl Claims, taskID string) ([]b
 	return c.readJSON(ctx, cl, "/internal/v1/tasks/"+url.PathEscape(taskID), nil)
 }
 
+// GetProjectRooms reads the service-side room bindings of one project
+// (D1 L1 rooms cutover). The path segment may be the project UID or the
+// project key — the service resolves both. The raw JSON is returned so the
+// controller can pass the service view through unchanged; the handler sets
+// X-Workflow-Source: service.
+func (c *Client) GetProjectRooms(ctx context.Context, cl Claims, projectUID string) ([]byte, error) {
+	if strings.TrimSpace(projectUID) == "" {
+		return nil, fmt.Errorf("taskforge: get project rooms requires a project uid or key")
+	}
+	return c.readJSON(ctx, cl, "/internal/v1/projects/"+url.PathEscape(projectUID)+"/rooms", nil)
+}
+
 // ListProjectTasks reads the service task rows for one project (U4-3
 // workflow cutover: assignee enrichment and the includeTasks payload).
 func (c *Client) ListProjectTasks(ctx context.Context, cl Claims, projectUID string) ([]byte, error) {
