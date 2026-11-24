@@ -4816,6 +4816,91 @@ func TestGetProjectRooms_CutoverNeitherServiceNorLegacy404(t *testing.T) {
 	}
 }
 
+const d1SvcEventsRow = `{"project_id":"p1","events":[{"ts":"2026-09-09T10:00:00Z","task_id":"t1","from":"planned","to":"prepared","action":"delegate_task","actor":"leader:default","seq":1}]}`
+
+// TestGetProjectEvents_CutoverServesServiceRow guards the D1 L1 events
+// state 1: a service reader hit serves the service feed verbatim with
+// X-Workflow-Source: service and never touches the legacy ledger.
+func TestGetProjectEvents_CutoverServesServiceRow(t *testing.T) {
+	store := ossfake.NewMemory()
+	putEventsProject(t, store) // legacy events exist but must be ignored
+	svc := []byte(d1SvcEventsRow)
+	r := &stubTaskForgeReader{events: svc}
+	h := newProjectTestHandler(t, store)
+	h.SetTaskForgeReader(r, "agentteams-service")
+
+	rec := doGetProjectEvents(t, h, "/api/v1/projects/p1/events")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	if rec.Body.String() != string(svc) {
+		t.Fatalf("body = %s, want the service feed verbatim", rec.Body.String())
+	}
+	if got := rec.Header().Get("X-Workflow-Source"); got != "service" {
+		t.Fatalf("X-Workflow-Source = %q, want service", got)
+	}
+	if r.eventsCalls != 1 || r.lastEventsUID != "p1" {
+		t.Fatalf("reader calls=%d uid=%q, want 1/p1", r.eventsCalls, r.lastEventsUID)
+	}
+}
+
+// TestGetProjectEvents_CutoverFallsBackOnNotFound guards the D1 L1
+// events state 2: a service ErrNotFound produces the legacy response
+// byte-identical to the pre-change (no-reader) response, with no
+// source header.
+func TestGetProjectEvents_CutoverFallsBackOnNotFound(t *testing.T) {
+	store := ossfake.NewMemory()
+	putEventsProject(t, store)
+	r := &stubTaskForgeReader{eventsErr: taskforge.ErrNotFound}
+	h := newProjectTestHandler(t, store)
+	h.SetTaskForgeReader(r, "agentteams-service")
+
+	rec := doGetProjectEvents(t, h, "/api/v1/projects/p1/events?limit=2")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("X-Workflow-Source"); got != "" {
+		t.Fatalf("legacy fallback must not set X-Workflow-Source, got %q", got)
+	}
+	if r.eventsCalls != 1 {
+		t.Fatalf("reader calls=%d, want 1 (service tried before legacy)", r.eventsCalls)
+	}
+
+	store2 := ossfake.NewMemory()
+	putEventsProject(t, store2)
+	h2 := newProjectTestHandler(t, store2)
+	rec2 := doGetProjectEvents(t, h2, "/api/v1/projects/p1/events?limit=2")
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("reference status=%d, want 200", rec2.Code)
+	}
+	if rec.Body.String() != rec2.Body.String() {
+		t.Fatalf("fallback body %s != pre-change legacy body %s", rec.Body.String(), rec2.Body.String())
+	}
+}
+
+// TestGetProjectEvents_CutoverControlActionFamilySkipsService guards
+// the family divergence: the control_action family is local-plane
+// semantics (no service-plane equivalent), so the cutover block must
+// never consult the reader for it.
+func TestGetProjectEvents_CutoverControlActionFamilySkipsService(t *testing.T) {
+	store := ossfake.NewMemory()
+	putEventsProject(t, store)
+	r := &stubTaskForgeReader{events: []byte(d1SvcEventsRow)}
+	h := newProjectTestHandler(t, store)
+	h.SetTaskForgeReader(r, "agentteams-service")
+
+	rec := doGetProjectEvents(t, h, "/api/v1/projects/p1/events?kind=control_action")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("X-Workflow-Source"); got != "" {
+		t.Fatalf("control_action family must stay legacy, X-Workflow-Source=%q", got)
+	}
+	if r.eventsCalls != 0 {
+		t.Fatalf("reader calls=%d, want 0 (control_action family is local-only)", r.eventsCalls)
+	}
+}
+
 const d1SvcWorkflowRow = `{"project_uid":"wf1","owner_team_id":"alpha-team","name":"Workflow Svc","status":"active","tasks":[{"task_id":"t1","title":"Task One","status":"planned"}]}`
 
 // TestGetProjectWorkflow_CutoverServesServiceRow guards the D1 L1

@@ -590,6 +590,16 @@
    "description": "List a project room bindings (uid or key addressed)",
    "params": []
   },
+  {   "name": "project.events",
+   "group": "projects",
+   "method": "GET",
+   "path": "/api/v1/projects/{id}/events",
+   "action": "get",
+   "kind": "project",
+   "audit": false,
+   "description": "Read one project's task transition event feed (uid or key addressed)",
+   "params": []
+  },
   {
    "name": "project.pause",
    "group": "projects",

@@ -260,6 +260,25 @@ func (c *Client) GetProjectRooms(ctx context.Context, cl Claims, projectUID stri
 	return c.readJSON(ctx, cl, "/internal/v1/projects/"+url.PathEscape(projectUID)+"/rooms", nil)
 }
 
+// GetProjectEvents reads the service's task transition event feed for
+// one project (D1 L1 events cutover). The service answers in the
+// controller-local response shape (project_id + events[] + next_cursor),
+// so the caller serves the bytes verbatim. limit is 1..200; cursor is
+// the opaque service-issued resume anchor ("" = from the start).
+func (c *Client) GetProjectEvents(ctx context.Context, cl Claims, projectUID string, limit int, cursor string) ([]byte, error) {
+	if strings.TrimSpace(projectUID) == "" {
+		return nil, fmt.Errorf("taskforge: get project events requires a project uid or key")
+	}
+	q := url.Values{}
+	if limit > 0 {
+		q.Set("limit", strconv.Itoa(limit))
+	}
+	if cursor != "" {
+		q.Set("cursor", cursor)
+	}
+	return c.readJSON(ctx, cl, "/internal/v1/projects/"+url.PathEscape(projectUID)+"/events", q)
+}
+
 // ListProjectTasks reads the service task rows for one project (U4-3
 // workflow cutover: assignee enrichment and the includeTasks payload).
 func (c *Client) ListProjectTasks(ctx context.Context, cl Claims, projectUID string) ([]byte, error) {

@@ -21,15 +21,21 @@ type stubTaskForgeReader struct {
 	project      []byte
 	task         []byte
 	rooms        []byte
+	events       []byte
 	projectErr   error
 	taskErr      error
 	roomsErr     error
+	eventsErr    error
 	projectCalls int
 	taskCalls    int
 	roomsCalls   int
+	eventsCalls  int
 	lastUID      string
 	lastTask     string
 	lastRoomsUID string
+	lastEventsUID string
+	lastEventsLimit int
+	lastEventsCursor string
 }
 
 func (s *stubTaskForgeReader) GetProjectMeta(_ context.Context, uid string) ([]byte, error) {
@@ -48,6 +54,14 @@ func (s *stubTaskForgeReader) GetProjectRooms(_ context.Context, uid string) ([]
 	s.roomsCalls++
 	s.lastRoomsUID = uid
 	return s.rooms, s.roomsErr
+}
+
+func (s *stubTaskForgeReader) GetProjectEvents(_ context.Context, uid string, limit int, cursor string) ([]byte, error) {
+	s.eventsCalls++
+	s.lastEventsUID = uid
+	s.lastEventsLimit = limit
+	s.lastEventsCursor = cursor
+	return s.events, s.eventsErr
 }
 
 const u43LegacyProject = "{\"project_id\":\"pm1\",\"title\":\"LEGACY\",\"status\":\"active\",\"plan_type\":\"dag\",\"team_id\":\"alpha-team\"}"

@@ -229,6 +229,7 @@ type TaskForgeReader interface {
 	GetProjectMeta(ctx context.Context, projectUID string) ([]byte, error)
 	GetTaskMeta(ctx context.Context, taskID string) ([]byte, error)
 	GetProjectRooms(ctx context.Context, projectUID string) ([]byte, error)
+	GetProjectEvents(ctx context.Context, projectUID string, limit int, cursor string) ([]byte, error)
 }
 
 // SetTaskForgeReader installs the U4-3 meta-cutover reader (nil disables
@@ -3293,6 +3294,40 @@ func (h *ProjectHandler) GetProjectEvents(w http.ResponseWriter, r *http.Request
 	}
 	caller := authpkg.CallerFromContext(r.Context())
 	teamFilter := r.URL.Query().Get("team")
+
+	// D1 L1 events cutover: service-first, 404-fallback-legacy (same
+	// shape as the D1 L1 rooms cutover in GetProjectRooms). A
+	// service-plane project (uid unknown to the local plane) is served
+	// from the service's task_events ledger in this endpoint's
+	// response shape, with X-Workflow-Source: service; on ErrNotFound
+	// the legacy chain below stays byte-identical to pre-change
+	// behavior. Only the default task-transition family is cut over:
+	// the control_action family is local-plane semantics (derived from
+	// the project meta) and has no service-plane equivalent.
+	if h.taskForgeReader != nil && caller != nil &&
+		strings.TrimSpace(r.URL.Query().Get("kind")) == "" {
+		ctx := taskforge.WithClaims(r.Context(), taskForgeClaims(caller, r, h.taskForgeClaimsAudience))
+		svcLimit := projectEventsDefaultLimit
+		if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+			if n, aerr := strconv.Atoi(raw); aerr == nil && n >= 1 {
+				svcLimit = n
+			}
+		}
+		if svcLimit > projectEventsMaxLimit {
+			svcLimit = projectEventsMaxLimit
+		}
+		svc, rerr := h.taskForgeReader.GetProjectEvents(ctx, projectID, svcLimit, strings.TrimSpace(r.URL.Query().Get("cursor")))
+		if rerr == nil {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.Header().Set("X-Workflow-Source", "service")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(svc)
+			return
+		}
+		if !errors.Is(rerr, taskforge.ErrNotFound) {
+			slog.Warn("D1 L1 events cutover: service read failed; falling back to legacy events", "project", projectID, "err", rerr)
+		}
+	}
 
 	prefixes, crToEffective, err := h.teamProjectPrefixes(r.Context())
 	if err != nil {

@@ -65,3 +65,42 @@ func (s *Store) EventFeed(ctx context.Context, projectUID, taskID string, before
 	}
 	return out, rows.Err()
 }
+// ProjectEventRow is one task_events row in write order. ID is the
+// auto-increment primary key: the append-only ledger's stable,
+// monotonic anchor, used as the project feed cursor (resume strictly
+// after the presented id).
+type ProjectEventRow struct {
+	ID         int64
+	Seq        int64
+	TaskID     string
+	Kind       string
+	FromStatus string
+	ToStatus   string
+	ActorID    string
+	Action     string
+	CreatedAt  time.Time
+}
+
+// ProjectEventFeed returns one project's task events in write order
+// (primary-key ascending), strictly after afterID (0 = from the start).
+// limit is clamped to [1,200] like EventFeed.
+func (s *Store) ProjectEventFeed(ctx context.Context, projectUID string, afterID int64, limit int) ([]ProjectEventRow, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	q := "SELECT id, seq, task_id, kind, COALESCE(from_status,''), to_status, COALESCE(actor_id,''), COALESCE(action,''), created_at FROM task_events WHERE project_uid = ? AND id > ? ORDER BY id ASC LIMIT ?"
+	rows, err := s.DB.QueryContext(ctx, q, projectUID, afterID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("task: project event feed: %w", err)
+	}
+	defer rows.Close()
+	out := make([]ProjectEventRow, 0, limit)
+	for rows.Next() {
+		var e ProjectEventRow
+		if err := rows.Scan(&e.ID, &e.Seq, &e.TaskID, &e.Kind, &e.FromStatus, &e.ToStatus, &e.ActorID, &e.Action, &e.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}

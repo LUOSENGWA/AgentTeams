@@ -36,6 +36,7 @@ Regenerate with: go run ./cmd/gen-operations -module task
 | `project.cancel` | POST | `/api/v1/projects/{id}/cancel` | update/project | yes | Cancel a project |
 | `project.complete` | POST | `/api/v1/projects/{id}/complete` | update/project | yes | Complete a project |
 | `project.create` | POST | `/api/v1/projects` | create/project | yes | Create a project |
+| `project.events` | GET | `/api/v1/projects/{id}/events` | get/project | no | Read one project's task transition event feed (uid or key addressed) |
 | `project.get` | GET | `/api/v1/projects/{id}` | get/project | no | Get one project |
 | `project.list` | GET | `/api/v1/projects` | list/project | no | List projects |
 | `project.meta_commit` | PUT | `/api/v1/projects/{id}/meta` | update/project | yes | CAS commit of the full project meta document (S4 D7; If-Match = document ETag, residual fields merge into projects.metadata_json, response is the updated document + new ETag) |
