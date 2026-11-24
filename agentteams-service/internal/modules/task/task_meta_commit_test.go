@@ -588,6 +588,7 @@ func TestCreateTaskPersistsMetadataJSON(t *testing.T) {
 			nil, nil, "user", "u1", "r4",      // assignee_type / assignee_id / creator_type / creator_id / decision_class
 			metaNow, metaNow,                // created_at / updated_at
 			nil, nil, nil, nil, nil,          // retry_of / source_event / final_recipient_type / final_recipient_id / dispatch_agent
+			nil,                             // origin_room_id (D1 rooms: unset here)
 			string(doc),                      // metadata_json (the pin)
 		).WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT COALESCE(MAX(seq), 0) + 1 FROM task_events WHERE task_id = ?")).
@@ -632,7 +633,7 @@ func TestCreateTaskNoResidualStoresNull(t *testing.T) {
 		WithArgs(
 			"task-10", nil, nil, nil, "main", nil, nil, "team", nil, "plain",
 			nil, "planned", 0, nil, nil, "user", "u1", "r4", metaNow, metaNow,
-			nil, nil, nil, nil, nil, nil, // lineage x5 + metadata_json stays NULL
+			nil, nil, nil, nil, nil, nil, nil, // lineage x5 + origin_room_id + metadata_json stay NULL
 		).WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT COALESCE(MAX(seq), 0) + 1 FROM task_events WHERE task_id = ?")).
 		WillReturnRows(sqlmock.NewRows([]string{"seq"}).AddRow(1))

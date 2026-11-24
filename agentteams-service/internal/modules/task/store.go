@@ -115,6 +115,11 @@ type Task struct {
 	FinalRecipientType string
 	FinalRecipientID   string
 	DispatchAgentID    string
+	// D1 rooms (16-数据模型 §4.4 rule 5): the Matrix room this task is
+	// discussed in (the leader-pulled group, 先项目再房间). Written ONLY on
+	// the create path (origin-family immutability); the D1 L1 rooms
+	// endpoint surfaces it via ListProjectTaskRooms.
+	OriginRoomID string
 	// S4 (D4): the opaque residual task meta document (tasks.metadata_json).
 	// Read and written by the meta-commit endpoint only.
 	MetadataJSON json.RawMessage
@@ -269,11 +274,11 @@ func (s *Store) Create(ctx context.Context, t *Task, a Actor) (*Task, error) {
 		if len(t.MetadataJSON) > 0 && string(t.MetadataJSON) != "null" {
 			metaArg = string(t.MetadataJSON)
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO tasks (id, project_uid, parent_task_id, executing_team_id, task_kind, team_id, main_task_id, scope_type, scope_id, title, description, status, priority, assignee_type, assignee_id, creator_type, creator_id, decision_class, version, created_at, updated_at, retry_of_task_id, source_event_id, final_recipient_type, final_recipient_id, dispatch_agent_id, metadata_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		_, err := tx.ExecContext(ctx, `INSERT INTO tasks (id, project_uid, parent_task_id, executing_team_id, task_kind, team_id, main_task_id, scope_type, scope_id, title, description, status, priority, assignee_type, assignee_id, creator_type, creator_id, decision_class, version, created_at, updated_at, retry_of_task_id, source_event_id, final_recipient_type, final_recipient_id, dispatch_agent_id, origin_room_id, metadata_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			t.ID, nullStr(t.ProjectUID), nullStr(t.ParentTaskID), nullStr(t.ExecutingTeamID), t.TaskKind,
 			nullStr(t.TeamID), nullStr(t.MainTaskID), t.ScopeType, nullStr(t.ScopeID), t.Title, nullStr(t.Description), string(t.Status), t.Priority,
 			nullStr(t.AssigneeType), nullStr(t.AssigneeID), nullStr(t.CreatorType), nullStr(t.CreatorID), t.DecisionClass, now, now,
-			nullStr(t.RetryOfTaskID), nullStr(t.SourceEventID), nullStr(t.FinalRecipientType), nullStr(t.FinalRecipientID), nullStr(t.DispatchAgentID), metaArg)
+			nullStr(t.RetryOfTaskID), nullStr(t.SourceEventID), nullStr(t.FinalRecipientType), nullStr(t.FinalRecipientID), nullStr(t.DispatchAgentID), nullStr(t.OriginRoomID), metaArg)
 		if err != nil {
 			return fmt.Errorf("task: create %q: %w", t.ID, err)
 		}

@@ -67,8 +67,12 @@ func (s *Store) CreateProject(ctx context.Context, p *Project, a Actor) (*Projec
 	p.CreatedAt, p.UpdatedAt = now, now
 	p.CreatedByType, p.CreatedByID = a.Type, a.ID
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO projects (project_uid, project_key, owner_scope, owner_team_id, name, status, created_by_type, created_by_id, pause_sources_json, version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
-			p.UID, p.Key, p.OwnerScope, nullStr(p.OwnerTeamID), p.Name, p.Status, nullStr(p.CreatedByType), nullStr(p.CreatedByID), nil, now, now)
+		// D1 rooms (16-数据模型 §2.4/§4.1): origin_room_id is provenance
+		// only (the room the project was initiated from). Written ONLY on
+		// the create path (app-level immutability) and never into
+		// project_rooms bindings - source rooms are not project rooms.
+		_, err := tx.ExecContext(ctx, `INSERT INTO projects (project_uid, project_key, owner_scope, owner_team_id, name, status, created_by_type, created_by_id, pause_sources_json, version, created_at, updated_at, origin_room_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
+			p.UID, p.Key, p.OwnerScope, nullStr(p.OwnerTeamID), p.Name, p.Status, nullStr(p.CreatedByType), nullStr(p.CreatedByID), nil, now, now, nullStr(p.OriginRoomID))
 		if err != nil {
 			return fmt.Errorf("task: create project %q: %w", p.UID, err)
 		}

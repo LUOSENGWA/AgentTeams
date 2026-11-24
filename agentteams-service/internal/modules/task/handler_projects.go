@@ -59,6 +59,11 @@ func (h *Handler) createTask(w http.ResponseWriter, r *http.Request) {
 		// the round-trip base, so a dropped residual makes the first read-back
 		// lossy (create → read → commit would silently truncate the document).
 		MetadataJSON json.RawMessage `json:"metadata_json"`
+		// D1 rooms (先项目再房间): the leader-pulled Matrix room this task
+		// is discussed in (tasks.origin_room_id). The explicit field wins;
+		// the legacy protocol meta.json residual is the fallback for
+		// callers that only carry the document.
+		RoomID string `json:"room_id"`
 	}
 	if err := decodeBody(r, &body); err != nil {
 		writeTaskError(w, err)
@@ -71,6 +76,9 @@ func (h *Handler) createTask(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// D1 rooms: resolve the task origin room from the explicit field or
+	// the legacy protocol meta.json residual shapes.
+	roomID := resolveTaskOriginRoom(body.RoomID, body.MetadataJSON)
 	if body.ID == "" {
 		body.ID = NewID()
 	}
@@ -104,6 +112,7 @@ func (h *Handler) createTask(w http.ResponseWriter, r *http.Request) {
 		RetryOfTaskID: body.RetryOfTaskID, SourceEventID: body.SourceEventID,
 		FinalRecipientType: body.FinalRecipientType, FinalRecipientID: body.FinalRecipientID,
 		DispatchAgentID: body.DispatchAgentID, MetadataJSON: body.MetadataJSON,
+		OriginRoomID: roomID,
 	}
 	if t.TeamID == "" {
 		t.TeamID = ownerTeam
@@ -115,6 +124,41 @@ func (h *Handler) createTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, toView(created))
+}
+
+// resolveTaskOriginRoom picks the task origin room (D1 rooms, 先项目再房间).
+// Priority: the explicit typed field, then the legacy protocol meta.json
+// residual (metadata_json), which carries the provenance in one of three
+// shapes: room_id (legacy task meta, 16-数据模型 §1.3), source_room_id
+// (controller handoff meta document), task_origin.room_id (same document,
+// nested). A malformed residual never fails the create - the task
+// proceeds unbound rather than erroring on provenance.
+func resolveTaskOriginRoom(explicit string, metaJSON json.RawMessage) string {
+	if roomID := strings.TrimSpace(explicit); roomID != "" {
+		return roomID
+	}
+	if len(metaJSON) == 0 || string(metaJSON) == "null" {
+		return ""
+	}
+	var metaDoc struct {
+		RoomID       string `json:"room_id"`
+		SourceRoomID string `json:"source_room_id"`
+		TaskOrigin   struct {
+			RoomID string `json:"room_id"`
+		} `json:"task_origin"`
+	}
+	if err := json.Unmarshal(metaJSON, &metaDoc); err != nil {
+		return ""
+	}
+	switch {
+	case metaDoc.RoomID != "":
+		return metaDoc.RoomID
+	case metaDoc.SourceRoomID != "":
+		return metaDoc.SourceRoomID
+	case metaDoc.TaskOrigin.RoomID != "":
+		return metaDoc.TaskOrigin.RoomID
+	}
+	return ""
 }
 
 func (h *Handler) reassign(w http.ResponseWriter, r *http.Request) {
@@ -150,6 +194,11 @@ func (h *Handler) createProject(w http.ResponseWriter, r *http.Request) {
 		OwnerScope  string `json:"owner_scope"`
 		OwnerTeamID string `json:"owner_team_id"`
 		Name        string `json:"name"`
+		// D1 rooms (先项目再房间): the Matrix room the project was
+		// initiated from (legacy meta.json source_room_id semantics).
+		// Provenance only - projects.origin_room_id, never the
+		// project_rooms binding table (16-数据模型 §2.4).
+		SourceRoomID string `json:"source_room_id"`
 	}
 	if err := decodeBody(r, &body); err != nil {
 		writeTaskError(w, err)
@@ -166,6 +215,7 @@ func (h *Handler) createProject(w http.ResponseWriter, r *http.Request) {
 	}
 	p, err := h.Store.CreateProject(r.Context(), &Project{
 		UID: body.UID, Key: body.Key, OwnerScope: body.OwnerScope, OwnerTeamID: body.OwnerTeamID, Name: body.Name,
+		OriginRoomID: strings.TrimSpace(body.SourceRoomID),
 	}, actorOf(r))
 	if err != nil {
 		writeTaskError(w, err)
