@@ -402,8 +402,16 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                 from .plans import _load_main_plan
                 project = _load_main_plan(arguments, main_task_id)
                 project_id = str(project.get("project_id") or "")
-                if project.get("status") not in {"planned", "assigned", "in_progress"}:
-                    raise ValueError("main task is not active")
+                # The main task is active from plan commit (start_task
+                # records assigned at commit time); planned documents are
+                # stuck legacy state that start_task retry heals, so the
+                # gate mirrors the ack_task precondition exactly.
+                if project.get("status") not in {"assigned", "in_progress"}:
+                    raise ValueError(
+                        "main task is not active (current main status: "
+                        + str(project.get("status"))
+                        + ")"
+                    )
                 if not any(n.get("task_id") == task_id for n in project.get("tasks", [])):
                     raise ValueError("task not found in main task plan")
             else:
@@ -700,8 +708,12 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                 # dispatched work may finish under the agreed contract).
                 if main_task_id:
                     project = _load_main_plan(arguments, main_task_id)
-                    if project.get("status") not in {"planned", "assigned", "in_progress"}:
-                        raise ValueError("main task is not active before assignment")
+                    if project.get("status") not in {"assigned", "in_progress"}:
+                        raise ValueError(
+                            "main task is not active before assignment (current main status: "
+                            + str(project.get("status"))
+                            + ")"
+                        )
                 elif not _pull_project(arguments, project_id):
                     raise ValueError(
                         "cannot refresh the authoritative project state before "
@@ -827,7 +839,11 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                 from .plans import _load_main_plan
                 project = _load_main_plan(arguments, task["main_task_id"])
                 if project.get("status") not in {"assigned", "in_progress"}:
-                    raise ValueError("main task is not active")
+                    raise ValueError(
+                        "main task is not active (current main status: "
+                        + str(project.get("status"))
+                        + ")"
+                    )
             else:
                 project = _read_json(_project_state_path(arguments, project_id)) if project_id else {}
             if project.get("dispatch_mode") == "automatic" and project.get("plan_type") != "loop":
