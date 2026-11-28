@@ -94,7 +94,7 @@ A Worker completion is not automatic project progress. After `check_task`, decid
 whether to:
 
 - accept the result and mark the project node `completed`
-- request revision through a new task
+- request revision through a new task, or send `teamharness__message` to the worker's room with `type: REVISION_REQUEST` (wake semantics: an untyped revision message is a progress-only projection in API coordination mode and will not wake the worker)
 - add a verifier task
 - ask the requester for clarification
 - report a blocker

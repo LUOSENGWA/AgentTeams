@@ -115,8 +115,8 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 },
                 "type": {
                     "type": "string",
-                    "enum": ["PROJECT_REQUESTED"],
-                    "description": "Top-level message type alias for trigger messages. PROJECT_REQUESTED is the v1 allowlisted self-trigger type.",
+                    "enum": ["PROJECT_REQUESTED", "REVISION_REQUEST"],
+                    "description": "Top-level message type alias. PROJECT_REQUESTED is the v1 allowlisted self-trigger type. REVISION_REQUEST is the wake-semantic type used to ask a worker to rework a rejected submission: in API coordination mode it is delivered without the progress_only projection flag so the target worker wakes on it.",
                 },
                 "message": {
                     "oneOf": [
