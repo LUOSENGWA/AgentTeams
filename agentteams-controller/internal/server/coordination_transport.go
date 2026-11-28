@@ -72,13 +72,19 @@ func (h *CoordinationHandler) state(ctx context.Context, e coordinationEvent) (m
 	if e.Kind == "handoff" {
 		return map[string]any{}, map[string]any{}, nil
 	}
-	p, err := h.read(ctx, coordinationPlanPath(e, "meta.json"))
+	var p map[string]any
+	var err error
+	if e.MainTaskID != "" {
+		p, err = h.readTaskDocument(ctx, e.StorageTeam, e.MainTaskID)
+	} else {
+		p, err = h.read(ctx, coordinationPlanPath(e, "meta.json"))
+	}
 	if err != nil {
 		return nil, nil, err
 	}
 	t := map[string]any{}
 	if e.TaskID != "" {
-		t, err = h.read(ctx, path.Join("teams", e.StorageTeam, "shared/tasks", e.TaskID, "meta.json"))
+		t, err = h.readTaskDocument(ctx, e.StorageTeam, e.TaskID)
 	}
 	return p, t, err
 }

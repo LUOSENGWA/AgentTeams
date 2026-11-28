@@ -77,7 +77,12 @@ type r1TypedFields struct {
 	TeamID       string `json:"team_id"`
 	MainTaskID   string `json:"main_task_id"`
 	SubmissionID string `json:"submission_id"`
-	Version      int64  `json:"version"`
+	// The row's project/assignee columns carry the coordination identity:
+	// a service-authoritative task document resolves project_id and
+	// assigned_to from the row, not from a file-mode meta.json.
+	ProjectUID string `json:"project_uid"`
+	AssigneeID string `json:"assignee_id"`
+	Version    int64  `json:"version"`
 }
 
 // r1ReconstructDocument rebuilds the protocol meta.json document from the
@@ -101,6 +106,9 @@ func r1ReconstructDocument(residual json.RawMessage, f r1TypedFields) ([]byte, e
 		"team_id":       f.TeamID,
 		"main_task_id":  f.MainTaskID,
 		"submission_id": f.SubmissionID,
+		// Coordination identity keys (service-authoritative task document).
+		"project_id":  f.ProjectUID,
+		"assigned_to": f.AssigneeID,
 	}
 	for k, v := range overlay {
 		if v != "" {

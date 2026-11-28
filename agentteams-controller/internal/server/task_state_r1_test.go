@@ -245,3 +245,42 @@ func TestR1BackendBlobFaceDelegatesToOSS(t *testing.T) {
 		t.Fatalf("want oss.ErrConditionalUnsupported, got %v", err)
 	}
 }
+
+// DEF-COORD-503 face 2: the row's project/assignee columns surface under
+// their protocol names (project_id/assigned_to) so a service-authoritative
+// task document carries the coordination identity; empty columns never
+// inject keys (round-trip byte stability).
+func TestR1ReconstructDocumentCarriesCoordinationIdentity(t *testing.T) {
+	residual := json.RawMessage(`{"notifyTxn":"delegate-t-1-abc123def456","room_id":"!task:m"}`)
+	f := r1TypedFields{ID: "t-1", Status: "assigned", ProjectUID: "p-9", AssigneeID: "@worker:test"}
+	doc, err := r1ReconstructDocument(residual, f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(doc, &m); err != nil {
+		t.Fatal(err)
+	}
+	if m["project_id"] != "p-9" || m["assigned_to"] != "@worker:test" {
+		t.Fatalf("row columns not surfaced under protocol names: %v", m)
+	}
+	if m["notifyTxn"] != "delegate-t-1-abc123def456" || m["room_id"] != "!task:m" {
+		t.Fatalf("residual identity lost: %v", m)
+	}
+
+	// Empty columns must not inject keys into the document.
+	doc2, err := r1ReconstructDocument(json.RawMessage(`{}`), r1TypedFields{ID: "t-1", Status: "assigned"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m2 map[string]any
+	if err := json.Unmarshal(doc2, &m2); err != nil {
+		t.Fatal(err)
+	}
+	if _, present := m2["project_id"]; present {
+		t.Fatalf("empty project_uid injected a key: %v", m2)
+	}
+	if _, present := m2["assigned_to"]; present {
+		t.Fatalf("empty assignee_id injected a key: %v", m2)
+	}
+}

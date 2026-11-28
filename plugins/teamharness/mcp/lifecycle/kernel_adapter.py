@@ -24,6 +24,7 @@ import uuid
 from typing import Any
 
 from mcp.common.config import _protocol_enforce_enabled
+from mcp.common import refs
 from mcp.lifecycle.review import ProtocolGuardError, _guard_delegate_decision_class
 from mcp.lifecycle.taskforge_client import (
     TaskForgeClient,
@@ -32,6 +33,12 @@ from mcp.lifecycle.taskforge_client import (
     TaskForgeUnavailable,
     task_sub,
 )
+from mcp.room.matrix import _ensure_matrix_room_members
+
+# Call-time indirection (taskflow.py pattern): the delegate notification
+# path lives in room/notify.py; the proxy resolves against the bound
+# server copy so test-installed replacements are honoured.
+_send_delegate_notification = refs.proxy("_send_delegate_notification")
 
 _WORKER_ROLES = {"worker", "remote-member"}
 
@@ -196,6 +203,89 @@ def _taskflow_check(arguments: dict[str, Any], payload: dict[str, Any], room: st
     return {"ok": True, "tool": "taskflow", "action": "check_task", "task": view, "remote": True}
 
 
+def _delegate_coordination(
+    client: TaskForgeClient,
+    payload: dict[str, Any],
+    *,
+    task_id: str,
+    project_id: str,
+    assigned: str,
+    room: str,
+    row: dict[str, Any],
+    previous_assignee: str,
+) -> dict[str, Any]:
+    """Materialize the delegate coordination contract on the service
+    row (DEF-COORD-503 face 3), file-mode contract parity:
+
+    1. notifyTxn - reused from the row residual when the assignee did
+       not change (same-attempt retry, deduplicated server-side),
+       minted fresh on redelegate (a genuinely new attempt).
+    2. PUT /tasks/{id}/meta - commit the protocol residual (task_id,
+       project_id, assigned_to, status, notifyTxn plus any pre-existing
+       residual keys) under the row's version; the controller's
+       coordination admission reads this row. REPLACE semantics: the
+       whole residual is carried, so nothing pre-existing is lost.
+    3. Room membership - the assignee is invited into the task room
+       before any notification (F5 root fix).
+    4. Notification - the file-mode delegate notification path
+       (coordination-API delivery when the endpoint resolves, Matrix
+       direct send with the same txid otherwise); failures surface in
+       the tool result envelope instead of aborting the assignment.
+    """
+    residual: dict[str, Any] = {}
+    raw = row.get("metadata_json")
+    if isinstance(raw, dict):
+        residual = dict(raw)
+    elif isinstance(raw, (bytes, str)) and raw:
+        try:
+            decoded = json.loads(raw)
+        except (TypeError, ValueError):
+            decoded = None
+        if isinstance(decoded, dict):
+            residual = decoded
+    previous_txn = str(residual.get("notifyTxn") or "").strip()
+    redelegate = bool(previous_assignee) and previous_assignee != assigned
+    if not previous_txn or redelegate:
+        previous_txn = f"delegate-{task_id}-{uuid.uuid4().hex[:12]}"
+    doc = dict(residual)
+    doc.update({
+        "task_id": task_id,
+        "project_id": project_id,
+        "assigned_to": assigned,
+        "status": "assigned",
+        "notifyTxn": previous_txn,
+    })
+    main_task_id = str(payload.get("mainTaskId") or payload.get("main_task_id") or "").strip()
+    if main_task_id:
+        doc["main_task_id"] = main_task_id
+    version = str(row.get("version") or "").strip()
+    client.put(f"/api/v1/tasks/{task_id}/meta", doc, if_match=version or None)
+    if room and assigned:
+        try:
+            _ensure_matrix_room_members(room, [assigned])
+        except Exception:
+            # Membership failure must not block the assignment itself;
+            # the notification attempt below still reaches the room.
+            pass
+    spec = str(payload.get("spec") or payload.get("description") or "")
+    title = str(payload.get("title") or task_id)
+    try:
+        notification = _send_delegate_notification(
+            payload,
+            room_id=room,
+            task_id=task_id,
+            title=title,
+            assignee=assigned,
+            spec=spec,
+            txn=previous_txn,
+        )
+    except Exception as exc:
+        notification = {"sent": False, "error": f"automatic notification failed: {exc}"}
+    if not isinstance(notification, dict):
+        notification = {"sent": False, "error": "notification result malformed"}
+    return notification
+
+
 def _taskflow_delegate(payload: dict[str, Any], role: str, room: str) -> dict[str, Any] | None:
     if role != "leader":
         return _error("taskflow", "delegate_task", "delegate_task requires leader role")
@@ -255,6 +345,7 @@ def _taskflow_delegate(payload: dict[str, Any], role: str, room: str) -> dict[st
         # kernel's task.reassigned path).
         status = str(existing.get("status") or "")
         current = str(existing.get("assignee_id") or "").strip()
+        notification = None
         if assigned and status in {"planned", "prepared"}:
             if not current:
                 # A degraded plan_dag may have created the task without an
@@ -266,17 +357,33 @@ def _taskflow_delegate(payload: dict[str, Any], role: str, room: str) -> dict[st
                             {"assignee_type": "worker", "assignee_id": assigned})
             client.post(f"/api/v1/tasks/{task_id}/assign", {"assignee_type": "worker", "assignee_id": assigned})
             existing = _get_task(client, task_id)
+            notification = _delegate_coordination(
+                client, payload, task_id=task_id, project_id=project_id,
+                assigned=assigned, room=room, row=existing,
+                previous_assignee=current)
         elif assigned and status == "assigned" and current != assigned:
             client.post(f"/api/v1/tasks/{task_id}/reassign", {"assignee_type": "worker", "assignee_id": assigned})
             existing = _get_task(client, task_id)
+            notification = _delegate_coordination(
+                client, payload, task_id=task_id, project_id=project_id,
+                assigned=assigned, room=room, row=existing,
+                previous_assignee=current)
         elif assigned and status not in {"planned", "prepared", "assigned"}:
             return _error(
                 "taskflow", "delegate_task",
                 f"task is '{status}'; delegate_task can only prepare, assign or reassign it",
                 code="invalid_transition", status=409,
             )
-        # same-assignee retry on an assigned task: idempotent no-op (no POST)
-        return {"ok": True, "tool": "taskflow", "action": "delegate_task", "task": _task_view(existing, room), "synced": True, "remote": True}
+        # same-assignee retry on an assigned task: idempotent no-op (no
+        # POST, no re-notification: the attempt's notification already
+        # went out - file-mode "auto notification already sent" semantics)
+        result = {
+            "ok": True, "tool": "taskflow", "action": "delegate_task",
+            "task": _task_view(existing, room), "synced": True, "remote": True,
+        }
+        if notification is not None:
+            result["notification"] = notification
+        return result
     body = {
         "id": task_id,
         "project_uid": project_id,
@@ -287,10 +394,20 @@ def _taskflow_delegate(payload: dict[str, Any], role: str, room: str) -> dict[st
         "assignee_id": assigned,
     }
     created = client.post("/api/v1/tasks", body)
+    notification = None
     if assigned:
         client.post(f"/api/v1/tasks/{task_id}/assign", {"assignee_type": "worker", "assignee_id": assigned})
         created = _get_task(client, task_id)
-    return {"ok": True, "tool": "taskflow", "action": "delegate_task", "task": _task_view(created, room), "synced": True, "remote": True}
+        notification = _delegate_coordination(
+            client, payload, task_id=task_id, project_id=project_id,
+            assigned=assigned, room=room, row=created, previous_assignee="")
+    result = {
+        "ok": True, "tool": "taskflow", "action": "delegate_task",
+        "task": _task_view(created, room), "synced": True, "remote": True,
+    }
+    if notification is not None:
+        result["notification"] = notification
+    return result
 
 
 def _taskflow_ack(payload: dict[str, Any], room: str, role: str) -> dict[str, Any] | None:

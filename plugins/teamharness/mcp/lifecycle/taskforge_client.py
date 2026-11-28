@@ -200,9 +200,9 @@ def _decode_object(body: bytes, url: str) -> dict[str, Any]:
 class TaskForgeClient:
     """Minimal blocking client for the TaskForge service.
 
-    Only the generic ``get``/``post`` are provided (the endpoint path
-    constants live at module level); business-level helpers deliberately
-    do not. Headers are pass-through: ``If-Match`` and
+    Only the generic ``get``/``post``/``put`` are provided (the endpoint
+    path constants live at module level); business-level helpers
+    deliberately do not. Headers are pass-through: ``If-Match`` and
     ``Idempotency-Key`` are sent only when the caller provides them, and
     ``X-Request-Id`` is caller-supplied when given, else a fresh uuid4.
     Each call is a single attempt — there is no retry and no local
@@ -255,6 +255,34 @@ class TaskForgeClient:
             request_id=request_id,
         ) as resp:
             return _decode_object(_read_success_body(resp, "POST", url), url)
+
+    def put(
+        self,
+        path: str,
+        payload: dict[str, Any] | None = None,
+        *,
+        if_match: str | None = None,
+        idempotency_key: str | None = None,
+        request_id: str | None = None,
+    ) -> dict[str, Any]:
+        """PUT <base><path> with the JSON object body ``payload`` (no
+        body when None) and return the JSON object response body.
+
+        Header semantics are identical to :meth:`post`; the task meta
+        commit (DEF-COORD-503 face 3) relies on the If-Match pass-through
+        for optimistic concurrency against the task row version.
+        """
+        url = self._url(path)
+        data = None if payload is None else json.dumps(payload).encode("utf-8")
+        with self._open(
+            "PUT",
+            url,
+            data=data,
+            if_match=if_match,
+            idempotency_key=idempotency_key,
+            request_id=request_id,
+        ) as resp:
+            return _decode_object(_read_success_body(resp, "PUT", url), url)
 
     # -- internals -------------------------------------------------------
 

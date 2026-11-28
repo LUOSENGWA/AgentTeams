@@ -8,6 +8,7 @@ local meta writes, and leave the file-backed path untouched when disabled.
 from __future__ import annotations
 
 import json
+import re
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -322,12 +323,37 @@ class _Stub(BaseHTTPRequestHandler):
         self._send(404, {"error": {"code": "not_found"}})
 
 
+    def do_PUT(self) -> None:
+        # Task meta commit surface (service contract): If-Match must carry
+        # the row's current version; the body's residual replaces
+        # metadata_json and the version bumps by one.
+        body = self._record()
+        m = re.match(r"^/api/v1/tasks/([^/]+)/meta$", self.path)
+        if m is None:
+            self._send(404, {"error": {"code": "not_found"}})
+            return
+        tid = m.group(1)
+        task = self._find_task(tid)
+        version = int(task.get("version") or 1)
+        if_match = self.headers.get("If-Match")
+        if if_match is None or str(if_match) != str(version):
+            self._send(409, {"error": {"code": "conflict_version"}})
+            return
+        residual = json.loads(body or b"{}")
+        task["metadata_json"] = residual
+        task["version"] = version + 1
+        self._store_task(tid, task)
+        self._sync_task_list(tid, task)
+        self._send(200, task)
+        return
+
+
 def _task(status: str) -> dict[str, Any]:
     return {
         "id": "t1", "project_uid": "p1", "title": "task", "status": status,
         "assignee_type": "worker", "assignee_id": "w1", "creator_id": "leader",
         "submission_id": "s1", "result_status": "SUCCESS", "result_digest": "abc",
-        "decision_class": "r4", "decision_status": "open",
+        "decision_class": "r4", "decision_status": "open", "version": 1,
     }
 
 
@@ -390,8 +416,11 @@ def test_delegate_task_creates_and_assigns(stub: Any) -> None:
 
 
 def _assigned_row(task_id: str, assignee: str) -> dict[str, Any]:
+    # Service rows always carry a version (optimistic-concurrency token);
+    # the meta commit's If-Match depends on it.
     return {"id": task_id, "project_uid": "p1", "title": task_id,
-            "status": "assigned", "assignee_type": "worker", "assignee_id": assignee}
+            "status": "assigned", "assignee_type": "worker", "assignee_id": assignee,
+            "version": 1}
 
 
 def test_delegate_existing_assigned_same_assignee_is_noop(stub: Any) -> None:
@@ -420,7 +449,7 @@ def test_delegate_existing_planned_without_assignee_reassigns_then_assigns(stub:
     # would transition state but never persist the assignee (kernel
     # contract: assign is a state move only).  The adapter must therefore
     # /reassign first (works from planned, state unchanged), then /assign.
-    stub.task_by_id["t1"] = {"id": "t1", "project_uid": "p1", "title": "t1", "status": "planned"}
+    stub.task_by_id["t1"] = {"id": "t1", "project_uid": "p1", "title": "t1", "status": "planned", "version": 1}
     out = _taskflow("delegate_task", {"taskId": "t1", "projectId": "p1", "assignedTo": "w9", "title": "again"}, role="leader")
     assert out and out["ok"]
     assert out["task"]["status"] == "assigned" and out["task"]["assigned_to"] == "w9"
@@ -435,6 +464,64 @@ def test_delegate_existing_submitted_is_invalid_transition(stub: Any) -> None:
     assert out is not None and out["ok"] is False
     assert out["code"] == "invalid_transition" and out["status"] == 409
     assert [c["path"] for c in stub.calls if c["method"] == "POST"] == []
+
+
+def test_delegate_new_task_commits_meta_residual(stub: Any) -> None:
+    # DEF-COORD-503 face 3: a fresh delegation commits the protocol
+    # residual (task_id/project_id/assigned_to/status/notifyTxn) to the
+    # service row's metadata_json under the row version, so the
+    # controller's coordination admission can read the assignment.
+    out = _taskflow("delegate_task", {"taskId": "tx", "projectId": "p1", "assignedTo": "w1", "title": "do it", "spec": "the spec"}, role="leader")
+    assert out and out["ok"]
+    puts = [c for c in stub.calls if c["method"] == "PUT"]
+    assert [c["path"] for c in puts] == ["/api/v1/tasks/tx/meta"]
+    put = puts[0]
+    assert put["headers"].get("If-Match") == "1"
+    body = json.loads(put["body"])
+    assert body["task_id"] == "tx" and body["project_id"] == "p1"
+    assert body["assigned_to"] == "w1" and body["status"] == "assigned"
+    assert body["notifyTxn"].startswith("delegate-tx-")
+    row = stub.created_tasks["tx"]
+    assert row["version"] == 2 and row["metadata_json"]["notifyTxn"] == body["notifyTxn"]
+    # Notification surfaced in the envelope; Matrix env absent in unit
+    # scope, so sent=False is expected and must not fail the delegation.
+    assert "notification" in out and out["notification"].get("sent") is False
+
+
+def test_delegate_redelegate_rotates_txn_and_carries_residual(stub: Any) -> None:
+    # DEF-COORD-503 face 3: re-delegation to a different assignee mints a
+    # fresh notifyTxn (a genuinely new attempt) and carries the
+    # pre-existing residual keys into the meta commit (REPLACE semantics:
+    # nothing pre-existing is lost).
+    row = _assigned_row("t1", "w1")
+    row["version"] = 5
+    row["metadata_json"] = {"notifyTxn": "delegate-t1-orignonce01", "custom_key": "survives"}
+    stub.task_by_id["t1"] = dict(row)
+    out = _taskflow("delegate_task", {"taskId": "t1", "projectId": "p1", "assignedTo": "w9", "title": "again"}, role="leader")
+    assert out and out["ok"] and out["task"]["assigned_to"] == "w9"
+    puts = [c for c in stub.calls if c["method"] == "PUT"]
+    assert [c["path"] for c in puts] == ["/api/v1/tasks/t1/meta"]
+    assert puts[0]["headers"].get("If-Match") == "5"
+    body = json.loads(puts[0]["body"])
+    assert body["custom_key"] == "survives"
+    assert body["notifyTxn"] != "delegate-t1-orignonce01"
+    assert body["notifyTxn"].startswith("delegate-t1-")
+    assert body["assigned_to"] == "w9"
+
+
+def test_delegate_same_assignee_retry_does_not_recommit(stub: Any) -> None:
+    # DEF-COORD-503 face 3 parity with file mode: a same-assignee retry of
+    # an assigned task is an idempotent no-op - no meta re-commit, no
+    # notification re-send (the attempt's notification already went out).
+    row = _assigned_row("t1", "w1")
+    row["version"] = 3
+    row["metadata_json"] = {"notifyTxn": "delegate-t1-orignonce01"}
+    stub.task_by_id["t1"] = dict(row)
+    out = _taskflow("delegate_task", {"taskId": "t1", "projectId": "p1", "assignedTo": "w1", "title": "again"}, role="leader")
+    assert out and out["ok"]
+    assert [c for c in stub.calls if c["method"] == "PUT"] == []
+    assert [c for c in stub.calls if c["method"] == "POST"] == []
+    assert "notification" not in out
 
 
 def test_ack_claims_then_reads(stub: Any) -> None:
@@ -966,15 +1053,18 @@ def test_taskflow_start_requires_project_and_leader(stub: Any, monkeypatch: pyte
 
 
 def _seed_main(stub: Any, status: str = "in_progress", children: list[tuple[str, str, str]] | None = None) -> None:
+    # Rows carry a version like real service rows (the delegate meta
+    # commit's If-Match depends on it).
     stub.task_by_id["m1"] = {
         "id": "m1", "project_uid": "p1", "title": "main", "status": status,
-        "task_kind": "main", "description": "build X",
+        "task_kind": "main", "description": "build X", "version": 1,
     }
     stub.task_list = []
     for cid, cstatus, assignee in children or []:
         row = {
             "id": cid, "project_uid": "p1", "title": cid, "status": cstatus,
             "parent_task_id": "m1", "assignee_id": assignee, "description": "spec " + cid,
+            "version": 1,
         }
         stub.created_tasks[cid] = row
         stub.task_list.append(row)
@@ -1080,11 +1170,11 @@ def test_taskflow_start_retry_preserves_original_request(stub: Any, monkeypatch:
     _install_fake_roomflow(monkeypatch)
     stub.created_tasks["m1"] = {
         "id": "m1", "project_uid": "p1", "title": "m1", "status": "planned",
-        "task_kind": "main", "description": "build X",
+        "task_kind": "main", "description": "build X", "version": 1,
     }
     stub.created_tasks["c1"] = {
         "id": "c1", "project_uid": "p1", "title": "A", "status": "planned",
-        "parent_task_id": "m1", "assignee_id": "@w1:matrix.local",
+        "parent_task_id": "m1", "assignee_id": "@w1:matrix.local", "version": 1,
     }
     out = _taskflow("start_task", {
         "taskId": "m1", "projectId": "p1", "spec": "build X", "roomId": "!src:matrix.local",
