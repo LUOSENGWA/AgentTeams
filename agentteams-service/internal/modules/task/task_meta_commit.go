@@ -46,6 +46,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // ErrMetaCommitConflict marks a meta commit whose status change has no
@@ -267,7 +268,20 @@ func (s *Store) CommitTaskMeta(ctx context.Context, id string, body map[string]a
 	if idBody, ok := body["id"].(string); ok && strings.TrimSpace(idBody) != "" && idBody != id {
 		return nil, "", invalidRequest("task: meta commit: document id does not match the task")
 	}
-	now := s.now()
+	// Shape guard (the metadata_json double-wrap incident, 11-27 probe):
+	// metadata_json is the service's storage column name, never a key of
+	// the protocol meta.json document. Its presence marks a serialized
+	// service view sent back as the commit body; accepting it would store
+	// the column name inside itself. Reject it as a 400, not a write.
+	if _, hasMeta := body["metadata_json"]; hasMeta {
+		return nil, "", invalidRequest("task: meta commit: body carries metadata_json, the service's storage column name; the commit body must be the protocol meta.json document, not a serialized service view")
+	}
+	// Microsecond precision = the storage domain: the row's updated_at is
+	// persisted at microsecond resolution, so serializing the commit
+	// response from the truncated value keeps the write-response bytes in
+	// the same domain as the read-response bytes (the ETag comparison the
+	// client performs only compares like-for-like bytes).
+	now := s.now().Truncate(time.Microsecond)
 	var out *Task
 	var newETag string
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
@@ -454,5 +468,12 @@ func (h *Handler) putTaskMeta(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("ETag", etag)
-	writeJSON(w, http.StatusOK, toView(t))
+	// Shape symmetry with the project meta commit (whose 200 body carries
+	// {"document":..., "etag":...}): the TeamHarness client reads the new
+	// ETag from the response BODY (sync.py _commit_task_meta), so the
+	// header alone is not enough — the body materializes the field.
+	writeJSON(w, http.StatusOK, struct {
+		taskView
+		ETag string `json:"etag"`
+	}{toView(t), etag})
 }

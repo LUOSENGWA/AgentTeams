@@ -647,3 +647,117 @@ func TestCreateTaskNoResidualStoresNull(t *testing.T) {
 		t.Fatalf("Create (no residual): %v", err)
 	}
 }
+
+// TestPutTaskMetaRejectsMetadataJSONKey pins the shape guard for the
+// metadata_json double-wrap incident (11-27 probe): the service's
+// storage column name is never a key of the protocol meta.json document;
+// a body carrying it (a serialized service view sent back) is a 400,
+// not a write. The guard fires before any DB interaction.
+func TestPutTaskMetaRejectsMetadataJSONKey(t *testing.T) {
+	db, _, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	h := &Handler{Store: NewStore(db)}
+	mux := http.NewServeMux()
+	h.RegisterAt(mux, "/internal/v1")
+	req := httptest.NewRequest(http.MethodPut, "/internal/v1/tasks/task-1/meta", strings.NewReader(
+		"{\"id\":\"task-1\",\"status\":\"submitted\",\"metadata_json\":{\"execution_identity\":{\"agent_id\":\"w1\"}}}"))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("If-Match", "5")
+	req.Header.Set("X-Atf-Actor-Type", "system")
+	req.Header.Set("X-Atf-Actor", "svc-x")
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("code = %d, want 400 (body %s)", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "invalid_request") {
+		t.Fatalf("body missing invalid_request: %s", w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "metadata_json") {
+		t.Fatalf("body missing the metadata_json explanation: %s", w.Body.String())
+	}
+}
+
+// TestPutTaskMetaResponseCarriesETagField pins (d.1): the 200 response
+// body materializes the new ETag as a field (shape symmetry with the
+// project meta commit's {"document":..., "etag":...}) because the
+// TeamHarness client reads it from the body, not the header alone.
+func TestPutTaskMetaResponseCarriesETagField(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	s := metaStore(t, db)
+	h := &Handler{Store: s}
+	mux := http.NewServeMux()
+	h.RegisterAt(mux, "/internal/v1")
+	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT id, project_uid, parent_task_id, .* FROM tasks WHERE id").
+		WillReturnRows(taskRow("in_progress", 5))
+	mock.ExpectExec("UPDATE tasks SET status = ?").
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	metaCommitTail(t, mock)
+	req := httptest.NewRequest(http.MethodPut, "/internal/v1/tasks/task-1/meta", strings.NewReader(
+		"{\"id\":\"task-1\",\"status\":\"submitted\"}"))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("If-Match", "5")
+	req.Header.Set("X-Atf-Actor-Type", "system")
+	req.Header.Set("X-Atf-Actor", "svc-x")
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("code = %d, want 200 (body %s)", w.Code, w.Body.String())
+	}
+	var view map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &view); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	bodyETag, _ := view["etag"].(string)
+	headerETag := w.Header().Get("ETag")
+	if bodyETag == "" {
+		t.Fatalf("response body missing the etag field: %v", view)
+	}
+	if bodyETag != headerETag {
+		t.Fatalf("body etag %q != header ETag %q", bodyETag, headerETag)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet expectations: %v", err)
+	}
+}
+
+// TestCommitTaskMetaMicrosecondPrecision pins (d.2): the commit's
+// updated_at is truncated to microsecond precision = the storage domain
+// of DATETIME(6), so the write-response serialization and the
+// read-response serialization stay in the same byte domain (the ETag
+// comparison only compares like-for-like bytes).
+func TestCommitTaskMetaMicrosecondPrecision(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	s := NewStore(db)
+	// A nanosecond-precision clock: the pre-fix code would have
+	// persisted 123456789 ns; the fix persists 123456 us.
+	nanoNow := time.Date(2026, 11, 21, 12, 0, 0, 123456789, time.UTC)
+	s.Now = func() time.Time { return nanoNow }
+	body := map[string]any{"id": "task-1", "status": "submitted"}
+	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT id, project_uid, parent_task_id, .* FROM tasks WHERE id").
+		WillReturnRows(taskRow("in_progress", 5))
+	mock.ExpectExec(regexp.QuoteMeta("UPDATE tasks SET status = ?, title = ?, description = ?, task_kind = ?, team_id = ?, main_task_id = ?, assignee_type = ?, assignee_id = ?, submission_id = ?, priority = ?, metadata_json = ?, version = version + 1, updated_at = ? WHERE id = ? AND version = ?")).
+		WithArgs("submitted", sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), nil, nil, nil, nil, sqlmock.AnyArg(), sqlmock.AnyArg(), nanoNow.Truncate(time.Microsecond), "task-1", int64(5)).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	metaCommitTail(t, mock)
+	_, _, err = s.CommitTaskMeta(context.Background(), "task-1", body, 5, Actor{Type: "user", ID: "u1"})
+	if err != nil {
+		t.Fatalf("CommitTaskMeta: %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet expectations: %v", err)
+	}
+}
