@@ -79,6 +79,21 @@ func (h *Handler) createTask(w http.ResponseWriter, r *http.Request) {
 	// D1 rooms: resolve the task origin room from the explicit field or
 	// the legacy protocol meta.json residual shapes.
 	roomID := resolveTaskOriginRoom(body.RoomID, body.MetadataJSON)
+	// A-side room->project inference (SPEC-PROJECT-UID-CA v2): when the
+	// task carries no explicit project and its origin room is a bound
+	// project room, the binding fills the project so the task joins the
+	// project's ACL scope (the existing explicit path below then runs
+	// unchanged). An explicit project_uid always wins, a lookup error
+	// fails the create (never an unlinked task = the defect this
+	// inference closes), and an unbound room stays project-less (A1).
+	if body.ProjectUID == "" && roomID != "" {
+		uid, err := h.Store.GetProjectUIDByRoom(r.Context(), roomID)
+		if err != nil {
+			writeTaskError(w, err)
+			return
+		}
+		body.ProjectUID = uid
+	}
 	if body.ID == "" {
 		body.ID = NewID()
 	}
@@ -365,6 +380,63 @@ func (h *Handler) getProjectRooms(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, projectRoomsResponse{ProjectID: p.UID, TeamID: p.OwnerTeamID, Rooms: rooms})
+}
+
+// putProjectRoom binds one Matrix room to the project (SPEC-PROJECT-UID-
+// CA v2, C-side): the write API for the res.project_rooms bindings that
+// getProjectRooms already reads and the createTask A-side inference
+// resolves. Body = {room_id, role, is_primary}: role defaults to
+// "project" and must stay inside the res schema role enum, is_primary
+// defaults to false. room_id is strict: a room already bound to any
+// project answers 409 (never last-wins), and a project's second primary
+// room answers 409 via the uk_project_primary constraint. The path
+// segment may be the project UID or the project key (the resolved UID is
+// what lands in the binding row). The ACL is the project-write guard.
+func (h *Handler) putProjectRoom(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		RoomID    string `json:"room_id"`
+		Role      string `json:"role"`
+		IsPrimary bool   `json:"is_primary"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	roomID := strings.TrimSpace(body.RoomID)
+	if roomID == "" {
+		writeTaskError(w, invalidRequest("task: rooms binding requires room_id"))
+		return
+	}
+	if body.Role == "" {
+		body.Role = "project"
+	}
+	switch body.Role {
+	case "project", "task", "review", "handoff", "notification":
+	default:
+		writeTaskError(w, invalidRequest("task: rooms binding role must be one of project, task, review, handoff, notification"))
+		return
+	}
+	ref := strings.TrimSpace(r.PathValue("uid"))
+	if ref == "" {
+		writeTaskError(w, invalidRequest("task: rooms binding requires a project uid or key"))
+		return
+	}
+	if err := h.authorizeProject(r.Context(), r, ref, true); err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	p, err := h.Store.GetProjectByRef(r.Context(), ref)
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	if err := h.Store.UpsertResProjectRoom(r.Context(), p.UID, roomID, body.Role, body.IsPrimary); err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"project_uid": p.UID, "room_id": roomID, "role": body.Role, "is_primary": body.IsPrimary,
+	})
 }
 
 func (h *Handler) projectAction(w http.ResponseWriter, r *http.Request, action string) {

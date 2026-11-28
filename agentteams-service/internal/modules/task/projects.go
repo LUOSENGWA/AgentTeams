@@ -184,6 +184,46 @@ func (s *Store) ListResProjectRooms(ctx context.Context, uid string) ([]ResProje
 	return out, rows.Err()
 }
 
+// GetProjectUIDByRoom resolves the project bound to a Matrix room
+// (res.project_rooms, room_id primary key = O(1) lookup). The room_id
+// primary key admits at most one binding row per room, so an unbound
+// room resolves to ("", nil): the project stays optional (A1).
+func (s *Store) GetProjectUIDByRoom(ctx context.Context, roomID string) (string, error) {
+	if s.Res == nil {
+		return "", nil
+	}
+	var uid string
+	err := s.Res.QueryRowContext(ctx, "SELECT project_uid FROM project_rooms WHERE room_id = ?", roomID).Scan(&uid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("task: resolve project by room %q: %w", roomID, err)
+	}
+	return uid, nil
+}
+
+// UpsertResProjectRoom writes one res.project_rooms binding (the C-side
+// write API; SPEC-PROJECT-UID-CA v2). Despite the name it is NOT
+// last-wins: room_id is the primary key, so a room already bound to any
+// project fails with the driver's duplicate-entry error (the handler
+// maps it to 409), and the DDL's UNIQUE uk_project_primary likewise
+// denies a project's second primary room.
+func (s *Store) UpsertResProjectRoom(ctx context.Context, projectUID, roomID, role string, isPrimary bool) error {
+	if s.Res == nil {
+		return fmt.Errorf("task: bind res project room %q: the res schema pool is not configured", roomID)
+	}
+	primary := 0
+	if isPrimary {
+		primary = 1
+	}
+	if _, err := s.Res.ExecContext(ctx, "INSERT INTO project_rooms (room_id, project_uid, role, is_primary, created_at) VALUES (?, ?, ?, ?, ?)",
+		roomID, projectUID, role, primary, s.now()); err != nil {
+		return fmt.Errorf("task: bind res project room %q to project %q: %w", roomID, projectUID, err)
+	}
+	return nil
+}
+
 // TaskProjectRoom is one task's origin-room binding (work.tasks.
 // origin_room_id) under the project (D1 L1 rooms endpoint).
 type TaskProjectRoom struct {

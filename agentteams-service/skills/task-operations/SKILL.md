@@ -33,6 +33,7 @@ Regenerate with: go run ./cmd/gen-operations -module task
 | `operation.catalog` | GET | `/api/v1/operations` | list/operation | no | The operation catalog itself |
 | `project.acl.get` | GET | `/api/v1/projects/{id}/acl` | get/project | no | Get the project ACL (members, teams, acl_version) |
 | `project.acl.update` | PUT | `/api/v1/projects/{id}/acl` | update/project | yes | Replace project ACL members/teams (admin) |
+| `project.bindRoom` | PUT | `/api/v1/projects/{id}/rooms` | update/project | yes | Bind one Matrix room to a project (res.project_rooms; room_id strict - an already-bound room or a second primary room answers 409) |
 | `project.cancel` | POST | `/api/v1/projects/{id}/cancel` | update/project | yes | Cancel a project |
 | `project.complete` | POST | `/api/v1/projects/{id}/complete` | update/project | yes | Complete a project |
 | `project.create` | POST | `/api/v1/projects` | create/project | yes | Create a project |
@@ -174,6 +175,12 @@ Regenerate with: go run ./cmd/gen-operations -module task
 
 - `members` (body) — principal_uid + role (owner/admin/reviewer/member/viewer)
 - `teams` (body) — team_uid + access_mode rw/ro + workspace_scope
+
+### project.bindRoom
+
+- `room_id` (body) (required) — The Matrix room id to bind
+- `role` (body) — Binding role: project|task|review|handoff|notification (default project)
+- `is_primary` (body) — Mark the room as the project's primary room (default false)
 
 ### project.create
 

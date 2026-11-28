@@ -95,6 +95,9 @@ func (h *Handler) RegisterAt(m *http.ServeMux, prefix string) {
 	add("GET "+prefix+"/projects/{uid}", h.getProject)
 	// D1 L1: service-side room bindings of one project (uid or key addressed).
 	add("GET "+prefix+"/projects/{uid}/rooms", h.getProjectRooms)
+	// SPEC-PROJECT-UID-CA v2 (C-side): the write API for the
+	// res.project_rooms bindings.
+	add("PUT "+prefix+"/projects/{uid}/rooms", h.putProjectRoom)
 	// D1 L1: service-side task event feed of one project (uid or key addressed).
 	add("GET "+prefix+"/projects/{uid}/events", h.getProjectEvents)
 	add("POST "+prefix+"/projects/{uid}/pause", func(w http.ResponseWriter, r *http.Request) { h.projectAction(w, r, "pause") })

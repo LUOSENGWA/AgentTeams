@@ -590,6 +590,36 @@
    "description": "List a project room bindings (uid or key addressed)",
    "params": []
   },
+  {
+   "name": "project.bindRoom",
+   "group": "projects",
+   "method": "PUT",
+   "path": "/api/v1/projects/{id}/rooms",
+   "action": "update",
+   "kind": "project",
+   "audit": true,
+   "description": "Bind one Matrix room to a project (res.project_rooms; room_id strict - an already-bound room or a second primary room answers 409)",
+   "params": [
+    {
+     "name": "room_id",
+     "in": "body",
+     "required": true,
+     "description": "The Matrix room id to bind"
+    },
+    {
+     "name": "role",
+     "in": "body",
+     "required": false,
+     "description": "Binding role: project|task|review|handoff|notification (default project)"
+    },
+    {
+     "name": "is_primary",
+     "in": "body",
+     "required": false,
+     "description": "Mark the room as the project's primary room (default false)"
+    }
+   ]
+  },
   {   "name": "project.events",
    "group": "projects",
    "method": "GET",

@@ -38,6 +38,10 @@ var Routes = []Route{
 	{Method: "GET", Pattern: "/internal/v1/projects/{uid}"},
 	// D1 L1: service-side room bindings of one project (uid or key addressed).
 	{Method: "GET", Pattern: "/internal/v1/projects/{uid}/rooms"},
+	// SPEC-PROJECT-UID-CA v2 (C-side): the write API for the
+	// res.project_rooms bindings (room_id strict; an already-bound room
+	// answers 409, never last-wins).
+	{Method: "PUT", Pattern: "/internal/v1/projects/{uid}/rooms"},
 	{Method: "GET", Pattern: "/internal/v1/projects/{uid}/events"},
 	// S4 (D7): generic CAS commit of the project meta document.
 	{Method: "PUT", Pattern: "/internal/v1/projects/{uid}/meta"},
