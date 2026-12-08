@@ -958,6 +958,7 @@ func workerTeamPodHash(specHash, team string, role MemberRole) string {
 	_, _ = h.Write(data)
 	return fmt.Sprintf("%x", h.Sum64())
 }
+
 // workerOperatorPermissionHash folds the owning team admin's operator
 // permission level into the applied spec hash so a permissionLevel change
 // converges through container recreation. A zero level (no owning team admin
