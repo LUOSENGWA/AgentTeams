@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/agentconfig"
@@ -60,6 +61,71 @@ type Config struct {
 	AuthTokenExpirationSeconds int64
 	PromptOriginPublicKey      string // Ed25519 public key of the trusted Harness prompt relay
 	PromptOriginPrivateKey     string // generated for the embedded signer, never accepted from a Worker
+
+	// Internal API: shared bearer for service→controller calls.
+	// Empty disables the /internal/v1 surface entirely.
+	InternalToken string
+	// ServiceURL is the agentteams-service root used for observation
+	// writeback. Empty disables the status pusher.
+	ServiceURL string
+
+	// UnifiedEntryEnabled turns on the D41 single-entry front door: the
+	// controller registers /api (data+execution plane) and /dashboard on the
+	// Higress gateway so clients only need one AgentTeams address.
+	UnifiedEntryEnabled bool
+	// EntryInternalURL / EntryExternalURL are the single AgentTeams entry
+	// (Higress) addresses shown to operators. Informational only; the routes
+	// themselves are registered on the gateway.
+	EntryInternalURL string
+	EntryExternalURL string
+	// DashboardURL is the dashboard upstream served behind /dashboard when the
+	// unified entry is enabled. Empty skips the dashboard route.
+	DashboardURL string
+
+	// TaskForge gateway/tooling.
+	TaskForgeURL          string
+	TaskForgeClaimsSecret string
+	// TaskForgeClaimsAudience scopes controller->service claims (v1).
+	// Empty keeps the legacy v0 canonical.
+	TaskForgeClaimsAudience string
+	TaskForgeTimeout        time.Duration
+	TaskForgeToken          string
+	TaskForgeEnabled        bool
+	// TaskForgeTaskListCutover replaces the legacy GET /api/v1/tasks
+	// projection with the TaskForge list. Off by default.
+	TaskForgeTaskListCutover bool
+	// TaskForgeDualWrite gates the B5 signal-outbox mirror into the task
+	// module (the W2/T4b meta mirrors were removed in U4-4). Off by default.
+	TaskForgeDualWrite bool
+	// TaskForgeRoutesCutover moves the legacy project/task business routes
+	// (project lifecycle + task writes) to the task module. Off by default.
+	TaskForgeRoutesCutover bool
+	// TaskForgeReadCutover serves /projects/{id}/workflow from the task
+	// module DB projection with meta fallback (W3). Off by default.
+	TaskForgeReadCutover bool
+	// TaskForgeMetaCutover (U4-3 detail) serves GET /projects/{id}/meta and
+	// GET /tasks/{id}/meta from service rows. Service primary, legacy meta
+	// object fallback on 404/unavailable; X-Workflow-Source reports the
+	// source. Off by default.
+	TaskForgeMetaCutover bool
+	// TaskForgeRecoveryCutover (W1-1a) switches the Worker recovery endpoints
+	// (GET /api/v1/tasks/recoverable + POST /api/v1/tasks/{id}/execution) onto
+	// the task/v1 state backend seam: task documents are read through the
+	// backend (service rows when AGENTTEAMS_TASKFORGE_TASK_V1_BACKEND=r1) and
+	// execution commits CAS against the backend version token instead of the
+	// OSS meta.json directly. The discover face falls back to the classic
+	// object scan when a backend listing fails. Off by default.
+	TaskForgeRecoveryCutover bool
+	// TaskForgeTaskV1Backend selects the task/v1 protocol state backend
+	// (design 33 §2.2): "file" (OSS meta.json ETag/If-Match CAS, default) or
+	// "r1" (taskforge client → service /internal/v1; S4). Validation and
+	// startup fail-fast live in server.taskStateBackendFromName.
+	TaskForgeTaskV1Backend string
+	// TaskForgeDualWriteRequired makes the W2 mirror a precondition of a
+	// project meta write (W4 write cutover).
+	TaskForgeDualWriteRequired bool
+	// TaskForgeStopMetaWrites freezes task meta commits (W5 stop window, U4-1).
+	TaskForgeStopMetaWrites bool
 
 	// Provider selection (driven by Helm values)
 	GatewayProvider string // "higress"     | "ai-gateway"
@@ -137,15 +203,6 @@ type Config struct {
 	// one instance blocking the other. Sourced from AGENTTEAMS_CONTROLLER_NAME;
 	// if empty, leader election falls back to the legacy global lease name.
 	ControllerName string
-
-	// Unified entry: expose only the Higress gateway and register /api
-	// (+ optional /dashboard) on it, so clients need one AgentTeams address.
-	// The /api upstream is the controller in this change; moving it to
-	// agentteams-service later is a follow-up.
-	UnifiedEntryEnabled bool
-	EntryInternalURL    string
-	EntryExternalURL    string
-	DashboardURL        string
 
 	// Embedded-mode Manager Agent container mounts (host paths, read from env)
 	ManagerWorkspaceDir string // e.g. ~/agentteams-manager — mounted as /root/manager-workspace
@@ -236,6 +293,9 @@ type WorkerEnvDefaults struct {
 	DefaultWorkerRuntime string
 	YoloMode             bool // AGENTTEAMS_YOLO=1 — propagated to managers and workers
 	MatrixDebug          bool // AGENTTEAMS_MATRIX_DEBUG=1 — propagated to managers and workers,
+	// KernelTaskForge makes the TeamHarness plugin in managers/workers call the
+	// controller gateway (service path) instead of shared/*/meta.json.
+	KernelTaskForge bool // AGENTTEAMS_KERNEL_TASKFORGE=1
 	// translated to OPENCLAW_MATRIX_DEBUG=1 by the container entrypoints to
 	// enable structured INFO-level traces in the openclaw matrix plugin.
 
@@ -303,6 +363,30 @@ func LoadConfig() *Config {
 	storageBucket := envOrDefault("AGENTTEAMS_FS_BUCKET", "agentteams-storage")
 	defaultStoragePrefix := "agentteams/" + storageBucket
 
+	taskForgeURL := strings.TrimRight(strings.TrimSpace(os.Getenv("AGENTTEAMS_TASKFORGE_URL")), "/")
+	taskForgeSecret := os.Getenv("AGENTTEAMS_TASKFORGE_CLAIMS_SECRET")
+	taskForgeAudience := "agentteams-service"
+	if v, ok := os.LookupEnv("AGENTTEAMS_TASKFORGE_CLAIMS_AUDIENCE"); ok {
+		taskForgeAudience = strings.TrimSpace(v)
+	}
+	taskForgeTimeout := 10 * time.Second
+	if taskForgeURL != "" {
+		u, err := url.Parse(taskForgeURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			panic("AGENTTEAMS_TASKFORGE_URL must be an absolute http(s) URL")
+		}
+		if taskForgeSecret != "" && len(taskForgeSecret) < 16 {
+			panic("AGENTTEAMS_TASKFORGE_CLAIMS_SECRET must be at least 16 bytes when set")
+		}
+		if raw := strings.TrimSpace(os.Getenv("AGENTTEAMS_TASKFORGE_TIMEOUT")); raw != "" {
+			d, err := time.ParseDuration(raw)
+			if err != nil || d <= 0 {
+				panic("AGENTTEAMS_TASKFORGE_TIMEOUT must be a positive duration")
+			}
+			taskForgeTimeout = d
+		}
+	}
+
 	cfg := &Config{
 		KubeMode:        kubeMode,
 		DataDir:         dataDir,
@@ -324,6 +408,30 @@ func LoadConfig() *Config {
 		),
 		AuthTokenExpirationSeconds: int64(envOrDefaultInt("AGENTTEAMS_AUTH_TOKEN_EXPIRATION_SECONDS", int(backend.DefaultAuthTokenExpirationSeconds))),
 		PromptOriginPublicKey:      os.Getenv("AGENTTEAMS_PROMPT_ORIGIN_PUBLIC_KEY"),
+
+		InternalToken: os.Getenv("AGENTTEAMS_INTERNAL_TOKEN"),
+		ServiceURL:    os.Getenv("AGENTTEAMS_SERVICE_URL"),
+
+		UnifiedEntryEnabled: envBool("AGENTTEAMS_UNIFIED_ENTRY_ENABLED"),
+		EntryInternalURL:    os.Getenv("AGENTTEAMS_ENTRY_INTERNAL_URL"),
+		EntryExternalURL:    os.Getenv("AGENTTEAMS_ENTRY_EXTERNAL_URL"),
+		DashboardURL:        os.Getenv("AGENTTEAMS_DASHBOARD_URL"),
+
+		TaskForgeURL:               taskForgeURL,
+		TaskForgeClaimsSecret:      taskForgeSecret,
+		TaskForgeClaimsAudience:    taskForgeAudience,
+		TaskForgeTimeout:           taskForgeTimeout,
+		TaskForgeToken:             os.Getenv("AGENTTEAMS_TASKFORGE_INTERNAL_TOKEN"),
+		TaskForgeEnabled:           taskForgeURL != "",
+		TaskForgeTaskListCutover:   envBoolDefault("AGENTTEAMS_TASKFORGE_TASK_LIST_CUTOVER", false),
+		TaskForgeDualWrite:         envBoolDefault("AGENTTEAMS_TASKFORGE_DUAL_WRITE", false),
+		TaskForgeRoutesCutover:     envBoolDefault("AGENTTEAMS_TASKFORGE_ROUTES_CUTOVER", false),
+		TaskForgeReadCutover:       envBoolDefault("AGENTTEAMS_TASKFORGE_READ_CUTOVER", false),
+		TaskForgeMetaCutover:       envBoolDefault("AGENTTEAMS_TASKFORGE_META_CUTOVER", false),
+		TaskForgeTaskV1Backend:     envOrDefault("AGENTTEAMS_TASKFORGE_TASK_V1_BACKEND", "file"),
+		TaskForgeDualWriteRequired: envBoolDefault("AGENTTEAMS_TASKFORGE_DUAL_WRITE_REQUIRED", false),
+		TaskForgeStopMetaWrites:    envBoolDefault("AGENTTEAMS_TASKFORGE_STOP_META_WRITES", false),
+		TaskForgeRecoveryCutover:   envBoolDefault("AGENTTEAMS_TASKFORGE_RECOVERY_CUTOVER", false),
 
 		GatewayProvider: envOrDefault("AGENTTEAMS_GATEWAY_PROVIDER", "higress"),
 		StorageProvider: envOrDefault("AGENTTEAMS_STORAGE_PROVIDER", "minio"),
@@ -386,11 +494,6 @@ func LoadConfig() *Config {
 		ControllerURL:  os.Getenv("AGENTTEAMS_CONTROLLER_URL"),
 		ControllerName: os.Getenv("AGENTTEAMS_CONTROLLER_NAME"),
 
-		UnifiedEntryEnabled: envBool("AGENTTEAMS_UNIFIED_ENTRY_ENABLED"),
-		EntryInternalURL:    os.Getenv("AGENTTEAMS_ENTRY_INTERNAL_URL"),
-		EntryExternalURL:    os.Getenv("AGENTTEAMS_ENTRY_EXTERNAL_URL"),
-		DashboardURL:        os.Getenv("AGENTTEAMS_DASHBOARD_URL"),
-
 		ManagerWorkspaceDir: os.Getenv("AGENTTEAMS_WORKSPACE_DIR"),
 		HostShareDir:        os.Getenv("AGENTTEAMS_HOST_SHARE_DIR"),
 		ManagerConsolePort:  envOrDefault("AGENTTEAMS_PORT_MANAGER_CONSOLE", "18888"),
@@ -451,6 +554,7 @@ func LoadConfig() *Config {
 			DefaultWorkerRuntime: envOrDefault("AGENTTEAMS_DEFAULT_WORKER_RUNTIME", "codex"),
 			YoloMode:             envBool("AGENTTEAMS_YOLO"),
 			MatrixDebug:          envBool("AGENTTEAMS_MATRIX_DEBUG"),
+			KernelTaskForge:      envBool("AGENTTEAMS_KERNEL_TASKFORGE"),
 
 			// CMS observability (propagated from controller env to all workers/managers)
 			CMSTracesEnabled:  envBool("AGENTTEAMS_CMS_TRACES_ENABLED"),
@@ -583,6 +687,7 @@ func (c *Config) DockerConfig() backend.DockerConfig {
 		QwenPawWorkerImage:         envOrDefault("AGENTTEAMS_QWENPAW_WORKER_IMAGE", "agentteams/agentteams-harness-qwenpaw:latest"),
 		DeepSeekHarnessWorkerImage: envOrDefault("AGENTTEAMS_DEEPSEEK_HARNESS_WORKER_IMAGE", "agentteams/agentteams-harness-deepseek:v0.1.2"),
 		CodexWorkerImage:           c.codexWorkerImage(),
+		PIWorkerImage:              envOrDefault("AGENTTEAMS_PI_WORKER_IMAGE", "agentteams/agentteams-harness-pi:latest"),
 		OpenCodeWorkerImage:        envOrDefault("AGENTTEAMS_OPENCODE_WORKER_IMAGE", ""),
 		ClaudeCodeWorkerImage:      os.Getenv("AGENTTEAMS_CLAUDECODE_WORKER_IMAGE"),
 		DefaultNetwork:             envOrDefault("AGENTTEAMS_DOCKER_NETWORK", "agentteams-net"),
@@ -644,6 +749,7 @@ func (c *Config) K8sConfig() backend.K8sConfig {
 		QwenPawWorkerImage:         envOrDefault("AGENTTEAMS_QWENPAW_WORKER_IMAGE", "agentteams/agentteams-harness-qwenpaw:latest"),
 		DeepSeekHarnessWorkerImage: envOrDefault("AGENTTEAMS_DEEPSEEK_HARNESS_WORKER_IMAGE", "agentteams/agentteams-harness-deepseek:v0.1.2"),
 		CodexWorkerImage:           c.codexWorkerImage(),
+		PIWorkerImage:              envOrDefault("AGENTTEAMS_PI_WORKER_IMAGE", "agentteams/agentteams-harness-pi:latest"),
 		OpenCodeWorkerImage:        envOrDefault("AGENTTEAMS_OPENCODE_WORKER_IMAGE", ""),
 		ClaudeCodeWorkerImage:      os.Getenv("AGENTTEAMS_CLAUDECODE_WORKER_IMAGE"),
 		WorkerCPU:                  c.K8sWorkerCPU,
@@ -665,6 +771,7 @@ func (c *Config) SandboxConfig() backend.SandboxConfig {
 		QwenPawWorkerImage:           envOrDefault("AGENTTEAMS_QWENPAW_WORKER_IMAGE", "agentteams/agentteams-harness-qwenpaw:latest"),
 		DeepSeekHarnessWorkerImage:   envOrDefault("AGENTTEAMS_DEEPSEEK_HARNESS_WORKER_IMAGE", "agentteams/agentteams-harness-deepseek:v0.1.2"),
 		CodexWorkerImage:             c.codexWorkerImage(),
+		PIWorkerImage:                envOrDefault("AGENTTEAMS_PI_WORKER_IMAGE", "agentteams/agentteams-harness-pi:latest"),
 		OpenCodeWorkerImage:          envOrDefault("AGENTTEAMS_OPENCODE_WORKER_IMAGE", ""),
 		ClaudeCodeWorkerImage:        os.Getenv("AGENTTEAMS_CLAUDECODE_WORKER_IMAGE"),
 		WorkerCPU:                    c.K8sWorkerCPU,
@@ -894,6 +1001,9 @@ func (c *Config) ManagerAgentEnv() map[string]string {
 	setIfNonEmpty("AGENTTEAMS_REGISTRATION_TOKEN", c.MatrixRegistrationToken)
 	setIfNonEmpty("AGENTTEAMS_AI_GATEWAY_ADMIN_URL", c.HigressBaseURL)
 	setIfNonEmpty("AGENTTEAMS_MATRIX_URL", c.WorkerEnv.MatrixURL)
+	// TH kernel adapter toggle: when set, manager/worker TeamHarness plugins call
+	// the controller gateway (service path) instead of writing shared/*/meta.json.
+	setIfNonEmpty("AGENTTEAMS_KERNEL_TASKFORGE", os.Getenv("AGENTTEAMS_KERNEL_TASKFORGE"))
 	setIfNonEmpty("AGENTTEAMS_AI_GATEWAY_URL", c.WorkerEnv.AIGatewayURL)
 	setIfNonEmpty("AGENTTEAMS_FS_ENDPOINT", c.WorkerEnv.FSEndpoint)
 	setIfNonEmpty("AGENTTEAMS_FS_BUCKET", c.WorkerEnv.FSBucket)

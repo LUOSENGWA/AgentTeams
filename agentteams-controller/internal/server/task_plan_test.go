@@ -187,7 +187,7 @@ func TestTaskPlanStoresWholeDAGAndDispatchesOnlyReadyNodes(t *testing.T) {
 		t.Fatalf("retry duplicated room or plan: %d %s rooms=%d", retry.Code, retry.Body.String(), mx.creates)
 	}
 	for _, room := range mx.rooms {
-		if room.Name != "TASK：main" {
+		if room.Name != "任务：Original title · main" {
 			t.Fatalf("task room lost its visible task identity: %s", room.Name)
 		}
 	}
@@ -823,5 +823,31 @@ func assertPlannedTaskWaiting(t *testing.T, store *ossfake.Memory, key string) {
 	var child map[string]any
 	if err != nil || json.Unmarshal(data, &child) != nil || child["status"] != "planned" || child["task_notifications"] != nil || child["execution"] != nil || child["assignment_id"] != nil {
 		t.Fatalf("future task missing or activated before prerequisites: %s %v", data, err)
+	}
+}
+
+// A stage that never recorded an execution.checkpoint cannot satisfy the
+// "stage result before its files" ordering contract. Holding its notification
+// used to be unbounded and silent: status stayed queued, native_id empty and no
+// error or Matrix post was produced (the live pi-squad4 qa handoff was lost
+// this way). Only a stage that actually publishes a result checkpoint may hold
+// the chain.
+func TestTaskPublicationGateDoesNotWaitOnStagesWithoutAResultCheckpoint(t *testing.T) {
+	h, store, _, _ := taskPlanFixture(t)
+	main := map[string]any{"task_plan": map[string]any{"request": map[string]any{"overview": "verified plan"}}, "tasks": []any{
+		map[string]any{"task_id": "dev", "status": "completed"},
+		map[string]any{"task_id": "qa", "depends_on": []string{"dev"}, "status": "assigned"},
+	}}
+	// R1-shaped dependency document: the service row reconstruction carries no
+	// execution.checkpoint residual and the runtime never wrote one.
+	putTask(store, "teams/alpha/shared/tasks/dev/meta.json", map[string]any{"task_id": "dev", "status": "completed", "main_task_id": "main"})
+	for _, e := range []coordinationEvent{
+		{Kind: "task_assigned", MainTaskID: "main", StorageTeam: "alpha", TaskID: "qa"},
+		{Kind: "task_submitted", MainTaskID: "main", StorageTeam: "alpha", TaskID: "dev"},
+	} {
+		pending, err := h.coordination.taskResultPublicationPending(t.Context(), e, main, nil)
+		if err != nil || pending {
+			t.Fatalf("%s held on a stage without a result checkpoint: pending=%v err=%v", e.Kind, pending, err)
+		}
 	}
 }
