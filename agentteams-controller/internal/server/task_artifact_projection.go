@@ -98,3 +98,76 @@ func (h *CoordinationHandler) projectFinalArtifacts(ctx context.Context, e coord
 	}
 	return nil
 }
+
+// Publish declared stage outputs as native Matrix attachments, related to the
+// actual business result. No filename parsing or Dashboard-only card synthesis.
+func (h *CoordinationHandler) projectStageArtifacts(ctx context.Context, e coordinationEvent, main map[string]any, d *coordinationDelivery, persist func() error) error {
+	for _, id := range taskRoomStageIDs(e, main) {
+		if !isSafeTaskID(id) {
+			return fmt.Errorf("invalid artifact source Task")
+		}
+		stage, err := h.readTaskDocument(ctx, e.StorageTeam, id)
+		if err != nil || stage["main_task_id"] != e.MainTaskID || stage["task_id"] != id {
+			return fmt.Errorf("artifact source Task changed")
+		}
+		if _, present := stage["task_submission"]; !present {
+			// No command record, no declared stage attachments: the R1 service
+			// backend reconstructs a task document from the service row and does
+			// not synthesize the submission residual, so an absent record means
+			// "nothing declared to publish" rather than a corrupt document.
+			// Blocking here turned every dependent handoff on such a stack red.
+			continue
+		}
+		var submission taskSubmission
+		encoded, _ := json.Marshal(stage["task_submission"])
+		if json.Unmarshal(encoded, &submission) != nil || submission.ID == "" || submission.ID != stage["submission_id"] {
+			return fmt.Errorf("artifact submission unavailable")
+		}
+		if len(submission.Request.Artifacts) == 0 {
+			continue
+		}
+		checkpoint := coordinationMap(coordinationMap(stage, "execution"), "checkpoint")
+		parent := coordinationString(checkpoint, "reply_event")
+		if checkpoint["delivery"] != "delivered" || !strings.HasPrefix(parent, "$") {
+			return fmt.Errorf("stage result must precede its files")
+		}
+		worker, err := h.worker(ctx, coordinationString(stage, "assigned_to"))
+		if err != nil {
+			return err
+		}
+		target := e
+		target.RecipientKind, target.RecipientName = authpkg.RoleWorker, worker.Name
+		target.RequesterRoute = map[string]any{"target_session": e.RoomID}
+		var index taskFileIndex
+		encoded, _ = json.Marshal(stage["task_files"])
+		if json.Unmarshal(encoded, &index) != nil {
+			return fmt.Errorf("stage artifact manifest unavailable")
+		}
+		if d.ArtifactEvents == nil {
+			d.ArtifactEvents = map[string]string{}
+		}
+		for _, ref := range submission.Request.Artifacts {
+			cache := "stage:" + id + ":" + ref
+			if d.ArtifactEvents[cache] != "" {
+				continue
+			}
+			file, ok := index.Artifacts[ref]
+			if !ok || file.ArtifactID != ref || file.Kind != "output" {
+				return fmt.Errorf("stage artifact identity unavailable")
+			}
+			identity, _ := json.Marshal([]string{e.StorageTeam, e.RoomID, worker.Name, id, submission.ID, ref, file.Version})
+			digest := sha256.Sum256(identity)
+			// Stable across fanout notifications as well as queue retries.
+			txn := "task-file-" + hex.EncodeToString(digest[:])
+			event, err := h.projectArtifact(ctx, target, taskFinalArtifact{TaskID: id, publishedTaskFile: file}, parent, txn)
+			if err != nil || event == "" {
+				return fmt.Errorf("stage artifact projection unavailable")
+			}
+			d.ArtifactEvents[cache] = event
+			if err := persist(); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
