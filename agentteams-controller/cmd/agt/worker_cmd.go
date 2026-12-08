@@ -275,6 +275,11 @@ Worker name is read from --name, AGENTTEAMS_WORKER_CR_NAME, or AGENTTEAMS_WORKER
 			}
 
 			heartbeat := cmd.Flags().Changed("heartbeat") || cmd.Flags().Changed("interval")
+			matrixSyncReady, _ := cmd.Flags().GetBool("matrix-sync-ready")
+			var body any
+			if matrixSyncReady {
+				body = map[string]any{"matrixSyncReady": true, "processId": os.Getenv("AGENTTEAMS_PROCESS_ID")}
+			}
 
 			client := NewAPIClient()
 			path := "/api/v1/workers/" + name + "/ready"
@@ -284,14 +289,13 @@ Worker name is read from --name, AGENTTEAMS_WORKER_CR_NAME, or AGENTTEAMS_WORKER
 
 			var runtimeReport any
 			if os.Getenv("AGENTTEAMS_WORKER_SKILL_HOT_RELOAD") == "1" && os.Getenv("AGENTTEAMS_AGENT_ROLE") != "manager" {
-				runtimeReport = map[string]bool{"skillHotReload": true}
+				runtimeReport = map[string]any{"skillHotReload": true}
 			}
 
 			// Initial ready report with retries
 			var lastErr error
 			for attempt := 1; attempt <= 5; attempt++ {
-				if err := client.DoJSON("POST", path, runtimeReport, nil); err != nil {
-					lastErr = err
+				if err := client.DoJSON("POST", path, mergeRuntimeReportPayloads(body, runtimeReport), nil); err != nil {					lastErr = err
 					fmt.Fprintf(os.Stderr, "report-ready attempt %d/5 failed: %v\n", attempt, err)
 					time.Sleep(time.Duration(attempt) * 2 * time.Second)
 					// Re-read token on retry (projected tokens may rotate)
@@ -313,8 +317,7 @@ Worker name is read from --name, AGENTTEAMS_WORKER_CR_NAME, or AGENTTEAMS_WORKER
 			// Heartbeat loop
 			for {
 				time.Sleep(interval)
-				if err := client.DoJSON("POST", path, runtimeReport, nil); err != nil {
-					fmt.Fprintf(os.Stderr, "heartbeat failed: %v (will retry)\n", err)
+				if err := client.DoJSON("POST", path, mergeRuntimeReportPayloads(body, runtimeReport), nil); err != nil {					fmt.Fprintf(os.Stderr, "heartbeat failed: %v (will retry)\n", err)
 					// Re-read token on failure (may have rotated)
 					client = NewAPIClient()
 				}
@@ -324,6 +327,7 @@ Worker name is read from --name, AGENTTEAMS_WORKER_CR_NAME, or AGENTTEAMS_WORKER
 
 	cmd.Flags().StringVar(&name, "name", "", "Worker name (default: AGENTTEAMS_WORKER_CR_NAME or AGENTTEAMS_WORKER_NAME env)")
 	cmd.Flags().Bool("heartbeat", false, "Send periodic heartbeat after initial ready report")
+	cmd.Flags().Bool("matrix-sync-ready", false, "Include matrixSyncReady=true in the ready report (requires AGENTTEAMS_PROCESS_ID)")
 	cmd.Flags().DurationVar(&interval, "interval", 60*time.Second, "Heartbeat interval (requires --heartbeat)")
 	return cmd
 }
@@ -335,4 +339,21 @@ Worker name is read from --name, AGENTTEAMS_WORKER_CR_NAME, or AGENTTEAMS_WORKER
 type lifecycleResp struct {
 	Name  string `json:"name"`
 	Phase string `json:"phase"`
+}
+
+func mergeRuntimeReportPayloads(payloads ...any) any {
+	merged := map[string]any{}
+	for _, payload := range payloads {
+		fields, ok := payload.(map[string]any)
+		if !ok {
+			continue
+		}
+		for key, value := range fields {
+			merged[key] = value
+		}
+	}
+	if len(merged) == 0 {
+		return nil
+	}
+	return merged
 }
