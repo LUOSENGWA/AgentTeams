@@ -222,12 +222,13 @@ func TestWriteProviderRejected(t *testing.T) {
 	}
 }
 
-func TestSurfaceCarriesNoModelFields(t *testing.T) {
-	// v4: the model binding moved to the Worker model field (model config card /
-	// PUT /workers/{name}); runtime config must not duplicate it.
+func TestSurfaceCarriesOnlyGatewayEndpoint(t *testing.T) {
+	// v5: the model id stays a Worker field, but the gateway endpoint is a real
+	// runtime.yaml lever consumed by the Pi entrypoint, so it is declared here.
 	surface := (&Adapter{}).Surface()
-	if keys := surface.Keys(); len(keys) != 0 {
-		t.Fatalf("surface declares %v; model is the worker model field and runtime-native faces are not wired yet", keys)
+	keys := surface.Keys()
+	if len(keys) != 1 || keys[0] != KeyModelBaseURL {
+		t.Fatalf("surface declares %v; want only %s", keys, KeyModelBaseURL)
 	}
 }
 

@@ -43,7 +43,14 @@ func (*Adapter) Surface() runtimeconfig.Surface {
 		// materialises it into models.json during container start. Runtime-
 		// native options (packages/extensions) are managed by their own
 		// channels, so this surface carries no fields until they are wired.
-		SurfaceVersion: "2026-12-12-v4",
-		Faces:          []runtimeconfig.Face{},
+		// v5 (2026-12-13): the gateway endpoint is a real runtime.yaml lever —
+		// the entrypoint writes desired.model.gatewayUrl into models.json — so it
+		// is declared here while the model id stays a Worker field.
+		SurfaceVersion: "2026-12-13-v5",
+		Faces: []runtimeconfig.Face{
+			{ID: "model", Label: "Model gateway", Fields: []runtimeconfig.Field{
+				{Key: KeyModelBaseURL, Label: "Gateway base URL", Type: "string", Applies: runtimeconfig.AppliesRestart, Class: runtimeconfig.ClassDefinition},
+			}},
+		},
 	}
 }

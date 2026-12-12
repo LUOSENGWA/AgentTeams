@@ -224,14 +224,18 @@ func TestWriteProviderRejected(t *testing.T) {
 	}
 }
 
-func TestSurfaceCarriesNoModelFields(t *testing.T) {
-	// v5: the model binding is the Worker model field (model config card /
-	// PUT /workers/{name}); runtime config must not duplicate it.
+func TestSurfaceCarriesOnlyGatewayEndpoint(t *testing.T) {
+	// v6: the model id stays a Worker field, but the gateway endpoint is a real
+	// runtime.yaml lever consumed by the worker bridge.
 	surface := (&Adapter{}).Surface()
+	var modelKeys []string
 	for _, key := range surface.Keys() {
 		if strings.HasPrefix(key, "model.") {
-			t.Fatalf("surface still declares the model binding: %v", surface.Keys())
+			modelKeys = append(modelKeys, key)
 		}
+	}
+	if len(modelKeys) != 1 || modelKeys[0] != KeyModelBaseURL {
+		t.Fatalf("model.* surface keys = %v; want only %s", modelKeys, KeyModelBaseURL)
 	}
 	for _, want := range []string{KeyPromptIdentity, KeyPromptSoul, KeyPromptAgents} {
 		if _, ok := surface.Field(want); !ok {

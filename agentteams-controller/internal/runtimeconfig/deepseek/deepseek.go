@@ -48,8 +48,13 @@ func (*Adapter) Surface() runtimeconfig.Surface {
 		// the next reconcile keeps them. runtime.yaml is materialised only at
 		// container start, hence applies=restart for every field. The model
 		// binding stays the Worker model field (v4 decision).
-		SurfaceVersion: "2026-12-12-v5",
+		// v6 (2026-12-13): the gateway endpoint is a runtime.yaml lever consumed
+		// by the worker bridge; the model id stays a Worker field.
+		SurfaceVersion: "2026-12-13-v6",
 		Faces: []runtimeconfig.Face{
+			{ID: "model", Label: "Model gateway", Fields: []runtimeconfig.Field{
+				{Key: KeyModelBaseURL, Label: "Gateway base URL", Type: "string", Applies: runtimeconfig.AppliesRestart, Class: runtimeconfig.ClassDefinition},
+			}},
 			{ID: "prompt", Label: "Prompt", Fields: []runtimeconfig.Field{
 				{Key: KeyPromptIdentity, Type: "string", Applies: runtimeconfig.AppliesRestart, Class: runtimeconfig.ClassDefinition},
 				{Key: KeyPromptSoul, Type: "string", Applies: runtimeconfig.AppliesRestart, Class: runtimeconfig.ClassDefinition},
