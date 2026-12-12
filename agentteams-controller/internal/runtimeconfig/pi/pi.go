@@ -46,10 +46,16 @@ func (*Adapter) Surface() runtimeconfig.Surface {
 		// v5 (2026-12-13): the gateway endpoint is a real runtime.yaml lever —
 		// the entrypoint writes desired.model.gatewayUrl into models.json — so it
 		// is declared here while the model id stays a Worker field.
-		SurfaceVersion: "2026-12-13-v5",
+		SurfaceVersion: "2026-12-13-v6",
 		Faces: []runtimeconfig.Face{
 			{ID: "model", Label: "Model gateway", Fields: []runtimeconfig.Field{
 				{Key: KeyModelBaseURL, Label: "Gateway base URL", Type: "string", Applies: runtimeconfig.AppliesRestart, Class: runtimeconfig.ClassDefinition},
+			}},
+			{ID: "runtime", Label: "Runtime limits", Fields: []runtimeconfig.Field{
+				{Key: KeyRuntimeMaxRoomProcesses, Label: "Max room processes", Type: "int", Default: 16, Unit: "processes", Applies: runtimeconfig.AppliesRestart},
+				{Key: KeyRuntimeIdleReapMinutes, Label: "Idle reap minutes", Type: "int", Default: 30, Unit: "min", Applies: runtimeconfig.AppliesRestart},
+				{Key: KeyRuntimeTurnTimeoutSeconds, Label: "Turn timeout seconds", Type: "int", Default: 1800, Unit: "s", Applies: runtimeconfig.AppliesRestart},
+				{Key: KeyRuntimeMirrorIntervalSeconds, Label: "Mirror interval seconds", Type: "int", Default: 60, Unit: "s", Applies: runtimeconfig.AppliesRestart},
 			}},
 		},
 	}

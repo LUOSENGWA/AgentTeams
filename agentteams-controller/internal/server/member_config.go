@@ -38,6 +38,7 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -695,6 +696,40 @@ func (h *MemberConfigHandler) mirrorHeadlessRuntimeConfig(ctx context.Context, w
 			}
 		}
 	}
+	// Pi runtime limits: the bridge environment is the durable carrier (the
+	// bridge also reads desired.pi from runtime.yaml at start; the env entries
+	// survive a reconcile that re-renders the document from the Worker spec).
+	if runtime == backend.RuntimePI {
+		limits := []struct {
+			env     string
+			key     string
+			minimum int
+		}{
+			{"AGENTTEAMS_PI_MAX_ROOM_PROCESSES", "maxRoomProcesses", 1},
+			{"AGENTTEAMS_PI_IDLE_REAP_MINUTES", "idleReapMinutes", 1},
+			{"AGENTTEAMS_PI_TURN_TIMEOUT_SECONDS", "turnTimeoutSeconds", 60},
+			{"AGENTTEAMS_PI_MIRROR_INTERVAL_SECONDS", "mirrorIntervalSeconds", 5},
+		}
+		env := worker.Spec.Env
+		if env == nil {
+			env = map[string]string{}
+		}
+		for _, limit := range limits {
+			number, ok := nestedConfigNumber(st.Values, "runtime", limit.key)
+			if !ok {
+				continue
+			}
+			if number < limit.minimum {
+				number = limit.minimum
+			}
+			value := strconv.Itoa(number)
+			if env[limit.env] != value {
+				env[limit.env] = value
+				changed = true
+			}
+		}
+		worker.Spec.Env = env
+	}
 	payload, err := json.Marshal(configPendingRestart{
 		Keys: mergePendingRestartKeys(nil, pending),
 		At:   time.Now().UTC().Format(time.RFC3339),
@@ -728,6 +763,29 @@ func nestedConfigString(values map[string]any, path ...string) string {
 	}
 	s, _ := current.(string)
 	return strings.TrimSpace(s)
+}
+
+// nestedConfigNumber resolves an integer at a dotted path inside the projected
+// values map (JSON decoding yields float64; YAML ints stay int).
+func nestedConfigNumber(values map[string]any, path ...string) (int, bool) {
+	var current any = values
+	for _, segment := range path {
+		m, ok := current.(map[string]any)
+		if !ok {
+			return 0, false
+		}
+		current = m[segment]
+	}
+	switch v := current.(type) {
+	case int:
+		return v, true
+	case int64:
+		return int(v), true
+	case float64:
+		return int(v), true
+	default:
+		return 0, false
+	}
 }
 
 // configPatchString resolves a dotted key from the submitted patch (dotted or

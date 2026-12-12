@@ -38,6 +38,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"reflect"
 	"regexp"
@@ -58,6 +59,12 @@ const (
 	KeyModelModel    = "model.model"
 	KeyModelBaseURL  = "model.baseUrl"
 	KeyMCPServers    = "mcp.servers"
+
+	// v6 runtime limits consumed by the Matrix bridge at worker start.
+	KeyRuntimeMaxRoomProcesses      = "runtime.maxRoomProcesses"
+	KeyRuntimeIdleReapMinutes       = "runtime.idleReapMinutes"
+	KeyRuntimeTurnTimeoutSeconds    = "runtime.turnTimeoutSeconds"
+	KeyRuntimeMirrorIntervalSeconds = "runtime.mirrorIntervalSeconds"
 )
 
 // ConfigManager reads and writes a Pi worker's runtime.yaml projection in
@@ -371,6 +378,37 @@ func collectLeaves(surface runtimeconfig.Surface, prefix string, doc map[string]
 	return out
 }
 
+// applyRuntimeLimit writes one integer runtime limit under desired.pi with a
+// bounded range; the bridge applies it over the environment default at start.
+func applyRuntimeLimit(doc map[string]any, path string, value any, minimum, maximum int) (bool, string, error) {
+	number, ok := numericValue(value)
+	if !ok {
+		return false, "", fmt.Errorf("must be an integer")
+	}
+	if number < minimum || number > maximum {
+		return false, "", fmt.Errorf("must be between %d and %d", minimum, maximum)
+	}
+	setPath(doc, path, number)
+	return true, "", nil
+}
+
+// numericValue accepts the JSON decoder's float64 and the YAML reader's int.
+func numericValue(value any) (int, bool) {
+	switch v := value.(type) {
+	case int:
+		return v, true
+	case int64:
+		return int(v), true
+	case float64:
+		if v != math.Trunc(v) {
+			return 0, false
+		}
+		return int(v), true
+	default:
+		return 0, false
+	}
+}
+
 // applyKey merges one submitted key into the document. For declared but
 // non-writable keys it returns the UnsupportedKey reason instead; nothing is
 // guessed.
@@ -397,6 +435,14 @@ func applyKey(doc map[string]any, key string, value any) (bool, string, error) {
 		}
 		setPath(doc, "desired.mcpServers", servers)
 		return true, "", nil
+	case KeyRuntimeMaxRoomProcesses:
+		return applyRuntimeLimit(doc, "desired.pi.maxRoomProcesses", value, 1, 64)
+	case KeyRuntimeIdleReapMinutes:
+		return applyRuntimeLimit(doc, "desired.pi.idleReapMinutes", value, 1, 1440)
+	case KeyRuntimeTurnTimeoutSeconds:
+		return applyRuntimeLimit(doc, "desired.pi.turnTimeoutSeconds", value, 60, 86400)
+	case KeyRuntimeMirrorIntervalSeconds:
+		return applyRuntimeLimit(doc, "desired.pi.mirrorIntervalSeconds", value, 5, 3600)
 	case KeyModelProvider:
 		return false, "managed members are always projected with the gateway provider id agentteams-gateway; the AI route resolves the provider from the Worker spec", nil
 	default:
@@ -426,6 +472,17 @@ func projectValues(doc map[string]any) map[string]any {
 	}
 	if len(model) > 0 {
 		values["model"] = model
+	}
+	if pi, ok := desired["pi"].(map[string]any); ok {
+		runtime := map[string]any{}
+		for _, key := range []string{"maxRoomProcesses", "idleReapMinutes", "turnTimeoutSeconds", "mirrorIntervalSeconds"} {
+			if number, ok := numericValue(pi[key]); ok {
+				runtime[key] = number
+			}
+		}
+		if len(runtime) > 0 {
+			values["runtime"] = runtime
+		}
 	}
 	return values
 }

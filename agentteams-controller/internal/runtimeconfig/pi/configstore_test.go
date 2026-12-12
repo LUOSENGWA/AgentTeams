@@ -222,13 +222,46 @@ func TestWriteProviderRejected(t *testing.T) {
 	}
 }
 
-func TestSurfaceCarriesOnlyGatewayEndpoint(t *testing.T) {
-	// v5: the model id stays a Worker field, but the gateway endpoint is a real
-	// runtime.yaml lever consumed by the Pi entrypoint, so it is declared here.
+func TestSurfaceDeclaresRuntimeConfig(t *testing.T) {
+	// v6: the model id stays a Worker field; the gateway endpoint and the four
+	// runtime limits are runtime.yaml levers consumed by the image at start.
 	surface := (&Adapter{}).Surface()
+	want := []string{
+		KeyModelBaseURL,
+		KeyRuntimeMaxRoomProcesses,
+		KeyRuntimeIdleReapMinutes,
+		KeyRuntimeTurnTimeoutSeconds,
+		KeyRuntimeMirrorIntervalSeconds,
+	}
 	keys := surface.Keys()
-	if len(keys) != 1 || keys[0] != KeyModelBaseURL {
-		t.Fatalf("surface declares %v; want only %s", keys, KeyModelBaseURL)
+	if len(keys) != len(want) {
+		t.Fatalf("surface declares %v; want %v", keys, want)
+	}
+	for _, key := range want {
+		field, ok := surface.Field(key)
+		if !ok {
+			t.Fatalf("surface is missing %s (keys=%v)", key, keys)
+		}
+		if field.Applies != rc.AppliesRestart {
+			t.Fatalf("%s applies = %q; want restart", key, field.Applies)
+		}
+	}
+}
+
+func TestApplyRuntimeLimits(t *testing.T) {
+	doc := map[string]any{}
+	if ok, reason, err := applyKey(doc, KeyRuntimeMaxRoomProcesses, float64(8)); err != nil || !ok || reason != "" {
+		t.Fatalf("applyKey maxRoomProcesses = %v %q %v", ok, reason, err)
+	}
+	pi, _ := doc["desired"].(map[string]any)["pi"].(map[string]any)
+	if pi["maxRoomProcesses"] != 8 {
+		t.Fatalf("maxRoomProcesses = %v; want 8", pi["maxRoomProcesses"])
+	}
+	if _, _, err := applyKey(doc, KeyRuntimeTurnTimeoutSeconds, 30); err == nil {
+		t.Fatal("turnTimeoutSeconds below the minimum must be rejected")
+	}
+	if _, _, err := applyKey(doc, KeyRuntimeMirrorIntervalSeconds, "30"); err == nil {
+		t.Fatal("non-integer mirrorIntervalSeconds must be rejected")
 	}
 }
 
