@@ -14,14 +14,14 @@ import (
 // The controller history endpoint reads from this table via the service-plane
 // read API (C① new feature, PROJECT-P1-HISTORY-20261209.md).
 type ProjectHistorySnapshot struct {
-	SnapshotID  int64
-	ProjectUID  string
-	EventType   string
-	ActorType   string
-	ActorID     string
-	State       map[string]any
-	Detail      map[string]any
-	CreatedAt   time.Time
+	SnapshotID int64
+	ProjectUID string
+	EventType  string
+	ActorType  string
+	ActorID    string
+	State      map[string]any
+	Detail     map[string]any
+	CreatedAt  time.Time
 }
 
 // ErrHistoryNotFound marks a missing history snapshot.

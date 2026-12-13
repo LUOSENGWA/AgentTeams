@@ -330,6 +330,7 @@ func (c *Client) GetProjectHistory(ctx context.Context, cl Claims, projectUID st
 	}
 	return c.readJSON(ctx, cl, "/internal/v1/projects/"+url.PathEscape(projectUID)+"/history", nil)
 }
+
 // ListProjectTasks reads the service task rows for one project (
 // workflow cutover: assignee enrichment and the includeTasks payload).
 func (c *Client) ListProjectTasks(ctx context.Context, cl Claims, projectUID string) ([]byte, error) {

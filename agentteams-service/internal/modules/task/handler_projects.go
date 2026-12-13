@@ -506,7 +506,6 @@ func (h *Handler) projectAction(w http.ResponseWriter, r *http.Request, action s
 	writeJSON(w, http.StatusOK, toProjectView(p))
 }
 
-
 // getProjectHistory serves GET /projects/{uid}/history (C① new feature).
 // Returns the project lifecycle snapshot list (newest first). Pre-feature
 // projects have zero snapshots = honest empty list, not 404.
@@ -522,13 +521,13 @@ func (h *Handler) getProjectHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	type historyView struct {
-		SnapshotID  int64         `json:"snapshot_id"`
-		EventType   string        `json:"event_type"`
-		ActorType   string        `json:"actor_type"`
-		ActorID     string        `json:"actor_id"`
-		State       map[string]any `json:"state"`
-		Detail      map[string]any `json:"detail,omitempty"`
-		CreatedAt   string        `json:"created_at"`
+		SnapshotID int64          `json:"snapshot_id"`
+		EventType  string         `json:"event_type"`
+		ActorType  string         `json:"actor_type"`
+		ActorID    string         `json:"actor_id"`
+		State      map[string]any `json:"state"`
+		Detail     map[string]any `json:"detail,omitempty"`
+		CreatedAt  string         `json:"created_at"`
 	}
 	views := make([]historyView, 0, len(snapshots))
 	for _, s := range snapshots {

@@ -240,7 +240,8 @@ type TaskForgeReader interface {
 	// new feature). A 200 (including an honest empty list) is authoritative;
 	// any error means the service did not answer and the caller falls back to
 	// the legacy OSS history/ directory.
-	GetProjectHistory(ctx context.Context, projectUID string) ([]byte, error)}
+	GetProjectHistory(ctx context.Context, projectUID string) ([]byte, error)
+}
 
 // SetTaskForgeReader installs the Meta-cutover reader (nil disables
 // it). claimsAudience scopes the v1 claims derived from the caller.
