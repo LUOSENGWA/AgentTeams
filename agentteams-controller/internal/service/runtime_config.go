@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -29,6 +30,64 @@ const (
 	// "deepseek") and make the worker fail its base-URL readback.
 	runtimeGatewayProviderID = "agentteams-gateway"
 )
+
+// runtimeEnvInt reads a positive integer mirrored into the Worker env by the
+// runtime-config mirror. Zero means unset; malformed values are treated as
+// unset so a corrupt env entry cannot fail a whole deploy.
+func runtimeEnvInt(env map[string]string, key string) int {
+	raw := strings.TrimSpace(env[key])
+	if raw == "" {
+		return 0
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
+}
+
+// normalizeDSHWire maps the historical surface values onto the canonical DSH
+// model API families consumed by the adapter patch:
+//
+//	openai-responses   -> Responses API (llm-pi-ai path)
+//	openai-completions -> chat-completions (llm-deepseek path)
+//
+// Legacy persisted values (agentteams-gateway / deepseek-official) are read as
+// chat-completions until re-written; they never select the responses branch.
+func normalizeDSHWire(raw string) string {
+	switch strings.TrimSpace(raw) {
+	case "openai-responses":
+		return "openai-responses"
+	case "", "agentteams-gateway", "deepseek-official", "openai-completions":
+		return "openai-completions"
+	default:
+		return "openai-completions"
+	}
+}
+
+// preserveRuntimeNativeFields carries runtime-native values that a reconcile
+// cannot reconstruct from the Worker spec alone. The Worker env mirror is the
+// first fallback; this merge covers values written before the mirror existed
+// (and Pi's model.wire, which has no env mirror).
+func preserveRuntimeNativeFields(previous, next *memberRuntimeConfigDocument) {
+	if previous == nil || next == nil {
+		return
+	}
+	if next.Desired.Model != nil && previous.Desired.Model != nil {
+		if next.Desired.Model.MaxTokens == 0 {
+			next.Desired.Model.MaxTokens = previous.Desired.Model.MaxTokens
+		}
+		if next.Desired.Model.Wire == "" {
+			next.Desired.Model.Wire = previous.Desired.Model.Wire
+		}
+	}
+	if next.Desired.Runtime == nil {
+		next.Desired.Runtime = previous.Desired.Runtime
+	}
+	if next.Desired.PI == nil {
+		next.Desired.PI = previous.Desired.PI
+	}
+}
 
 func memberRuntimeConfigObjectKey(runtimeName string) string {
 	return fmt.Sprintf("agents/%s/runtime/runtime.yaml", runtimeName)
@@ -86,6 +145,7 @@ func preserveRuntimeConfigGeneration(ctx context.Context, store oss.StorageClien
 	if err := yaml.Unmarshal(data, &previous); err != nil {
 		return false, err
 	}
+	preserveRuntimeNativeFields(&previous, doc)
 	oldGeneration := previous.Metadata.Generation
 	old, next := previous, *doc
 	old.Metadata, next.Metadata = memberRuntimeConfigMetadata{}, memberRuntimeConfigMetadata{}
@@ -189,6 +249,8 @@ type memberRuntimeConfigDesired struct {
 	PromptSource       string                            `json:"promptSource,omitempty"`
 	ApprovalMode       string                            `json:"approvalMode,omitempty"`
 	Model              *memberRuntimeConfigModel         `json:"model,omitempty"`
+	Runtime            *memberRuntimeConfigRuntime       `json:"runtime,omitempty"`
+	PI                 *memberRuntimeConfigPI            `json:"pi,omitempty"`
 	SubagentModel      *memberRuntimeConfigModel         `json:"subagentModel,omitempty"`
 	AgentPackage       *memberRuntimeConfigAgentPackage  `json:"agentPackage,omitempty"`
 	InlineConfig       *memberRuntimeConfigInlineConfig  `json:"inlineConfig,omitempty"`
@@ -216,6 +278,27 @@ type memberRuntimeConfigModel struct {
 	GatewayURL string   `json:"gatewayUrl,omitempty"`
 	GatewayKey string   `json:"gatewayKey,omitempty"`
 	Input      []string `json:"input,omitempty"` // model input modalities, e.g. ["text", "image"]
+	// MaxTokens is the output budget consumed by the runtime adapter; it is
+	// declared by the runtime surface and must survive reconcile re-renders.
+	MaxTokens int `json:"maxTokens,omitempty"`
+	// Wire is the model API family declared by the runtime surface. The
+	// canonical values are openai-completions / openai-responses; adapters
+	// branch on the responses value.
+	Wire string `json:"wire,omitempty"`
+}
+
+// memberRuntimeConfigRuntime carries DSH runtime limits into runtime.yaml.
+type memberRuntimeConfigRuntime struct {
+	TurnTimeoutSeconds int `json:"turnTimeoutSeconds,omitempty"`
+}
+
+// memberRuntimeConfigPI carries Pi bridge limits into runtime.yaml. The Pi
+// bridge reads these at startup; mirrors to Worker env keep them durable.
+type memberRuntimeConfigPI struct {
+	MaxRoomProcesses       int `json:"maxRoomProcesses,omitempty"`
+	IdleReapMinutes        int `json:"idleReapMinutes,omitempty"`
+	TurnTimeoutSeconds     int `json:"turnTimeoutSeconds,omitempty"`
+	MirrorIntervalSeconds  int `json:"mirrorIntervalSeconds,omitempty"`
 }
 
 type memberRuntimeConfigAgentPackage struct {
@@ -517,6 +600,30 @@ func (d *Deployer) memberRuntimeConfigDocument(req MemberRuntimeConfigDeployRequ
 			GatewayURL: gatewayURL,
 			GatewayKey: strings.TrimSpace(req.GatewayKey),
 			Input:      d.agentConfig.ResolveModelInput(req.Spec.Model),
+		}
+		if maxTokens := runtimeEnvInt(req.Spec.Env, "AGENTTEAMS_MODEL_MAX_TOKENS"); maxTokens > 0 {
+			desired.Model.MaxTokens = maxTokens
+		}
+		if runtime == backend.RuntimeDeepSeekHarness {
+			if rawWire := strings.TrimSpace(req.Spec.Env["DSH_MODEL_API"]); rawWire != "" {
+				desired.Model.Wire = normalizeDSHWire(rawWire)
+			}
+		}
+	}
+	if runtime == backend.RuntimeDeepSeekHarness {
+		if timeout := runtimeEnvInt(req.Spec.Env, "AGENTTEAMS_DSH_TASK_TIMEOUT_SECONDS"); timeout > 0 {
+			desired.Runtime = &memberRuntimeConfigRuntime{TurnTimeoutSeconds: timeout}
+		}
+	}
+	if runtime == backend.RuntimePI {
+		pi := &memberRuntimeConfigPI{
+			MaxRoomProcesses:      runtimeEnvInt(req.Spec.Env, "AGENTTEAMS_PI_MAX_ROOM_PROCESSES"),
+			IdleReapMinutes:       runtimeEnvInt(req.Spec.Env, "AGENTTEAMS_PI_IDLE_REAP_MINUTES"),
+			TurnTimeoutSeconds:    runtimeEnvInt(req.Spec.Env, "AGENTTEAMS_PI_TURN_TIMEOUT_SECONDS"),
+			MirrorIntervalSeconds: runtimeEnvInt(req.Spec.Env, "AGENTTEAMS_PI_MIRROR_INTERVAL_SECONDS"),
+		}
+		if pi.MaxRoomProcesses > 0 || pi.IdleReapMinutes > 0 || pi.TurnTimeoutSeconds > 0 || pi.MirrorIntervalSeconds > 0 {
+			desired.PI = pi
 		}
 	}
 	// Subagent model: callers pass the resolved value (worker value wins

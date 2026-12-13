@@ -420,10 +420,7 @@ func applyKey(doc map[string]any, key string, value any) (bool, string, error) {
 		if !ok {
 			return false, "", fmt.Errorf("must be a string")
 		}
-		s = strings.TrimSpace(s)
-		if s != "agentteams-gateway" && s != "deepseek-official" {
-			return false, "", fmt.Errorf("must be one of agentteams-gateway, deepseek-official")
-		}
+		s = normalizeModelWire(s)
 		setPath(doc, "desired.model.wire", s)
 		return true, "", nil
 	case KeyPromptIdentity, KeyPromptSoul, KeyPromptAgents:
@@ -485,7 +482,7 @@ func projectValues(doc map[string]any) map[string]any {
 			model["maxTokens"] = v
 		}
 		if v, ok := m["wire"].(string); ok && v != "" {
-			model["wire"] = v
+			model["wire"] = normalizeModelWire(v)
 		}
 	}
 	if len(model) > 0 {
@@ -806,4 +803,19 @@ func valueAt(values map[string]any, key string) any {
 		}
 	}
 	return cur
+}
+
+// normalizeModelWire maps legacy persisted surface values to the canonical
+// DSH model API families consumed by the adapter patch. Legacy values are
+// accepted on write so old clients cannot brick a config; reads also project
+// the canonical value.
+func normalizeModelWire(raw string) string {
+	switch strings.TrimSpace(raw) {
+	case "openai-responses":
+		return "openai-responses"
+	case "", "openai-completions", "agentteams-gateway", "deepseek-official":
+		return "openai-completions"
+	default:
+		return "openai-completions"
+	}
 }

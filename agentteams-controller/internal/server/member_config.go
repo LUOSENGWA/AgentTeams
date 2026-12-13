@@ -748,10 +748,7 @@ func (h *MemberConfigHandler) mirrorHeadlessRuntimeConfig(ctx context.Context, w
 			env["AGENTTEAMS_MODEL_MAX_TOKENS"] = maxTokensValue
 			changed = true
 		}
-		wire := nestedConfigString(st.Values, "model", "wire")
-		if wire == "" {
-			wire = "agentteams-gateway"
-		}
+		wire := normalizeDSHModelWire(nestedConfigString(st.Values, "model", "wire"))
 		if env["DSH_MODEL_API"] != wire {
 			env["DSH_MODEL_API"] = wire
 			changed = true
@@ -1108,4 +1105,16 @@ func configPatchBool(patch map[string]any, dotted string) (bool, bool) {
 	}
 	v, ok := current.(bool)
 	return v, ok
+}
+
+// normalizeDSHModelWire maps the canonical wire family onto the env value the
+// DSH adapter patch compares against: openai-responses selects the Responses
+// path; every completions/legacy value selects chat-completions.
+func normalizeDSHModelWire(raw string) string {
+	switch strings.TrimSpace(raw) {
+	case "openai-responses":
+		return "openai-responses"
+	default:
+		return "openai-completions"
+	}
 }

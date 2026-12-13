@@ -49,12 +49,12 @@ func (*Adapter) Surface() runtimeconfig.Surface {
 		// the next reconcile keeps them. runtime.yaml is materialised only at
 		// container start, hence applies=restart for every field. The model
 		// binding stays the Worker model field (v4 decision).
-		SurfaceVersion: "2026-12-13-v11",
+		SurfaceVersion: "2026-12-13-v12",
 		Faces: []runtimeconfig.Face{
 			{ID: "model", Label: "Model gateway", Fields: []runtimeconfig.Field{
 				{Key: KeyModelBaseURL, Label: "Gateway base URL", Type: "string", Applies: runtimeconfig.AppliesRestart, Class: runtimeconfig.ClassDefinition},
 				{Key: KeyModelMaxTokens, Label: "Max output tokens", Type: "int", Default: 16384, Unit: "tokens", Applies: runtimeconfig.AppliesRestart},
-				{Key: KeyModelWire, Label: "Model API wire", Type: "enum", Default: "agentteams-gateway", Enum: []string{"agentteams-gateway", "deepseek-official"}, Applies: runtimeconfig.AppliesRestart},
+				{Key: KeyModelWire, Label: "Model API wire", Type: "enum", Default: "openai-completions", Enum: []string{"openai-completions", "openai-responses"}, Applies: runtimeconfig.AppliesRestart},
 			}},
 			// v10: the bridge kills a hung agent turn after this timeout. The value
 			// travels as Worker env AGENTTEAMS_DSH_TASK_TIMEOUT_SECONDS; the bridge

@@ -106,7 +106,45 @@ func (r *TeamReconciler) Reconcile(ctx context.Context, req reconcile.Request) (
 		}
 	}
 
+	if updated, err := r.backfillLegacyTeamAdmin(ctx, &team); err != nil {
+		return reconcile.Result{}, err
+	} else if updated {
+		logger.Info("backfilled Team admin for legacy Team without spec.admin", "name", team.Name)
+		return reconcile.Result{RequeueAfter: time.Second}, nil
+	}
+
 	return r.reconcileTeamNormal(ctx, &team)
+}
+
+// backfillLegacyTeamAdmin assigns the configured system administrator to a Team
+// created before spec.admin was required. Upgrades from <=1.2.7 carry Teams
+// with workerMembers only; without an admin the leader assistant route cannot
+// be resolved and native task creation fails with "task source or Leader route
+// unavailable". Only the operator-configured system admin is used, never a
+// caller-supplied identity.
+func (r *TeamReconciler) backfillLegacyTeamAdmin(ctx context.Context, t *v1beta1.Team) (bool, error) {
+	if t.Spec.Admin != nil || r.SystemAdminUser == "" {
+		return false, nil
+	}
+	var humans v1beta1.HumanList
+	if err := r.List(ctx, &humans, client.InNamespace(t.Namespace)); err != nil {
+		return false, err
+	}
+	for i := range humans.Items {
+		human := &humans.Items[i]
+		if human.Labels[v1beta1.LabelSystemAdmin] != "true" || human.Spec.PermissionLevel != 1 || human.Status.MatrixUserID == "" {
+			continue
+		}
+		if human.Spec.EffectiveUsername(human.Name) != r.SystemAdminUser && human.Name != r.SystemAdminUser {
+			continue
+		}
+		t.Spec.Admin = &v1beta1.TeamAdminSpec{Name: human.Name, MatrixUserID: human.Status.MatrixUserID}
+		if err := r.Update(ctx, t); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	return false, nil
 }
 
 func (r *TeamReconciler) resolveTeamAdminActor(ctx context.Context, t *v1beta1.Team) (teamAdminActor, error) {

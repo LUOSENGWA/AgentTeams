@@ -9,7 +9,7 @@ import (
 // mirrored Worker spec field, not a runtime.yaml scalar).
 func TestSurfaceDeclaresHeartbeatField(t *testing.T) {
 	surface := New().Surface()
-	if surface.SurfaceVersion != "2026-12-13-v11" {
+	if surface.SurfaceVersion != "2026-12-13-v12" {
 		t.Fatalf("surfaceVersion = %q, want 2026-12-13-v11", surface.SurfaceVersion)
 	}
 	found := false
