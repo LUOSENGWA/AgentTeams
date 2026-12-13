@@ -1,10 +1,15 @@
 package server
 
 import (
+	"bytes"
+	"encoding/json"
+	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskforge"
 )
 
@@ -124,7 +129,12 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 	reg("GET /api/v1/approvals/{id}", authpkg.ActionGet, "task", id)
 	if routesCutover {
 		reg("GET /api/v1/projects", authpkg.ActionList, "project", nil)
-		reg("POST /api/v1/projects", authpkg.ActionCreate, "project", nil)
+		// Project create must not register a runtime room (DM/team/worker)
+		// as the project room. The service owns the create transaction; this
+		// controller guard rejects a declared/actual non-project kind before
+		// the forward. A missing room.meta is allowed for legacy callers;
+		// every new workbench/roomflow room is created with project_room.
+		mux.Handle("POST /api/v1/projects", mw.RequireAuthz(authpkg.ActionCreate, "project", nil)(projectCreateRoomGuard(project, h)))
 		reg("GET /api/v1/projects/{id}", authpkg.ActionGet, "project", id)
 		reg("GET /api/v1/knowledge/scopes", authpkg.ActionList, "knowledge", nil)
 		reg("GET /api/v1/knowledge/{scope}/tree", authpkg.ActionGet, "knowledge", nil)
@@ -243,4 +253,39 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 	reg("GET /api/v1/operations", authpkg.ActionList, "task", nil)
 	reg("GET /api/v1/runner-modules/{name}/modules", authpkg.ActionGet, "runner-module", name)
 	reg("POST /api/v1/runner-modules/{name}/rollback", authpkg.ActionUpdate, "runner-module", name)
+}
+
+// projectCreateRoomGuard verifies a project-create request's room against the
+// Matrix room.meta before the service create transaction. A runtime room
+// (team_room/worker_room/direct_room) is never a project room; a missing
+// room.meta is allowed for legacy callers (migration/backfill owns those).
+func projectCreateRoomGuard(project *ProjectHandler, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+		if err != nil {
+			httputil.WriteError(w, http.StatusBadRequest, "invalid project create request")
+			return
+		}
+		var body struct {
+			ProjectRoomID string `json:"project_room_id"`
+			RoomKind      string `json:"project_room_kind"`
+			Standalone    bool   `json:"standalone"`
+		}
+		if err := json.Unmarshal(raw, &body); err != nil {
+			httputil.WriteError(w, http.StatusBadRequest, "invalid project create request")
+			return
+		}
+		roomID := strings.TrimSpace(body.ProjectRoomID)
+		if !body.Standalone && roomID != "" && project != nil && project.matrix != nil {
+			if meta, merr := project.matrix.GetRoomState(r.Context(), roomID, "room.meta", "", ""); merr == nil && meta != nil {
+				actual := strings.TrimSpace(coordinationString(meta, "roomKind"))
+				if actual != "" && actual != "project_room" {
+					httputil.WriteError(w, http.StatusConflict, "room.meta roomKind="+actual+" cannot be a project room")
+					return
+				}
+			}
+		}
+		r.Body = io.NopCloser(bytes.NewReader(raw))
+		next.ServeHTTP(w, r)
+	})
 }
