@@ -11,6 +11,9 @@
 //     room) are marked invalidated_at, never deleted;
 //   - orphan tasks (project_uid NULL) are attached to one legacy standalone
 //     project (owner_scope=global, metadata.standalone=true).
+//   - with -create-rooms, an active non-standalone project with no valid
+//     primary room gets a new Matrix project_room and primary binding;
+//     cancelled/standalone projects are never touched.
 //
 // No room, project, or task is deleted. Use -apply to write.
 package main
@@ -54,12 +57,13 @@ type report struct {
 	Rooms       int            `json:"matrix_rooms"`
 	Bindings    int            `json:"bindings"`
 	OrphanTasks int            `json:"orphan_tasks"`
+	CreatedRooms int           `json:"created_rooms"`
 	Actions     []action       `json:"actions"`
 	RoomKinds   map[string]int `json:"room_kinds"`
 }
 
 type projectRow struct {
-	UID, Key, Scope string
+	UID, Key, Name, Scope, Status string
 	Metadata        map[string]any
 	OriginRoomID    string
 }
@@ -76,6 +80,7 @@ func main() {
 	matrixURL := flag.String("matrix-url", os.Getenv("AGENTTEAMS_MATRIX_URL"), "Matrix homeserver base URL")
 	matrixToken := flag.String("matrix-token", os.Getenv("AGENTTEAMS_MATRIX_ADMIN_TOKEN"), "Matrix admin token")
 	apply := flag.Bool("apply", false, "write add-only changes (default: dry-run)")
+	createRooms := flag.Bool("create-rooms", false, "create a project_room for active non-standalone projects with no primary room (requires -apply to write)")
 	reportPath := flag.String("report", "", "report output path (.json)")
 	flag.Parse()
 	if *workDSN == "" || *resDSN == "" {
@@ -95,7 +100,7 @@ func main() {
 	defer res.Close()
 	rep := report{GeneratedAt: time.Now().UTC().Format(time.RFC3339), DryRun: !*apply, Actions: []action{}, RoomKinds: map[string]int{},
 	}
-	if err := run(ctx, work, res, *matrixURL, *matrixToken, *apply, &rep); err != nil {
+	if err := run(ctx, work, res, *matrixURL, *matrixToken, *apply, *createRooms, &rep); err != nil {
 		fatal("migrate", err)
 	}
 	raw, _ := json.MarshalIndent(rep, "", "  ")
@@ -116,7 +121,7 @@ func fatal(what string, err error) {
 	os.Exit(1)
 }
 
-func run(ctx context.Context, work, res *sql.DB, matrixURL, matrixToken string, apply bool, rep *report) error {
+func run(ctx context.Context, work, res *sql.DB, matrixURL, matrixToken string, apply, createRooms bool, rep *report) error {
 	projects, err := loadProjects(ctx, work)
 	if err != nil {
 		return err
@@ -198,40 +203,60 @@ func run(ctx context.Context, work, res *sql.DB, matrixURL, matrixToken string, 
 		if candidate == "" {
 			candidate = metaString(p.Metadata, "room_id")
 		}
-		if candidate == "" {
-			add(action{Action: "report", Entity: "project", EntityID: p.UID, Reason: "no legacy project_room_id; project needs a room"})
-			continue
-		}
-		kind := roomKind(candidate)
-		rep.RoomKinds[kind]++
-		if isRuntime(kind) {
-			if b, ok := bound[candidate]; ok && !b.Invalidated {
-				add(action{Action: "invalidate", Entity: "project", EntityID: p.UID, RoomID: candidate, Role: b.Role, RoomKind: kind, Reason: "runtime room cannot be a project room"})
+		if candidate != "" {
+			kind := roomKind(candidate)
+			rep.RoomKinds[kind]++
+			switch {
+			case isRuntime(kind):
+				if b, ok := bound[candidate]; ok && !b.Invalidated {
+					add(action{Action: "invalidate", Entity: "project", EntityID: p.UID, RoomID: candidate, Role: b.Role, RoomKind: kind, Reason: "runtime room cannot be a project room"})
+					if apply {
+						if err := invalidate(ctx, res, candidate, p.UID, "runtime room cannot be a project room"); err != nil {
+							return err
+						}
+					}
+					delete(primary, p.UID)
+				}
+				add(action{Action: "report", Entity: "project", EntityID: p.UID, RoomID: candidate, RoomKind: kind, Reason: "legacy project_room_id is a runtime room; project needs a real project room"})
+			case bound[candidate].RoomID != "":
+				if b := bound[candidate]; b.ProjectUID != p.UID {
+					add(action{Action: "conflict", Entity: "project", EntityID: p.UID, RoomID: candidate, Reason: "room already bound to another project"})
+				}
+			default:
+				isPrimary := !primary[p.UID]
+				add(action{Action: "bind", Entity: "project", EntityID: p.UID, RoomID: candidate, Role: "project", RoomKind: "project_room", Reason: "legacy project_room_id"})
 				if apply {
-					if err := invalidate(ctx, res, candidate, p.UID, "runtime room cannot be a project room"); err != nil {
+					if err := bind(ctx, res, candidate, p.UID, "project", isPrimary, "legacy"); err != nil {
 						return err
 					}
+					if isPrimary {
+						primary[p.UID] = true
+					}
 				}
-				delete(primary, p.UID)
+				continue
 			}
-			add(action{Action: "report", Entity: "project", EntityID: p.UID, RoomID: candidate, RoomKind: kind, Reason: "legacy project_room_id is a runtime room; project needs a real project room"})
+		}
+		// No usable legacy room. Only an active, non-standalone project is
+		// eligible for the explicit create-room repair; cancelled probes and
+		// standalone projects are intentionally room-less.
+		if !createRooms || p.Status != "active" || p.Scope == "global" {
+			if candidate == "" {
+				add(action{Action: "report", Entity: "project", EntityID: p.UID, Reason: "no legacy project_room_id; project needs a room"})
+			}
 			continue
 		}
-		if b, ok := bound[candidate]; ok {
-			if b.ProjectUID != p.UID {
-				add(action{Action: "conflict", Entity: "project", EntityID: p.UID, RoomID: candidate, Reason: "room already bound to another project"})
-			}
-			continue
-		}
-		isPrimary := !primary[p.UID]
-		add(action{Action: "bind", Entity: "project", EntityID: p.UID, RoomID: candidate, Role: "project", RoomKind: "project_room", Reason: "legacy project_room_id"})
+		add(action{Action: "create_room", Entity: "project", EntityID: p.UID, RoomKind: "project_room", Reason: "active non-standalone project has no primary room"})
 		if apply {
-			if err := bind(ctx, res, candidate, p.UID, "project", isPrimary, "legacy"); err != nil {
+			roomID, err := client.createProjectRoom(ctx, p)
+			if err != nil {
+				return fmt.Errorf("create project room for %s: %w", p.UID, err)
+			}
+			if err := bind(ctx, res, roomID, p.UID, "project", true, "migration"); err != nil {
 				return err
 			}
-			if isPrimary {
-				primary[p.UID] = true
-			}
+			primary[p.UID] = true
+			rep.CreatedRooms++
+			rep.RoomKinds["project_room"]++
 		}
 	}
 	for _, t := range tasks {
@@ -307,7 +332,7 @@ type taskRow struct {
 }
 
 func loadProjects(ctx context.Context, work *sql.DB) ([]projectRow, error) {
-	rows, err := work.QueryContext(ctx, "SELECT project_uid, project_key, owner_scope, COALESCE(metadata_json,'{}'), COALESCE(origin_room_id,'') FROM projects")
+	rows, err := work.QueryContext(ctx, "SELECT project_uid, project_key, name, owner_scope, status, COALESCE(metadata_json,'{}'), COALESCE(origin_room_id,'') FROM projects")
 	if err != nil {
 		return nil, err
 	}
@@ -316,7 +341,7 @@ func loadProjects(ctx context.Context, work *sql.DB) ([]projectRow, error) {
 	for rows.Next() {
 		var p projectRow
 		var raw []byte
-		if err := rows.Scan(&p.UID, &p.Key, &p.Scope, &raw, &p.OriginRoomID); err != nil {
+		if err := rows.Scan(&p.UID, &p.Key, &p.Name, &p.Scope, &p.Status, &raw, &p.OriginRoomID); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal(raw, &p.Metadata)
@@ -430,6 +455,60 @@ func (c *matrixClient) roomMeta(ctx context.Context, roomID string) (map[string]
 		return nil, err
 	}
 	return out, nil
+}
+
+// createProjectRoom creates the missing project-owned room for an active
+// non-standalone legacy project. The room.meta identifies it before the
+// binding is written; the admin token owner is the creator/member.
+func (c *matrixClient) createProjectRoom(ctx context.Context, p projectRow) (string, error) {
+	if c.base == "" || c.token == "" {
+		return "", fmt.Errorf("matrix not configured")
+	}
+	name := strings.TrimSpace(p.Name)
+	if name == "" {
+		name = p.Key
+	}
+	if len(name) > 80 {
+		name = name[:80]
+	}
+	body, err := json.Marshal(map[string]any{
+		"name":   "PROJECT: " + name,
+		"topic":  "Project room for " + name,
+		"preset": "trusted_private_chat",
+		"initial_state": []map[string]any{{
+			"type": "room.meta", "state_key": "",
+			"content": map[string]any{
+				"schemaVersion": 1, "roomKind": "project_room", "lifecycle": "persistent",
+				"projectId": p.UID, "teamName": p.Scope, "createdBy": "project-room-migrate",
+			},
+		}},
+	})
+	if err != nil {
+		return "", err
+	}
+	u := c.base + "/_matrix/client/v3/createRoom"
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, u, strings.NewReader(string(body)))
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 300))
+		return "", fmt.Errorf("createRoom %s: %s", resp.Status, string(raw))
+	}
+	var out struct {
+		RoomID string `json:"room_id"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return "", err
+	}
+	if !strings.HasPrefix(out.RoomID, "!") {
+		return "", fmt.Errorf("createRoom returned no room_id")
+	}
+	return out.RoomID, nil
 }
 
 func (c *matrixClient) listRooms(ctx context.Context) ([]string, error) {
