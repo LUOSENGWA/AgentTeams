@@ -71,8 +71,8 @@ type coordinationEvent struct {
 	// for explicit-project closure (H-7 B). They are never parsed from the
 	// wire; resolve() uses them instead of re-reading a project meta document
 	// that task/v1 projects do not maintain.
-	ProjectTasks  []any  `json:"-"`
-	ProjectRoomID string `json:"-"`
+	ProjectTasks  []any  `json:"project_tasks,omitempty"`
+	ProjectRoomID string `json:"project_room_id,omitempty"`
 }
 
 var coordinationSafeID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
@@ -359,11 +359,12 @@ func (h *CoordinationHandler) resolve(ctx context.Context, e coordinationEvent, 
 			// not a project meta document that task/v1 projects may not
 			// maintain. The snapshot is controller-built and never wire input.
 			project = map[string]any{
-				"project_id": e.ProjectID,
-				"team_id":    e.Team,
-				"room_id":    e.ProjectRoomID,
-				"status":     "active",
-				"tasks":      e.ProjectTasks,
+				"project_id":            e.ProjectID,
+				"team_id":               e.Team,
+				"room_id":               e.ProjectRoomID,
+				"status":                "active",
+				"tasks":                 e.ProjectTasks,
+				"requester_reply_route": e.RequesterRoute,
 			}
 		case e.MainTaskID != "":
 			project, err = h.readTaskDocument(ctx, e.StorageTeam, e.MainTaskID)

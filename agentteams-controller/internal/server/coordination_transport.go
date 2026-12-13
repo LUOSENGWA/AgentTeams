@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -71,6 +72,16 @@ func coordinationCompleted(kind string) bool {
 func (h *CoordinationHandler) state(ctx context.Context, e coordinationEvent) (map[string]any, map[string]any, error) {
 	if e.Kind == "handoff" {
 		return map[string]any{}, map[string]any{}, nil
+	}
+	if e.ProjectTasks != nil && e.MainTaskID == "" {
+		return map[string]any{
+			"project_id":            e.ProjectID,
+			"team_id":               e.Team,
+			"room_id":               e.ProjectRoomID,
+			"status":                "active",
+			"tasks":                 e.ProjectTasks,
+			"requester_reply_route": e.RequesterRoute,
+		}, map[string]any{}, nil
 	}
 	var p map[string]any
 	var err error
@@ -598,8 +609,9 @@ func (h *CoordinationHandler) queueClosure(ctx context.Context, e coordinationEv
 	if e.MainTaskID != "" {
 		kind = "main_task_ready"
 	}
-	ready, err := h.resolve(ctx, coordinationEvent{Kind: kind, ProjectID: e.ProjectID, MainTaskID: e.MainTaskID}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: e.RecipientName, Team: e.Team})
+	ready, err := h.resolve(ctx, coordinationEvent{Kind: kind, ProjectID: e.ProjectID, MainTaskID: e.MainTaskID, ProjectTasks: e.ProjectTasks, ProjectRoomID: e.ProjectRoomID}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: e.RecipientName, Team: e.Team})
 	if err != nil {
+		log.Printf("closure resolve %s project=%s leader=%s: %v", kind, e.ProjectID, e.RecipientName, err)
 		return fmt.Errorf("closure recipient unavailable")
 	}
 	if _, err = h.deps.OSS.GetObject(ctx, coordinationDone+ready.ID+".json"); err == nil {

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"fmt"
+
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskforge"
 )
 
@@ -48,15 +50,23 @@ func (h *CoordinationHandler) queueExplicitProjectClosure(ctx context.Context, t
 	if projectRoom == "" {
 		return nil
 	}
+	leaderWorker, err := h.worker(ctx, leader)
+	if err != nil || leaderWorker.Status.MatrixUserID == "" {
+		return fmt.Errorf("closure leader %q unavailable", leader)
+	}
 	tasksRaw, err := h.deps.TaskForgeClient.ListProjectTasks(ctx, cl, projectID)
 	if err != nil {
 		return err
 	}
 	var body struct {
 		Tasks []struct {
+			ID           string `json:"id"`
 			TaskID       string `json:"task_id"`
 			ParentTaskID string `json:"parent_task_id"`
 			Status       string `json:"status"`
+			Title        string `json:"title"`
+			AssigneeID   string `json:"assignee_id"`
+			Description  string `json:"description"`
 		} `json:"tasks"`
 	}
 	if json.Unmarshal(tasksRaw, &body) != nil || len(body.Tasks) == 0 {
@@ -67,10 +77,17 @@ func (h *CoordinationHandler) queueExplicitProjectClosure(ctx context.Context, t
 		if t.Status != "completed" {
 			return nil
 		}
+		id := t.TaskID
+		if id == "" {
+			id = t.ID
+		}
 		nodes = append(nodes, map[string]any{
-			"task_id":        t.TaskID,
+			"task_id":        id,
 			"parent_task_id": t.ParentTaskID,
 			"status":         t.Status,
+			"title":          t.Title,
+			"assigned_to":    t.AssigneeID,
+			"spec":           t.Description,
 		})
 	}
 	p := map[string]any{"project_id": projectID, "status": "active", "tasks": nodes}
@@ -86,6 +103,11 @@ func (h *CoordinationHandler) queueExplicitProjectClosure(ctx context.Context, t
 		ActorName:     leader,
 		ProjectTasks:  nodes,
 		ProjectRoomID: projectRoom,
+		RequesterRoute: map[string]any{
+			"channel":        "matrix",
+			"target_user":    leaderWorker.Status.MatrixUserID,
+			"target_session": projectRoom,
+		},
 	}
 	if err := h.queueClosure(ctx, e, p); err != nil {
 		log.Printf("H7B queue project=%s err=%v", projectID, err)

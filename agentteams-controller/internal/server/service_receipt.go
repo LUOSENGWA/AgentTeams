@@ -169,7 +169,11 @@ func legacyReceiptEnvelope(ctx context.Context, project *ProjectHandler, action 
 		// H-7 B: after the authoritative main completion, an explicit project
 		// (one that owns a project room) whose tasks are all completed gets a
 		// project_ready notification so the leader can complete the project.
-		if projectID := notificationString(view, "project_id"); projectID != "" && project.coordination != nil {
+		projectID := notificationString(view, "project_id")
+		if projectID == "" {
+			projectID = notificationString(view, "project_uid")
+		}
+		if projectID != "" && project.coordination != nil {
 			team := notificationString(view, "team_id")
 			if team == "" && caller != nil {
 				team = caller.Team
