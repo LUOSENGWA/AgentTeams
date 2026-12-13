@@ -36,6 +36,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"reflect"
 	"regexp"
@@ -59,6 +60,10 @@ const (
 	KeyPromptIdentity = "prompt.identity"
 	KeyPromptSoul     = "prompt.soul"
 	KeyPromptAgents   = "prompt.agents"
+
+	// v7 assigned MCP servers (the adapter registers streamable-HTTP servers
+	// from desired.mcpServers at worker start).
+	KeyMCPServers = "mcp.servers"
 )
 
 // ConfigManager reads and writes a DSH worker's runtime.yaml projection in
@@ -399,6 +404,13 @@ func applyKey(doc map[string]any, key string, value any) (bool, string, error) {
 		}
 		setPath(doc, "desired.inlineConfig."+strings.TrimPrefix(key, "prompt."), strings.TrimSpace(s))
 		return true, "", nil
+	case KeyMCPServers:
+		servers, err := mcpServersFromValue(value)
+		if err != nil {
+			return false, "", err
+		}
+		setPath(doc, "desired.mcpServers", servers)
+		return true, "", nil
 	default:
 		return false, "not part of the controller's runtime.yaml projection for this runtime (worker-internal)", nil
 	}
@@ -440,7 +452,85 @@ func projectValues(doc map[string]any) map[string]any {
 			values["prompt"] = prompt
 		}
 	}
+	if servers, ok := desired["mcpServers"].([]any); ok {
+		mcp := map[string]any{}
+		for _, item := range servers {
+			entry, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			name, _ := entry["name"].(string)
+			rawURL, _ := entry["url"].(string)
+			if strings.TrimSpace(name) == "" || strings.TrimSpace(rawURL) == "" {
+				continue
+			}
+			mcp[name] = map[string]any{"url": rawURL}
+		}
+		values["mcp"] = map[string]any{"servers": mcp}
+	}
 	return values
+}
+
+// mcpServersFromValue validates the surface object/list form and returns the
+// desired.mcpServers list. The DSH adapter registers streamable-HTTP servers
+// only, so entries are limited to a name and an absolute http(s) URL.
+func mcpServersFromValue(value any) ([]any, error) {
+	var pairs [][2]any
+	switch v := value.(type) {
+	case map[string]any:
+		names := make([]string, 0, len(v))
+		for name := range v {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			entry, ok := v[name].(map[string]any)
+			if !ok {
+				return nil, fmt.Errorf("MCP server %q must be an object", name)
+			}
+			pairs = append(pairs, [2]any{name, entry})
+		}
+	case []any:
+		for _, item := range v {
+			entry, ok := item.(map[string]any)
+			if !ok {
+				return nil, errors.New("mcp.servers list entries must be objects")
+			}
+			name, _ := entry["name"].(string)
+			if strings.TrimSpace(name) == "" {
+				return nil, errors.New("MCP server entries require a name")
+			}
+			pairs = append(pairs, [2]any{name, entry})
+		}
+	default:
+		return nil, errors.New("mcp.servers must be an object (or list) of server entries")
+	}
+	out := make([]any, 0, len(pairs))
+	for _, pair := range pairs {
+		name := strings.TrimSpace(pair[0].(string))
+		if name == "" {
+			return nil, errors.New("MCP server names must be non-empty")
+		}
+		if name == "teamharness" {
+			return nil, fmt.Errorf("MCP server name %q is reserved", name)
+		}
+		entry := pair[1].(map[string]any)
+		for key := range entry {
+			if key != "url" && key != "name" {
+				return nil, fmt.Errorf("MCP server %q has unsupported field %q", name, key)
+			}
+		}
+		rawURL, _ := entry["url"].(string)
+		parsed, err := url.Parse(strings.TrimSpace(rawURL))
+		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+			return nil, fmt.Errorf("MCP server %q requires an absolute http(s) url", name)
+		}
+		if parsed.User != nil {
+			return nil, fmt.Errorf("MCP server %q url must not embed credentials", name)
+		}
+		out = append(out, map[string]any{"name": name, "url": parsed.String()})
+	}
+	return out, nil
 }
 
 // setPath assigns value at the dot-separated path inside doc, creating

@@ -199,18 +199,18 @@ func TestWriteUndeclaredKeyRejected(t *testing.T) {
 	}
 }
 
-func TestWriteMCPServersRejected(t *testing.T) {
+func TestWriteMCPServers(t *testing.T) {
 	store := &fakeStore{objects: map[string][]byte{"agents/dsh-lab-lead/runtime/runtime.yaml": []byte(fixtureDocument)}}
 	m := newManager(store)
-	// The DSH worker image wires exactly one hard-coded stdio TeamHarness
-	// MCP server and never reads desired.mcpServers, so mcp.servers is not
-	// declared for this runtime.
-	_, err := m.Write(context.Background(), "dsh-lab-lead", map[string]any{
-		"mcp": map[string]any{"servers": map[string]any{"mytools": map[string]any{"url": "https://mcp.example:8443"}}},
-	}, "")
-	var unknown *rc.UnknownFieldsError
-	if !errors.As(err, &unknown) || len(unknown.Fields) == 0 || !strings.HasPrefix(unknown.Fields[0], "mcp.servers") {
-		t.Fatalf("expected UnknownFieldsError on mcp.servers, got %v", err)
+	if _, err := m.Write(context.Background(), "dsh-lab-lead", map[string]any{
+		"mcp": map[string]any{"servers": map[string]any{"mytools": map[string]any{"url": "https://mcp.example:8443/mcp"}}},
+	}, ""); err != nil {
+		t.Fatalf("valid mcp.servers write failed: %v", err)
+	}
+	if _, err := m.Write(context.Background(), "dsh-lab-lead", map[string]any{
+		"mcp": map[string]any{"servers": map[string]any{"teamharness": map[string]any{"url": "https://mcp.example:8443/mcp"}}},
+	}, ""); err == nil {
+		t.Fatal("reserved teamharness MCP server must be rejected")
 	}
 }
 
@@ -272,5 +272,41 @@ func TestWriteModelRejectedAsRuntimeConfig(t *testing.T) {
 	var unknown *rc.UnknownFieldsError
 	if !errors.As(err, &unknown) || len(unknown.Fields) != 1 || unknown.Fields[0] != "model.model" {
 		t.Fatalf("expected UnknownFieldsError{[model.model]}, got %v", err)
+	}
+}
+
+func TestApplyMCPServers(t *testing.T) {
+	doc := map[string]any{}
+	value := map[string]any{"probe": map[string]any{"url": "http://127.0.0.1:9001/mcp"}}
+	if ok, reason, err := applyKey(doc, KeyMCPServers, value); err != nil || !ok || reason != "" {
+		t.Fatalf("applyKey mcp.servers = %v %q %v", ok, reason, err)
+	}
+	desired, _ := doc["desired"].(map[string]any)
+	servers, _ := desired["mcpServers"].([]any)
+	if len(servers) != 1 {
+		t.Fatalf("desired.mcpServers = %v; want one entry", servers)
+	}
+	for name, entry := range map[string]map[string]any{
+		"teamharness": {"url": "http://127.0.0.1:9001/mcp"},
+		"no-scheme":   {"url": "127.0.0.1:9001/mcp"},
+		"creds":       {"url": "http://user:pass@127.0.0.1/mcp"},
+		"unknown":     {"url": "http://127.0.0.1/mcp", "command": "x"},
+	} {
+		if _, _, err := applyKey(map[string]any{}, KeyMCPServers, map[string]any{name: entry}); err == nil {
+			t.Fatalf("mcp entry %q should be rejected", name)
+		}
+	}
+}
+
+func TestProjectMCPServers(t *testing.T) {
+	doc := map[string]any{"desired": map[string]any{"mcpServers": []any{
+		map[string]any{"name": "probe", "url": "http://127.0.0.1:9001/mcp"},
+	}}}
+	values := projectValues(doc)
+	mcp, _ := values["mcp"].(map[string]any)
+	servers, _ := mcp["servers"].(map[string]any)
+	entry, _ := servers["probe"].(map[string]any)
+	if entry["url"] != "http://127.0.0.1:9001/mcp" {
+		t.Fatalf("projected mcp = %v", values)
 	}
 }

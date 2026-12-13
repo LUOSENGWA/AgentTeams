@@ -50,7 +50,7 @@ func (*Adapter) Surface() runtimeconfig.Surface {
 		// binding stays the Worker model field (v4 decision).
 		// v6 (2026-12-13): the gateway endpoint is a runtime.yaml lever consumed
 		// by the worker bridge; the model id stays a Worker field.
-		SurfaceVersion: "2026-12-13-v6",
+		SurfaceVersion: "2026-12-13-v7",
 		Faces: []runtimeconfig.Face{
 			{ID: "model", Label: "Model gateway", Fields: []runtimeconfig.Field{
 				{Key: KeyModelBaseURL, Label: "Gateway base URL", Type: "string", Applies: runtimeconfig.AppliesRestart, Class: runtimeconfig.ClassDefinition},
@@ -59,6 +59,9 @@ func (*Adapter) Surface() runtimeconfig.Surface {
 				{Key: KeyPromptIdentity, Type: "string", Applies: runtimeconfig.AppliesRestart, Class: runtimeconfig.ClassDefinition},
 				{Key: KeyPromptSoul, Type: "string", Applies: runtimeconfig.AppliesRestart, Class: runtimeconfig.ClassDefinition},
 				{Key: KeyPromptAgents, Type: "string", Applies: runtimeconfig.AppliesRestart, Class: runtimeconfig.ClassDefinition},
+			}},
+			{ID: "mcp", Label: "MCP servers", Fields: []runtimeconfig.Field{
+				{Key: KeyMCPServers, Label: "MCP servers", Type: "object", Applies: runtimeconfig.AppliesRestart},
 			}},
 		},
 	}

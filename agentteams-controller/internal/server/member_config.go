@@ -730,6 +730,22 @@ func (h *MemberConfigHandler) mirrorHeadlessRuntimeConfig(ctx context.Context, w
 		}
 		worker.Spec.Env = env
 	}
+	// DSH assigned MCP servers: the image adapter registers desired.mcpServers at
+	// worker start, and the reconcile renders that projection from the Worker
+	// spec, so mirror the written object onto spec.mcpServers (durable).
+	if runtime == backend.RuntimeDeepSeekHarness {
+		servers, ok := mcpServersFromPatch(patch)
+		if !ok && patch == nil {
+			servers, ok = mcpServersFromValues(st.Values)
+			if !ok {
+				servers, ok = []v1beta1.MCPServer{}, true
+			}
+		}
+		if ok && !mcpServersEqual(worker.Spec.McpServers, servers) {
+			worker.Spec.McpServers = servers
+			changed = true
+		}
+	}
 	payload, err := json.Marshal(configPendingRestart{
 		Keys: mergePendingRestartKeys(nil, pending),
 		At:   time.Now().UTC().Format(time.RFC3339),
@@ -786,6 +802,109 @@ func nestedConfigNumber(values map[string]any, path ...string) (int, bool) {
 	default:
 		return 0, false
 	}
+}
+
+// mcpServersFromPatch extracts an explicitly submitted mcp.servers value
+// (object keyed by name, or a list) from the patch. ok=false means the patch
+// does not touch the key.
+func mcpServersFromPatch(patch map[string]any) ([]v1beta1.MCPServer, bool) {
+	if patch == nil {
+		return nil, false
+	}
+	value, present := patch["mcp.servers"]
+	if !present {
+		if mcp, ok := patch["mcp"].(map[string]any); ok {
+			value, present = mcp["servers"]
+		}
+	}
+	if !present {
+		return nil, false
+	}
+	servers := make([]v1beta1.MCPServer, 0)
+	switch v := value.(type) {
+	case map[string]any:
+		names := make([]string, 0, len(v))
+		for name := range v {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			entry, ok := v[name].(map[string]any)
+			if !ok {
+				continue
+			}
+			rawURL, _ := entry["url"].(string)
+			if strings.TrimSpace(name) == "" || strings.TrimSpace(rawURL) == "" {
+				continue
+			}
+			servers = append(servers, v1beta1.MCPServer{Name: name, URL: rawURL})
+		}
+	case []any:
+		for _, item := range v {
+			entry, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			name, _ := entry["name"].(string)
+			rawURL, _ := entry["url"].(string)
+			if strings.TrimSpace(name) == "" || strings.TrimSpace(rawURL) == "" {
+				continue
+			}
+			servers = append(servers, v1beta1.MCPServer{Name: name, URL: rawURL})
+		}
+	case nil:
+	default:
+		return nil, false
+	}
+	return servers, true
+}
+
+// mcpServersFromValues converts the projected values object
+// (values.mcp.servers keyed by name) to the Worker spec shape.
+func mcpServersFromValues(values map[string]any) ([]v1beta1.MCPServer, bool) {
+	mcp, ok := values["mcp"].(map[string]any)
+	if !ok {
+		return nil, false
+	}
+	raw, present := mcp["servers"]
+	if !present {
+		return nil, false
+	}
+	object, ok := raw.(map[string]any)
+	if !ok {
+		return nil, false
+	}
+	servers := make([]v1beta1.MCPServer, 0)
+	names := make([]string, 0, len(object))
+	for name := range object {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		entry, ok := object[name].(map[string]any)
+		if !ok {
+			continue
+		}
+		rawURL, _ := entry["url"].(string)
+		if strings.TrimSpace(name) == "" || strings.TrimSpace(rawURL) == "" {
+			continue
+		}
+		servers = append(servers, v1beta1.MCPServer{Name: name, URL: rawURL})
+	}
+	return servers, true
+}
+
+// mcpServersEqual compares the projected Worker list with a submitted one.
+func mcpServersEqual(current, next []v1beta1.MCPServer) bool {
+	if len(current) != len(next) {
+		return false
+	}
+	for i := range current {
+		if current[i].Name != next[i].Name || current[i].URL != next[i].URL {
+			return false
+		}
+	}
+	return true
 }
 
 // configPatchString resolves a dotted key from the submitted patch (dotted or
