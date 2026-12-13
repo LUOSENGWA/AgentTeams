@@ -170,6 +170,9 @@ func (s *Store) CreateProject(ctx context.Context, p *Project, a Actor) (*Projec
 		if err != nil {
 			return fmt.Errorf("task: create project %q: %w", p.UID, err)
 		}
+		if err := s.insertProjectCreatorMemberTx(ctx, tx, p.UID, a, now); err != nil {
+			return err
+		}
 		if p.OwnerScope != "global" {
 			if teamUID := s.resolveTeamUIDTx(ctx, tx, p.OwnerTeamID); teamUID != "" {
 				_, terr := tx.ExecContext(ctx, "INSERT IGNORE INTO "+s.resTable("project_teams")+" (project_uid, team_uid, role, workspace_scope, access_mode, granted_by_type, granted_by_uid, granted_at) VALUES (?, ?, 'owner', ?, 'rw', 'system', '', ?)",
@@ -198,6 +201,24 @@ func (s *Store) CreateProject(ctx context.Context, p *Project, a Actor) (*Projec
 		}
 	}
 	return p, nil
+}
+
+// insertProjectCreatorMemberTx writes the human creator's direct
+// project_members row (16 数据模型 §4.3: the initiator is the owner). v1
+// only admits principal_type='human'; non-human/system creators and ids
+// longer than CHAR(26) are skipped — the owner_team/owner_id ACL path still
+// grants those callers access.
+func (s *Store) insertProjectCreatorMemberTx(ctx context.Context, tx *sql.Tx, projectUID string, a Actor, now time.Time) error {
+	if a.Type != "human" || a.ID == "" || len(a.ID) > 26 {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx,
+		"INSERT IGNORE INTO project_members (project_uid, principal_type, principal_uid, role, granted_by_type, granted_by_uid, granted_at) VALUES (?, 'human', ?, 'owner', 'human', ?, ?)",
+		projectUID, a.ID, a.ID, now)
+	if err != nil {
+		return fmt.Errorf("task: create project %q: creator member: %w", projectUID, err)
+	}
+	return nil
 }
 
 // resTable returns a schema-qualified resources table name. The schema is
