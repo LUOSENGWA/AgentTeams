@@ -794,7 +794,14 @@ def _start_project(arguments: dict[str, Any], payload: dict[str, Any]) -> dict[s
         invite = list(dict.fromkeys(_assignee_matrix_id(t.get("assigned_to", "")) for t in tasks if t.get("assigned_to")))
         if "" in invite:
             raise ValueError("assignedTo must resolve to a full Matrix ID in the runtime roster")
-        room = refs.resolve("_roomflow")({**arguments, "action": "create_task_room", "payload": {**payload, "invite": invite}})
+        room = refs.resolve("_roomflow")({**arguments, "action": "create_task_room", "payload": {
+            **payload,
+            "projectId": project_id,
+            "taskId": project_id,
+            "roomKind": "project_room",
+            "name": str(payload.get("title") or payload.get("name") or project_id),
+            "invite": invite,
+        }})
         if not room.get("ok"):
             return {**room, "action": "start_project"}
         room_id = room["roomId"]
@@ -1523,5 +1530,4 @@ def _projectflow(arguments: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False, "tool": "projectflow", "action": action, "error": str(exc)}
 
     return {"ok": False, "tool": "projectflow", "action": action, "error": f"unsupported action: {action}"}
-
 

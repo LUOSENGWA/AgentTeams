@@ -739,13 +739,28 @@ def _project_create(arguments: dict[str, Any], payload: dict[str, Any]) -> dict[
         return _error("projectflow", "create_project", "projectId is required")
     team_id = str(payload.get("teamId") or payload.get("team_id") or "").strip()
     client = _client()
-    project = client.post("/api/v1/projects", {
+    body: dict[str, Any] = {
         "project_uid": project_id,
         "project_key": project_id,
         "name": str(payload.get("title") or payload.get("name") or project_id),
-        "owner_scope": "team",
+        "owner_scope": "team" if team_id else "global",
         "owner_team_id": team_id,
-    })
+    }
+    # The project room is created by roomflow (Matrix plane) before this
+    # call. It is the authoritative role=project binding, not provenance;
+    # sourceRoomId stays provenance-only.
+    room_id = str(payload.get("roomId") or payload.get("room_id") or "").strip()
+    if room_id:
+        body["project_room_id"] = room_id
+        body["project_room_kind"] = str(payload.get("roomKind") or payload.get("room_kind") or "project_room").strip()
+    elif not team_id:
+        body["standalone"] = True
+    source_room_id = str(payload.get("sourceRoomId") or payload.get("source_room_id") or "").strip()
+    if source_room_id:
+        body["source_room_id"] = source_room_id
+    if payload.get("projectType") or payload.get("project_type"):
+        body["project_type"] = str(payload.get("projectType") or payload.get("project_type")).strip()
+    project = client.post("/api/v1/projects", body)
     return {"ok": True, "tool": "projectflow", "action": "create_project", "project": project, "synced": True, "remote": True}
 
 
@@ -1278,14 +1293,47 @@ def _kernel_project_view(client: Any, project_id: str) -> dict[str, Any] | None:
         raise
 
 
+def _kernel_project_primary_room(client: Any, project_id: str) -> str:
+    """Return the project's authoritative primary room id, or ""."""
+    try:
+        body = client.get(f"/api/v1/projects/{project_id}/rooms")
+    except TaskForgeError as exc:
+        if exc.status in {404, 405}:
+            return ""
+        raise
+    rooms = body.get("rooms") if isinstance(body, dict) else None
+    if not isinstance(rooms, list):
+        return ""
+    for room in rooms:
+        if not isinstance(room, dict):
+            continue
+        if str(room.get("role") or room.get("kind") or "") != "project":
+            continue
+        room_id = str(room.get("room_id") or "").strip()
+        if room_id.startswith("!"):
+            return room_id
+    return ""
+
+
 def _kernel_create_project_row(client: Any, project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-    return client.post("/api/v1/projects", {
+    team_id = str(payload.get("teamId") or payload.get("team_id") or "").strip()
+    body: dict[str, Any] = {
         "project_uid": project_id,
         "project_key": project_id,
         "name": str(payload.get("title") or payload.get("name") or project_id),
-        "owner_scope": "team",
-        "owner_team_id": str(payload.get("teamId") or payload.get("team_id") or "").strip(),
-    })
+        "owner_scope": "team" if team_id else "global",
+        "owner_team_id": team_id,
+    }
+    room_id = str(payload.get("roomId") or payload.get("room_id") or "").strip()
+    if room_id:
+        body["project_room_id"] = room_id
+        body["project_room_kind"] = str(payload.get("roomKind") or payload.get("room_kind") or "project_room").strip()
+    elif not team_id:
+        body["standalone"] = True
+    source_room_id = str(payload.get("sourceRoomId") or payload.get("source_room_id") or "").strip()
+    if source_room_id:
+        body["source_room_id"] = source_room_id
+    return client.post("/api/v1/projects", body)
 
 
 def _projectflow_list_events(payload: dict[str, Any]) -> dict[str, Any] | None:
@@ -1361,13 +1409,50 @@ def _projectflow_start(arguments: dict[str, Any], payload: dict[str, Any], room:
         if missing:
             return _error("projectflow", "start_project", "automatic dispatch requires a spec and assignedTo for every execution task; missing: " + ", ".join(missing))
 
+    caller_room = room
     client = _client()
     existing = _kernel_project_view(client, project_id)
-    if existing is None:
-        existing = _kernel_create_project_row(client, project_id, payload)
-        reused = False
-    else:
-        reused = True
+    reused = existing is not None
+    room = _kernel_project_primary_room(client, project_id) if reused else ""
+    # A new project gets its Matrix project room before the project row is
+    # created, then the row + the project_rooms binding commit in one service
+    # create transaction. Existing projects keep their authoritative room
+    # (legacy ones are backfilled by the migration tool, not silently repaired
+    # on a task retry).
+    if not reused:
+        # Each initially ready task needs a spec and an assignee before any
+        # dispatch can happen (file-mode _start_project check).
+        for node in project_state._ready_nodes({"tasks": tasks}):
+            if not node.get("spec") or not node.get("assigned_to"):
+                return _error("projectflow", "start_project", "each initially ready task requires spec and assignedTo")
+        from mcp.common import refs
+        from mcp.room.matrix import _assignee_matrix_id
+
+        invite = list(dict.fromkeys(_assignee_matrix_id(t.get("assigned_to", "")) for t in tasks if t.get("assigned_to")))
+        if "" in invite:
+            return _error("projectflow", "start_project", "assignedTo must resolve to a full Matrix ID in the runtime roster")
+        room_result = refs.resolve("_roomflow")({
+            **arguments,
+            "action": "create_task_room",
+            "payload": {
+                **payload,
+                "projectId": project_id,
+                "taskId": project_id,
+                "roomKind": "project_room",
+                "name": str(payload.get("title") or payload.get("name") or project_id),
+                "invite": invite,
+            },
+        })
+        if not room_result.get("ok"):
+            return {**room_result, "action": "start_project"}
+        room = room_result["roomId"]
+
+    if not reused:
+        existing = _kernel_create_project_row(client, project_id, {**payload, "roomId": room})
+    if not room:
+        # Standalone project: no project room is required; reuse the caller's
+        # room as the execution/session room, never as a project_rooms binding.
+        room = caller_room
 
     # Retry consistency against the service task rows: the plan travels in
     # the payload (the service stores no task array on the project row), so
@@ -1394,27 +1479,6 @@ def _projectflow_start(arguments: dict[str, Any], payload: dict[str, Any], room:
                 "assignee_id": str(node.get("assigned_to") or ""),
                 "decision_class": str(node.get("decision_class") or node.get("decisionClass") or ""),
             })
-    if not reused:
-        # Each initially ready task needs a spec and an assignee before any
-        # dispatch can happen (file-mode _start_project check).
-        for node in project_state._ready_nodes({"tasks": tasks}):
-            if not node.get("spec") or not node.get("assigned_to"):
-                return _error("projectflow", "start_project", "each initially ready task requires spec and assignedTo")
-        from mcp.common import refs
-        from mcp.room.matrix import _assignee_matrix_id
-
-        invite = list(dict.fromkeys(_assignee_matrix_id(t.get("assigned_to", "")) for t in tasks if t.get("assigned_to")))
-        if "" in invite:
-            return _error("projectflow", "start_project", "assignedTo must resolve to a full Matrix ID in the runtime roster")
-        room_result = refs.resolve("_roomflow")({
-            **arguments,
-            "action": "create_task_room",
-            "payload": {**payload, "projectId": "", "taskId": project_id, "invite": invite},
-        })
-        if not room_result.get("ok"):
-            return {**room_result, "action": "start_project"}
-        room = room_result["roomId"]
-
     specs = {t["task_id"]: str(t.get("spec") or "") for t in tasks}
     assignments: list[dict[str, Any]] = []
     main_view = {"project_id": project_id, "status": str(existing.get("status") or "active"), "tasks": tasks}
@@ -1589,8 +1653,28 @@ def _projectflow_create_quick(arguments: dict[str, Any], payload: dict[str, Any]
         return _error("projectflow", "create_quick_project", "taskId must belong to projectId")
     client = _client()
     project = _kernel_project_view(client, project_id)
+    project_room = ""
     if project is None:
-        project = _kernel_create_project_row(client, project_id, payload)
+        from mcp.common import refs
+        from mcp.room.matrix import _assignee_matrix_id
+
+        assignee = _assignee_matrix_id(assigned_to)
+        room_result = refs.resolve("_roomflow")({
+            **arguments,
+            "action": "create_task_room",
+            "payload": {
+                **payload,
+                "projectId": project_id,
+                "taskId": project_id,
+                "roomKind": "project_room",
+                "name": str(payload.get("title") or project_id),
+                "invite": [assignee] if assignee else [],
+            },
+        })
+        if not room_result.get("ok"):
+            return {**room_result, "action": "create_quick_project"}
+        project_room = room_result["roomId"]
+        project = _kernel_create_project_row(client, project_id, {**payload, "roomId": project_room})
     try:
         row = client.get(f"/api/v1/tasks/{task_id}")
     except TaskForgeError as exc:

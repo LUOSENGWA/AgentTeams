@@ -1318,7 +1318,8 @@ def test_projectflow_list_events_maps_params(stub: Any) -> None:
     assert "limit=5" in query and "project_uid=p1" in query and "before=1000" in query and "task_id=n1" in query
 
 
-def test_projectflow_create_quick_project(stub: Any) -> None:
+def test_projectflow_create_quick_project(stub: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    _install_fake_roomflow(monkeypatch)
     payload = {
         "projectId": "p9",
         "taskId": "p9-01",
