@@ -64,6 +64,10 @@ const (
 	// v7 assigned MCP servers (the adapter registers streamable-HTTP servers
 	// from desired.mcpServers at worker start).
 	KeyMCPServers = "mcp.servers"
+
+	// v8 enabled skill names; the image installs the assigned skills into the
+	// profile at worker start (prepare-skills.js reads desired.skills).
+	KeySkills = "skills"
 )
 
 // ConfigManager reads and writes a DSH worker's runtime.yaml projection in
@@ -411,6 +415,13 @@ func applyKey(doc map[string]any, key string, value any) (bool, string, error) {
 		}
 		setPath(doc, "desired.mcpServers", servers)
 		return true, "", nil
+	case KeySkills:
+		names, err := skillNamesFromValue(value)
+		if err != nil {
+			return false, "", err
+		}
+		setPath(doc, "desired.skills", names)
+		return true, "", nil
 	default:
 		return false, "not part of the controller's runtime.yaml projection for this runtime (worker-internal)", nil
 	}
@@ -468,7 +479,49 @@ func projectValues(doc map[string]any) map[string]any {
 		}
 		values["mcp"] = map[string]any{"servers": mcp}
 	}
+	if skills, ok := desired["skills"].([]any); ok {
+		names := make([]any, 0, len(skills))
+		for _, item := range skills {
+			if name, ok := item.(string); ok && strings.TrimSpace(name) != "" {
+				names = append(names, name)
+			}
+		}
+		values["skills"] = names
+	}
 	return values
+}
+
+var skillNamePattern = regexp.MustCompile(`^[a-zA-Z0-9][A-Za-z0-9_.-]*$`)
+
+// skillNamesFromValue validates the enabled-skill list. The image installs each
+// name from the worker's assigned skill directory at start; invalid names would
+// only produce startup warnings, so reject them at the write surface instead.
+func skillNamesFromValue(value any) ([]any, error) {
+	items, ok := value.([]any)
+	if !ok {
+		return nil, errors.New("skills must be a list of names")
+	}
+	if len(items) > 50 {
+		return nil, errors.New("at most 50 skills can be enabled")
+	}
+	seen := make(map[string]struct{}, len(items))
+	names := make([]any, 0, len(items))
+	for _, item := range items {
+		name, ok := item.(string)
+		if !ok {
+			return nil, errors.New("skill names must be strings")
+		}
+		name = strings.TrimSpace(name)
+		if name == "" || len(name) > 64 || !skillNamePattern.MatchString(name) {
+			return nil, fmt.Errorf("invalid skill name %q", name)
+		}
+		if _, exists := seen[name]; exists {
+			return nil, fmt.Errorf("duplicate skill name %q", name)
+		}
+		seen[name] = struct{}{}
+		names = append(names, name)
+	}
+	return names, nil
 }
 
 // mcpServersFromValue validates the surface object/list form and returns the

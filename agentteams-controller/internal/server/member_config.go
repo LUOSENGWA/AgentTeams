@@ -746,6 +746,22 @@ func (h *MemberConfigHandler) mirrorHeadlessRuntimeConfig(ctx context.Context, w
 			changed = true
 		}
 	}
+	// DSH enabled skills: the image installs the assigned skills at worker start
+	// (prepare-skills.js reads desired.skills, rendered from the Worker spec), so
+	// mirror the written list onto spec.skills and refresh it on rollback.
+	if runtime == backend.RuntimeDeepSeekHarness {
+		names, ok := skillNamesFromPatch(patch)
+		if !ok && patch == nil {
+			names, ok = skillNamesFromValues(st.Values)
+			if !ok {
+				names, ok = []string{}, true
+			}
+		}
+		if ok && !stringSlicesEqual(worker.Spec.Skills, names) {
+			worker.Spec.Skills = names
+			changed = true
+		}
+	}
 	payload, err := json.Marshal(configPendingRestart{
 		Keys: mergePendingRestartKeys(nil, pending),
 		At:   time.Now().UTC().Format(time.RFC3339),
@@ -892,6 +908,63 @@ func mcpServersFromValues(values map[string]any) ([]v1beta1.MCPServer, bool) {
 		servers = append(servers, v1beta1.MCPServer{Name: name, URL: rawURL})
 	}
 	return servers, true
+}
+
+// skillNamesFromPatch extracts an explicitly submitted skills list. ok=false
+// means the patch does not touch the key.
+func skillNamesFromPatch(patch map[string]any) ([]string, bool) {
+	if patch == nil {
+		return nil, false
+	}
+	value, present := patch["skills"]
+	if !present {
+		return nil, false
+	}
+	return stringListFromValue(value)
+}
+
+// skillNamesFromValues reads the projected skills list (values.skills).
+func skillNamesFromValues(values map[string]any) ([]string, bool) {
+	raw, present := values["skills"]
+	if !present {
+		return nil, false
+	}
+	return stringListFromValue(raw)
+}
+
+// stringListFromValue converts a JSON/YAML string list to the Worker spec shape.
+func stringListFromValue(value any) ([]string, bool) {
+	items, ok := value.([]any)
+	if !ok {
+		if list, ok := value.([]string); ok {
+			return list, true
+		}
+		return nil, false
+	}
+	names := make([]string, 0, len(items))
+	for _, item := range items {
+		name, ok := item.(string)
+		if !ok {
+			continue
+		}
+		if trimmed := strings.TrimSpace(name); trimmed != "" {
+			names = append(names, trimmed)
+		}
+	}
+	return names, true
+}
+
+// stringSlicesEqual compares two string lists element-wise.
+func stringSlicesEqual(current, next []string) bool {
+	if len(current) != len(next) {
+		return false
+	}
+	for i := range current {
+		if current[i] != next[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // mcpServersEqual compares the projected Worker list with a submitted one.

@@ -310,3 +310,33 @@ func TestProjectMCPServers(t *testing.T) {
 		t.Fatalf("projected mcp = %v", values)
 	}
 }
+
+func TestApplySkills(t *testing.T) {
+	doc := map[string]any{}
+	if ok, reason, err := applyKey(doc, KeySkills, []any{"alpha", "beta.skill-1"}); err != nil || !ok || reason != "" {
+		t.Fatalf("applyKey skills = %v %q %v", ok, reason, err)
+	}
+	desired, _ := doc["desired"].(map[string]any)
+	names, _ := desired["skills"].([]any)
+	if len(names) != 2 || names[0] != "alpha" || names[1] != "beta.skill-1" {
+		t.Fatalf("desired.skills = %v", names)
+	}
+	if _, _, err := applyKey(map[string]any{}, KeySkills, []any{"../escape"}); err == nil {
+		t.Fatal("path-like skill name must be rejected")
+	}
+	if _, _, err := applyKey(map[string]any{}, KeySkills, []any{"alpha", "alpha"}); err == nil {
+		t.Fatal("duplicate skill name must be rejected")
+	}
+	if _, _, err := applyKey(map[string]any{}, KeySkills, "alpha"); err == nil {
+		t.Fatal("non-list skills value must be rejected")
+	}
+}
+
+func TestProjectSkills(t *testing.T) {
+	doc := map[string]any{"desired": map[string]any{"skills": []any{"alpha", "beta"}}}
+	values := projectValues(doc)
+	names, _ := values["skills"].([]any)
+	if len(names) != 2 || names[0] != "alpha" {
+		t.Fatalf("projected skills = %v", values)
+	}
+}
