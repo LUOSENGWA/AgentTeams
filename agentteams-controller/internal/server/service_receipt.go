@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log"
 	"log/slog"
 	"net/http"
 	"path"
@@ -164,6 +165,28 @@ func legacyReceiptEnvelope(ctx context.Context, project *ProjectHandler, action 
 			// owned by the Task system on this stack. Fail closed rather than
 			// promise a delivery that will not happen.
 			return nil, false
+		}
+		// H-7 B: after the authoritative main completion, an explicit project
+		// (one that owns a project room) whose tasks are all completed gets a
+		// project_ready notification so the leader can complete the project.
+		if projectID := notificationString(view, "project_id"); projectID != "" && project.coordination != nil {
+			team := notificationString(view, "team_id")
+			if team == "" && caller != nil {
+				team = caller.Team
+			}
+			leader := callerDisplayName(caller)
+			if leader == "" {
+				leader = notificationString(view, "assignee_id")
+			}
+			if leader == "" {
+				leader = notificationString(view, "assigned_to")
+			}
+			if leader != "" {
+				log.Printf("H7B service complete project=%s team=%s leader=%s", projectID, team, leader)
+				if err := project.coordination.queueExplicitProjectClosure(ctx, team, projectID, leader); err != nil {
+					log.Printf("H7B closure project=%s: %v", projectID, err)
+				}
+			}
 		}
 		notification := map[string]any{"status": "pending"}
 		if projected.Status == "queued" {

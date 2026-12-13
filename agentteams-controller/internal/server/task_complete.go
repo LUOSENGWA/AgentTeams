@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"path"
 	"sort"
@@ -15,6 +16,18 @@ import (
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
 )
+
+// callerDisplayName resolves the actor name from either the human/manager
+// username or the worker name; worker tokens often carry only WorkerName.
+func callerDisplayName(c *authpkg.CallerIdentity) string {
+	if c == nil {
+		return ""
+	}
+	if c.Username != "" {
+		return c.Username
+	}
+	return c.WorkerName
+}
 
 type taskFinalArtifact struct {
 	TaskID string `json:"taskId"`
@@ -324,6 +337,14 @@ func (h *ProjectHandler) writeTaskCompletion(w http.ResponseWriter, r *http.Requ
 		_ = h.reconcileTaskCancellation(r.Context(), key)
 	}
 	notification := h.flushTaskNotification(r.Context(), key, "completed")
+	if projectID := coordinationString(task, "project_id"); projectID != "" && h.coordination != nil {
+		if caller := authpkg.CallerFromContext(r.Context()); caller != nil && callerDisplayName(caller) != "" {
+			leader := callerDisplayName(caller)
+			if err := h.coordination.queueExplicitProjectClosure(r.Context(), team, projectID, leader); err != nil {
+				log.Printf("H7B closure project=%s leader=%s: %v", projectID, leader, err)
+			}
+		}
+	}
 	httputil.WriteJSON(w, 200, struct {
 		Task         taskResource           `json:"task"`
 		Notification taskNotificationStatus `json:"notification"`

@@ -67,6 +67,12 @@ type coordinationEvent struct {
 	FinalReport       string              `json:"final_report,omitempty"`
 	PlanType          string              `json:"-"`
 	DispatchMode      string              `json:"-"`
+	// ProjectTasks/ProjectRoomID carry a controller-built project snapshot
+	// for explicit-project closure (H-7 B). They are never parsed from the
+	// wire; resolve() uses them instead of re-reading a project meta document
+	// that task/v1 projects do not maintain.
+	ProjectTasks  []any  `json:"-"`
+	ProjectRoomID string `json:"-"`
 }
 
 var coordinationSafeID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
@@ -347,9 +353,21 @@ func (h *CoordinationHandler) resolve(ctx context.Context, e coordinationEvent, 
 		// classic object store - project-scope events are outside the
 		// task-state cutover.
 		var project map[string]any
-		if e.MainTaskID != "" {
+		switch {
+		case e.ProjectTasks != nil && e.MainTaskID == "":
+			// Explicit-project closure: the task authority is the service,
+			// not a project meta document that task/v1 projects may not
+			// maintain. The snapshot is controller-built and never wire input.
+			project = map[string]any{
+				"project_id": e.ProjectID,
+				"team_id":    e.Team,
+				"room_id":    e.ProjectRoomID,
+				"status":     "active",
+				"tasks":      e.ProjectTasks,
+			}
+		case e.MainTaskID != "":
 			project, err = h.readTaskDocument(ctx, e.StorageTeam, e.MainTaskID)
-		} else {
+		default:
 			project, err = h.read(ctx, coordinationPlanPath(e, "meta.json"))
 		}
 		if err != nil {
