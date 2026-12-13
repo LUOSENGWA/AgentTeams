@@ -19,7 +19,7 @@ func TestInsertProjectCreatorMember(t *testing.T) {
 	defer db.Close()
 	mock.ExpectBegin()
 	mock.ExpectExec(regexp.QuoteMeta("INSERT IGNORE INTO project_members")).
-		WithArgs("p1", "alice", "alice", now).
+		WithArgs("p1", "alice", now, now).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
 	tx, err := db.Begin()

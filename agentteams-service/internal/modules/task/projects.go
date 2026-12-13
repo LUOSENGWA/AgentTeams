@@ -204,17 +204,17 @@ func (s *Store) CreateProject(ctx context.Context, p *Project, a Actor) (*Projec
 }
 
 // insertProjectCreatorMemberTx writes the human creator's direct
-// project_members row (16 数据模型 §4.3: the initiator is the owner). v1
-// only admits principal_type='human'; non-human/system creators and ids
-// longer than CHAR(26) are skipped — the owner_team/owner_id ACL path still
-// grants those callers access.
+// work.project_members row (the ACL authority: project_uid, principal_uid,
+// role, version). v1 only admits human creators; non-human/system creators
+// and ids longer than CHAR(26) are skipped — the owner_team/owner_id ACL
+// path still grants those callers access.
 func (s *Store) insertProjectCreatorMemberTx(ctx context.Context, tx *sql.Tx, projectUID string, a Actor, now time.Time) error {
 	if a.Type != "human" || a.ID == "" || len(a.ID) > 26 {
 		return nil
 	}
 	_, err := tx.ExecContext(ctx,
-		"INSERT IGNORE INTO project_members (project_uid, principal_type, principal_uid, role, granted_by_type, granted_by_uid, granted_at) VALUES (?, 'human', ?, 'owner', 'human', ?, ?)",
-		projectUID, a.ID, a.ID, now)
+		"INSERT IGNORE INTO project_members (project_uid, principal_uid, role, version, created_at, updated_at) VALUES (?, ?, 'owner', 1, ?, ?)",
+		projectUID, a.ID, now, now)
 	if err != nil {
 		return fmt.Errorf("task: create project %q: creator member: %w", projectUID, err)
 	}
