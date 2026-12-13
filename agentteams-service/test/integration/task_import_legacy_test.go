@@ -5,8 +5,10 @@ package integration
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/task"
 )
@@ -181,5 +183,56 @@ func TestLegacyImportHTTP(t *testing.T) {
 	code, _ = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/imports/"+batchID+"/rollback", "", nil)
 	if code != http.StatusOK {
 		t.Fatalf("rollback = %d", code)
+	}
+}
+
+// TestLegacyImportProjectRooms pins 13/28 §7.6: project_room_id becomes the
+// primary project binding, task room_id becomes a role=task binding, and
+// rollback removes the bindings created by the batch.
+func TestLegacyImportProjectRooms(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newTaskStore(t)
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
+	projectRoomID := "!project-room-" + suffix + ":matrix.local"
+	taskRoomID := "!task-room-" + suffix + ":matrix.local"
+	meta := map[string]any{
+		"project_id":      "rooms-p1-" + suffix,
+		"title":           "Rooms P1",
+		"status":          "active",
+		"project_room_id": "room:" + projectRoomID,
+		"source_room_id":  "!source-room-" + suffix + ":matrix.local",
+		"tasks": []any{
+			map[string]any{"task_id": "rooms-t1-" + suffix, "title": "T1", "status": "done", "room_id": "matrix:" + taskRoomID},
+		},
+	}
+	req := task.LegacyImportRequest{Source: "legacy-meta-rooms", Scope: "global", Path: "shared/projects/rooms-p1-" + suffix + "/meta.json", DirName: "rooms-p1-" + suffix, ProjectUID: "01ARZ3NDEKTSV4RRFFQ69G5FAV", Meta: meta}
+	rep, err := s.ImportLegacyProject(ctx, req, task.Actor{Type: "system", ID: "importer"})
+	if err != nil {
+		t.Fatalf("import: %v", err)
+	}
+	if rep.Rooms == nil || rep.Rooms.Bound != 2 || rep.Rooms.Conflicts != 0 {
+		t.Fatalf("rooms = %+v", rep.Rooms)
+	}
+	var projectRole string
+	var projectPrimary int
+	if err := s.Res.QueryRowContext(ctx, "SELECT role, is_primary FROM project_rooms WHERE project_uid = ? AND room_id = ?", "01ARZ3NDEKTSV4RRFFQ69G5FAV", projectRoomID).Scan(&projectRole, &projectPrimary); err != nil {
+		t.Fatal(err)
+	}
+	var taskRole string
+	if err := s.Res.QueryRowContext(ctx, "SELECT role FROM project_rooms WHERE project_uid = ? AND room_id = ?", "01ARZ3NDEKTSV4RRFFQ69G5FAV", taskRoomID).Scan(&taskRole); err != nil {
+		t.Fatal(err)
+	}
+	if projectRole != "project" || projectPrimary != 1 || taskRole != "task" {
+		t.Fatalf("project role=%s primary=%d task role=%s", projectRole, projectPrimary, taskRole)
+	}
+	if err := s.RollbackImportBatch(ctx, rep.BatchID, task.Actor{Type: "system", ID: "importer"}); err != nil {
+		t.Fatalf("rollback: %v", err)
+	}
+	var after int
+	if err := s.Res.QueryRowContext(ctx, "SELECT COUNT(*) FROM project_rooms WHERE room_id IN (?, ?)", projectRoomID, taskRoomID).Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	if after != 0 {
+		t.Fatalf("rollback left %d room bindings", after)
 	}
 }

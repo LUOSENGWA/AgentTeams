@@ -83,6 +83,13 @@ func (s *Store) importProjectWorkflow(ctx context.Context, projectUID string, le
 			return err
 		}
 		rep.ProjectUID = uid
+		// 13/28 §7.6: source_room_id is provenance, never a project_rooms
+		// binding. Keep the first writer (app-level immutability).
+		if origin := normalizeLegacyRoomID(metaString(legacy, "source_room_id")); origin != "" {
+			if _, err := tx.ExecContext(ctx, "UPDATE projects SET origin_room_id = COALESCE(origin_room_id, ?), updated_at = ? WHERE project_uid = ?", origin, now, uid); err != nil {
+				return fmt.Errorf("task: import project origin room: %w", err)
+			}
+		}
 
 		instanceID := ""
 		err = tx.QueryRowContext(ctx, "SELECT instance_id FROM workflow_instances WHERE project_uid = ? AND scope = 'project' AND instance_key = 'default'", uid).Scan(&instanceID)

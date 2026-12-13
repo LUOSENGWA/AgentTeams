@@ -89,8 +89,17 @@ func newTaskStore(t *testing.T) (*task.Store, *sql.DB) {
 		t.Fatalf("open ops: %v", err)
 	}
 	t.Cleanup(func() { ops.Close() })
+	res, err := db.Open(ctx, resDSN)
+	if err != nil {
+		t.Fatalf("open res: %v", err)
+	}
+	t.Cleanup(func() { res.Close() })
 	s := task.NewStore(work)
 	s.Ops = ops
+	s.Res = res
+	if schema, err := db.SchemaOf(resDSN); err == nil {
+		s.ResSchema = schema
+	}
 	s.Now = func() time.Time { return time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC) }
 	return s, work
 }

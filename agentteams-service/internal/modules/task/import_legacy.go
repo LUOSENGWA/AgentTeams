@@ -32,6 +32,24 @@ type ValidationReport struct {
 
 var roomIDPattern = regexp.MustCompile(`^![^:]+:.+$`)
 
+// normalizeLegacyRoomID strips the legacy "room:"/"matrix:" prefixes and
+// returns the Matrix room id, or "" when the value is not a room id (13/28
+// §4.4). Validation and import share this helper so the V6 gate and the
+// project_rooms write agree on the normalized value.
+func normalizeLegacyRoomID(raw string) string {
+	s := strings.TrimSpace(raw)
+	for _, prefix := range []string{"room:", "matrix:"} {
+		if strings.HasPrefix(strings.ToLower(s), prefix) {
+			s = strings.TrimSpace(s[len(prefix):])
+			break
+		}
+	}
+	if !roomIDPattern.MatchString(s) {
+		return ""
+	}
+	return s
+}
+
 var extraLegacyStatus = map[string]State{
 	"todo":    StatePlanned,
 	"active":  StateInProgress,
@@ -67,7 +85,7 @@ func ValidateLegacyProject(meta map[string]any, dirName string) *ValidationRepor
 	if dirName != "" && projectID != "" && projectID != dirName {
 		rep.Errors = append(rep.Errors, ValidationError{Code: "V2", EntityID: projectID, Message: "project id does not match directory name"})
 	}
-	if room := metaString(meta, "room_id"); room != "" && !roomIDPattern.MatchString(room) {
+	if room := metaString(meta, "room_id"); room != "" && normalizeLegacyRoomID(room) == "" {
 		rep.Errors = append(rep.Errors, ValidationError{Code: "V6", EntityID: projectID, Field: "room_id", Message: "invalid matrix room id"})
 	}
 	for _, field := range []string{"created_at", "updated_at", "completed_at", "confirmed_at"} {
@@ -95,7 +113,7 @@ func ValidateLegacyProject(meta map[string]any, dirName string) *ValidationRepor
 				rep.Quarantined = append(rep.Quarantined, id)
 			}
 		}
-		if room := metaString(t, "room_id"); room != "" && !roomIDPattern.MatchString(room) {
+		if room := metaString(t, "room_id"); room != "" && normalizeLegacyRoomID(room) == "" {
 			rep.Errors = append(rep.Errors, ValidationError{Code: "V6", EntityID: id, Field: "room_id", Message: "invalid matrix room id"})
 		}
 		for _, field := range []string{"created_at", "updated_at", "completed_at", "confirmed_at"} {
@@ -200,8 +218,21 @@ type LegacyImportReport struct {
 	Validation     *ValidationReport     `json:"validation"`
 	Workflow       *WorkflowImportReport `json:"workflow,omitempty"`
 	Tasks          *TaskImportReport     `json:"tasks,omitempty"`
+	Rooms          *RoomImportReport     `json:"rooms,omitempty"`
 	Reconciliation *Reconciliation       `json:"reconciliation,omitempty"`
 	Conflicts      int                   `json:"conflicts"`
+}
+
+// RoomImportReport is the 13/28 §7.6 project_rooms projection of one legacy
+// project image. Conflicts are kept (import_conflicts) and the import
+// continues; a room already bound to another project is never silently
+// rebound.
+type RoomImportReport struct {
+	ProjectRoom string   `json:"project_room,omitempty"`
+	TaskRooms   []string `json:"task_rooms,omitempty"`
+	Bound       int      `json:"bound"`
+	Conflicts   int      `json:"conflicts"`
+	Skipped     int      `json:"skipped"`
 }
 
 // reconcileImport checks that the rows the import claims to have created are
@@ -257,6 +288,28 @@ func contentHash(v any) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// previewLegacyRooms reports the 13/28 §7.6 room projection without touching
+// the DB. The actual import uses importLegacyProjectRooms with the same
+// normalization.
+func previewLegacyRooms(meta map[string]any) *RoomImportReport {
+	rep := &RoomImportReport{}
+	if room := normalizeLegacyRoomID(metaString(meta, "project_room_id")); room != "" {
+		rep.ProjectRoom = room
+		rep.Bound++
+	}
+	seen := map[string]bool{}
+	for _, t := range legacyTasks(meta) {
+		room := normalizeLegacyRoomID(metaString(t, "room_id"))
+		if room == "" || seen[room] || room == rep.ProjectRoom {
+			continue
+		}
+		seen[room] = true
+		rep.TaskRooms = append(rep.TaskRooms, room)
+		rep.Bound++
+	}
+	return rep
+}
+
 // ImportLegacyProject validates and imports one legacy project meta.
 func (s *Store) ImportLegacyProject(ctx context.Context, req LegacyImportRequest, a Actor) (*LegacyImportReport, error) {
 	if req.Source == "" {
@@ -271,6 +324,7 @@ func (s *Store) ImportLegacyProject(ctx context.Context, req LegacyImportRequest
 	val := ValidateLegacyProject(req.Meta, req.DirName)
 	rep := &LegacyImportReport{DryRun: req.DryRun, Validation: val}
 	if req.DryRun {
+		rep.Rooms = previewLegacyRooms(req.Meta)
 		return rep, nil
 	}
 	if req.SHA256 == "" {
@@ -332,6 +386,11 @@ func (s *Store) ImportLegacyProject(ctx context.Context, req LegacyImportRequest
 		_ = finish("failed", map[string]any{"error": err.Error()}, "")
 		return nil, err
 	}
+	rooms, err := s.importLegacyProjectRooms(ctx, converged, req.Meta, batchID)
+	if err != nil {
+		_ = finish("failed", map[string]any{"error": err.Error()}, "")
+		return nil, err
+	}
 	var conflicts int
 	if err := s.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM import_conflicts WHERE batch_id = ?", batchID).Scan(&conflicts); err != nil {
 		return nil, fmt.Errorf("task: import legacy conflicts: %w", err)
@@ -368,7 +427,7 @@ func (s *Store) ImportLegacyProject(ctx context.Context, req LegacyImportRequest
 	if err := finish("completed", stats, converged); err != nil {
 		return nil, err
 	}
-	rep.BatchID, rep.Workflow, rep.Tasks, rep.Reconciliation, rep.Conflicts = batchID, wf, tk, rec, conflicts
+	rep.BatchID, rep.Workflow, rep.Tasks, rep.Rooms, rep.Reconciliation, rep.Conflicts = batchID, wf, tk, rooms, rec, conflicts
 	return rep, nil
 }
 
@@ -423,9 +482,103 @@ func (s *Store) ListImportBatches(ctx context.Context, limit int) ([]*ImportBatc
 }
 
 // RollbackImportBatch removes the rows created by one completed batch.
+
+// importLegacyProjectRooms projects the legacy room fields onto
+// res.project_rooms (13/28 §7.6): project_room_id -> role=project primary,
+// each task room_id -> role=task. source_room_id is provenance and is handled
+// separately by importProjectWorkflow. A room already bound to another
+// project is recorded as an import conflict and kept live (no silent rebind).
+func (s *Store) importLegacyProjectRooms(ctx context.Context, projectUID string, meta map[string]any, batchID string) (*RoomImportReport, error) {
+	preview := previewLegacyRooms(meta)
+	rep := &RoomImportReport{ProjectRoom: preview.ProjectRoom, TaskRooms: preview.TaskRooms}
+	if s.Res == nil {
+		rep.Skipped = preview.Bound
+		return rep, nil
+	}
+	now := s.now()
+	conflict := func(roomID, live string) error {
+		rep.Conflicts++
+		_, err := s.DB.ExecContext(ctx,
+			"INSERT INTO import_conflicts (id, batch_id, entity_type, entity_id, field, legacy_value, live_value, resolution, created_at) VALUES (?, ?, 'project_room', ?, 'room_id', ?, ?, 'kept_live', ?) ON DUPLICATE KEY UPDATE batch_id = VALUES(batch_id), legacy_value = VALUES(legacy_value), live_value = VALUES(live_value)",
+			NewID(), batchID, roomID, roomID, live, now)
+		return err
+	}
+	bind := func(roomID, role string, wantPrimary bool) error {
+		roomID = normalizeLegacyRoomID(roomID)
+		if roomID == "" {
+			return nil
+		}
+		var existing string
+		err := s.Res.QueryRowContext(ctx, "SELECT project_uid FROM project_rooms WHERE room_id = ?", roomID).Scan(&existing)
+		switch {
+		case err == nil:
+			if existing == projectUID {
+				return nil
+			}
+			return conflict(roomID, existing)
+		case !errors.Is(err, sql.ErrNoRows):
+			return fmt.Errorf("task: import legacy room %q: %w", roomID, err)
+		}
+		primary := wantPrimary
+		if primary {
+			var n int
+			if err := s.Res.QueryRowContext(ctx, "SELECT COUNT(*) FROM project_rooms WHERE project_uid = ? AND is_primary = 1 AND invalidated_at IS NULL", projectUID).Scan(&n); err != nil {
+				return fmt.Errorf("task: import legacy primary check %q: %w", roomID, err)
+			}
+			primary = n == 0
+		}
+		kind := "project_room"
+		if role == "task" {
+			kind = "task_room"
+		}
+		_, err = s.Res.ExecContext(ctx,
+			"INSERT INTO project_rooms (room_id, project_uid, role, is_primary, room_kind, bound_by, created_at) VALUES (?, ?, ?, ?, ?, 'legacy', ?)",
+			roomID, projectUID, role, boolInt(primary), kind, now)
+		if err != nil {
+			if isDuplicateKey(err) {
+				return conflict(roomID, "raced")
+			}
+			return fmt.Errorf("task: import legacy bind room %q: %w", roomID, err)
+		}
+		if _, err := s.DB.ExecContext(ctx,
+			"INSERT IGNORE INTO import_rows (id, batch_id, entity_type, entity_id, content_hash, created_at) VALUES (?, ?, 'project_room', ?, NULL, ?)",
+			NewID(), batchID, roomID, now); err != nil {
+			return fmt.Errorf("task: import legacy room row %q: %w", roomID, err)
+		}
+		rep.Bound++
+		return nil
+	}
+	if rep.ProjectRoom != "" {
+		if err := bind(rep.ProjectRoom, "project", true); err != nil {
+			return nil, err
+		}
+	}
+	seen := map[string]bool{rep.ProjectRoom: true}
+	for _, t := range legacyTasks(meta) {
+		roomID := normalizeLegacyRoomID(metaString(t, "room_id"))
+		if roomID == "" || seen[roomID] {
+			continue
+		}
+		seen[roomID] = true
+		if err := bind(roomID, "task", false); err != nil {
+			return nil, err
+		}
+	}
+	return rep, nil
+}
+
+// boolInt is the MySQL tinyint projection used by the room import.
+func boolInt(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
+}
+
 func (s *Store) RollbackImportBatch(ctx context.Context, batchID string, a Actor) error {
 	now := s.now()
-	return s.withTx(ctx, func(tx *sql.Tx) error {
+	var roomIDs []string
+	err := s.withTx(ctx, func(tx *sql.Tx) error {
 		var status string
 		if err := tx.QueryRowContext(ctx, "SELECT status FROM import_batches WHERE id = ? FOR UPDATE", batchID).Scan(&status); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
@@ -453,6 +606,8 @@ func (s *Store) RollbackImportBatch(ctx context.Context, batchID string, a Actor
 		rows.Close()
 		for _, r := range list {
 			switch r.kind {
+			case "project_room":
+				roomIDs = append(roomIDs, r.id)
 			case "task":
 				for _, q := range []string{
 					"DELETE FROM task_events WHERE task_id = ?",
@@ -502,6 +657,17 @@ func (s *Store) RollbackImportBatch(ctx context.Context, batchID string, a Actor
 		}
 		return recordProjectAudit(ctx, tx, batchID, a, "import.rollback", now)
 	})
+	if err != nil {
+		return err
+	}
+	if len(roomIDs) > 0 && s.Res != nil {
+		for _, roomID := range roomIDs {
+			if _, err := s.Res.ExecContext(ctx, "DELETE FROM project_rooms WHERE room_id = ?", roomID); err != nil {
+				return fmt.Errorf("task: rollback project room %q: %w", roomID, err)
+			}
+		}
+	}
+	return nil
 }
 
 // isDuplicateKey reports whether err is a MySQL/OceanBase duplicate-entry
