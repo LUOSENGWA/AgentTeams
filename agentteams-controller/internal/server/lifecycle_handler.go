@@ -14,6 +14,7 @@ import (
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/backend"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -98,6 +99,17 @@ func (h *LifecycleHandler) Sleep(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Externally managed workers (containerManaged=false) are stopped by
+	// the user's own process supervisor (systemd, a separate host, ...).
+	// The controller must not claim it stopped them: writing
+	// Phase=Sleeping and answering 200 would be a lie the reconciler
+	// cannot repair, because it deliberately skips container management
+	// for these workers (issue #1823).
+	if !worker.Spec.DesiredContainerMan() {
+		httputil.WriteError(w, http.StatusConflict, "worker is externally managed (containerManaged=false); the controller will not stop its process")
+		return
+	}
+
 	// Set desired state in spec (declarative, triggers reconciler)
 	sleeping := "Sleeping"
 	worker.Spec.State = &sleeping
@@ -142,6 +154,15 @@ func (h *LifecycleHandler) Restart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Restart issues a real stop + start on the configured backend. For an
+	// externally managed worker the controller owns no container, so a
+	// "restarted" answer would be unconfirmable; refuse before touching
+	// the desired state (issue #1823).
+	if !worker.Spec.DesiredContainerMan() {
+		httputil.WriteError(w, http.StatusConflict, "worker is externally managed (containerManaged=false); the controller cannot restart its process")
+		return
+	}
+
 	running := "Running"
 	worker.Spec.State = &running
 	if err := h.k8s.Update(r.Context(), &worker); err != nil {
@@ -170,6 +191,9 @@ func (h *LifecycleHandler) Restart(w http.ResponseWriter, r *http.Request) {
 	h.updateWorkerRuntimeReport(name, workerRuntimeReport{SkillHotReload: &skillHotReload})
 	if err := b.Start(r.Context(), name); err != nil {
 		if errors.Is(err, backend.ErrNotFound) {
+			// The reconciler creates the container on the next pass; a fresh
+			// container reads the projection at start, so the marker is consumed.
+			h.clearConfigPendingRestart(r.Context(), &worker)
 			httputil.WriteJSON(w, http.StatusOK, WorkerLifecycleResponse{Name: name, Phase: "Restarting"})
 			return
 		}
@@ -177,6 +201,9 @@ func (h *LifecycleHandler) Restart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The restarted container re-reads the runtime projection at start: the
+	// config surface's pending-restart marker is now consumed.
+	h.clearConfigPendingRestart(r.Context(), &worker)
 	_ = h.k8s.Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &worker)
 	worker.Status.Phase = "Running"
 	worker.Status.Message = ""
@@ -258,6 +285,16 @@ func (h *LifecycleHandler) EnsureReady(w http.ResponseWriter, r *http.Request) {
 	var worker v1beta1.Worker
 	if err := h.k8s.Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &worker); err != nil {
 		writeK8sError(w, "get worker", err)
+		return
+	}
+
+	// Ensure Ready promises "the worker is (or now is) running". For an
+	// externally managed worker the controller neither starts the remote
+	// process nor can verify it, so any readiness answer would be a claim
+	// it cannot back up (issue #1823). Refuse explicitly instead of
+	// acknowledging the request without establishing readiness.
+	if !worker.Spec.DesiredContainerMan() {
+		httputil.WriteError(w, http.StatusConflict, "worker is externally managed (containerManaged=false); the controller cannot establish or verify container readiness")
 		return
 	}
 
@@ -361,8 +398,12 @@ func (h *LifecycleHandler) Ready(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Authorization (self-only for workers) is enforced by RequireAuthz middleware.
+	report := readWorkerRuntimeReport(r)
+	if report.ProcessID == "" {
+		report.ProcessID = r.Header.Get("X-AgentTeams-Process-ID")
+	}
 	h.setReady(name, true)
-	h.updateWorkerRuntimeReport(name, readWorkerRuntimeReport(r))
+	h.updateWorkerRuntimeReport(name, report)
 	log.Printf("[READY] Worker %s reported ready", name)
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -389,6 +430,13 @@ type workerRuntimeReport struct {
 	LastFinishAt              string    `json:"lastFinishAt"`
 	SkillWarnings             *[]string `json:"skillWarnings"`
 	SkillHotReload            *bool     `json:"skillHotReload"`
+	// MatrixSyncReady is the Harness's Matrix sync readiness for its current
+	// process start. A pointer keeps an absent field from clearing a stored
+	// value: only an explicit true is persisted.
+	MatrixSyncReady *bool `json:"matrixSyncReady"`
+	// ProcessID identifies the reporting Harness process so a late report
+	// from a previous start cannot be attributed to the current one.
+	ProcessID string `json:"processId"`
 }
 
 func readWorkerRuntimeReport(r *http.Request) workerRuntimeReport {
@@ -404,7 +452,8 @@ func readWorkerRuntimeReport(r *http.Request) workerRuntimeReport {
 // Worker status. Failures are non-fatal: the next heartbeat re-sends them.
 func (h *LifecycleHandler) updateWorkerRuntimeReport(name string, report workerRuntimeReport) {
 	if !report.AutonomousChecksAvailable && report.LastActiveAt == "" && report.AgentStatus == "" &&
-		report.RunningTaskCount == nil && report.LastRunAt == "" && report.LastFinishAt == "" && report.SkillWarnings == nil && report.SkillHotReload == nil {
+		report.RunningTaskCount == nil && report.LastRunAt == "" && report.LastFinishAt == "" &&
+		report.SkillWarnings == nil && report.SkillHotReload == nil && report.MatrixSyncReady == nil && report.ProcessID == "" {
 		return
 	}
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
@@ -455,6 +504,16 @@ func (h *LifecycleHandler) updateWorkerRuntimeReport(name string, report workerR
 		}
 		if report.LastFinishAt != "" && report.LastFinishAt != worker.Status.LastFinishAt {
 			worker.Status.LastFinishAt = report.LastFinishAt
+			changed = true
+		}
+		// Matrix sync readiness is per process start and only ever set true: a
+		// stale report cannot clear a newer start's readiness, and the dispatch
+		// gate re-checks the process fence before trusting it.
+		if report.MatrixSyncReady != nil && *report.MatrixSyncReady &&
+			(!worker.Status.MatrixSyncReady || report.ProcessID != worker.Status.MatrixSyncReadyProcessID) {
+			worker.Status.MatrixSyncReady = true
+			worker.Status.MatrixSyncReadyAt = time.Now().UTC().Format(time.RFC3339)
+			worker.Status.MatrixSyncReadyProcessID = report.ProcessID
 			changed = true
 		}
 		if !changed {
@@ -536,5 +595,38 @@ func writeBackendError(w http.ResponseWriter, err error) {
 		httputil.WriteError(w, http.StatusConflict, err.Error())
 	default:
 		httputil.WriteError(w, http.StatusInternalServerError, err.Error())
+	}
+}
+
+// clearConfigPendingRestart removes the member-config pending-restart marker
+// after the container was restarted (or is about to be recreated by the
+// reconciler): the runtime re-reads runtime.yaml at container start, so the
+// recorded applies=restart keys are consumed by this restart.
+func (h *LifecycleHandler) clearConfigPendingRestart(ctx context.Context, worker *v1beta1.Worker) {
+	if worker == nil {
+		return
+	}
+	// The worker reconcile runs concurrently with the restart, so re-read under
+	// RetryOnConflict instead of writing the pre-restart object back.
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		var current v1beta1.Worker
+		if err := h.k8s.Get(ctx, client.ObjectKey{Name: worker.Name, Namespace: h.namespace}, &current); err != nil {
+			if apierrors.IsNotFound(err) {
+				return nil
+			}
+			return err
+		}
+		annotations := current.GetAnnotations()
+		if _, ok := annotations[v1beta1.AnnotationConfigPendingRestart]; !ok {
+			return nil
+		}
+		delete(annotations, v1beta1.AnnotationConfigPendingRestart)
+		current.SetAnnotations(annotations)
+		return h.k8s.Update(ctx, &current)
+	})
+	if err != nil {
+		// The restart itself succeeded; a stale marker only re-surfaces the
+		// restart hint on the next config read, so this must not fail the call.
+		log.Printf("clear config pending-restart marker for worker %s: %v", worker.Name, err)
 	}
 }

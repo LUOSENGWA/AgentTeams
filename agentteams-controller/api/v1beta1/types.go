@@ -66,6 +66,18 @@ const AnnotationWorkerTeamName = "agentteams.io/team-name"
 // (read-time merge — the Team never writes Worker specs).
 const AnnotationSubagentModelApplied = "agentteams.io/subagent-model-applied"
 
+// AnnotationModelGatewayURL pins the AI gateway endpoint projected into a
+// headless member's runtime.yaml (deepseek-harness, pi). The config surface
+// writes it when model.baseUrl is saved so the next member/team reconcile
+// keeps the override instead of re-rendering the cluster-wide gateway URL.
+const AnnotationModelGatewayURL = "agentteams.io/model-gateway-url"
+
+// AnnotationConfigPendingRestart records the member-config write whose
+// applies=restart keys the running container has not consumed yet. The
+// config surface reports them as pendingRestart until a restart clears the
+// marker (the runtime re-reads runtime.yaml at container start).
+const AnnotationConfigPendingRestart = "agentteams.io/config-pending-restart"
+
 // AccessEntry declares one cloud-permission grant under a logical
 // service. v1 supported services: "object-storage", "ai-gateway", "ai-registry", "schedulerx3".
 //
@@ -248,7 +260,7 @@ type WorkerSpec struct {
 	LlmRateLimitPause  string                     `json:"llmRateLimitPause,omitempty"`
 	LlmRateLimitJitter string                     `json:"llmRateLimitJitter,omitempty"`
 	LlmAcquireTimeout  string                     `json:"llmAcquireTimeout,omitempty"`
-	Runtime            string                     `json:"runtime,omitempty"`    // openclaw | copaw | hermes | qwenpaw | deepseek-harness | codex | opencode | qoder | claudecode (default: codex)
+	Runtime            string                     `json:"runtime,omitempty"`    // openclaw | copaw | hermes | qwenpaw | deepseek-harness | codex | opencode | qoder | claudecode | pi (default: codex)
 	Image              string                     `json:"image,omitempty"`      // custom Docker image
 	WorkerName         string                     `json:"workerName,omitempty"` // business/runtime identity (Matrix localpart, OSS path key)
 	Identity           string                     `json:"identity,omitempty"`
@@ -481,6 +493,19 @@ type WorkerStatus struct {
 	SkillHotReloadSpecHash string `json:"skillHotReloadSpecHash,omitempty"`
 	// SkillHotReloadBaseHash records the last applied legacy Worker spec without its Skills.
 	SkillHotReloadBaseHash string `json:"skillHotReloadBaseHash,omitempty"`
+
+	// MatrixSyncReady is set by a Harness ready report that carries
+	// matrixSyncReady=true: that start's Matrix sync consumer is live. Legacy
+	// runtimes never report it. The dispatcher only trusts it while
+	// MatrixSyncReadyProcessID matches the registered runtime start.
+	MatrixSyncReady bool `json:"matrixSyncReady,omitempty"`
+	// MatrixSyncReadyAt is the RFC3339 UTC time of the last accepted
+	// matrixSyncReady report.
+	MatrixSyncReadyAt string `json:"matrixSyncReadyAt,omitempty"`
+	// MatrixSyncReadyProcessID is the Harness process that reported readiness;
+	// it fences a late report from a previous start.
+	MatrixSyncReadyProcessID string `json:"matrixSyncReadyProcessID,omitempty"`
+
 	// SkillWarnings are non-blocking skill load/enable failures reported by the runtime.
 	SkillWarnings []string            `json:"skillWarnings,omitempty"`
 	Message       string              `json:"message,omitempty"`
