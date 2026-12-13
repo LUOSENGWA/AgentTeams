@@ -4,13 +4,17 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"sort"
 	"strings"
+	"time"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/matrix"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskforge"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -192,7 +196,34 @@ func (h *CoordinationHandler) ensureTaskPlanRoom(ctx context.Context, main map[s
 	if err != nil || len(failed) > 0 {
 		return "", fmt.Errorf("task room Human membership pending")
 	}
+	h.registerTaskRoomBinding(ctx, main, room.RoomID)
 	return room.RoomID, nil
+}
+
+// registerTaskRoomBinding records the freshly created task room in the
+// service's project_rooms table (role=task). The room is already usable if
+// this best-effort write fails; the migration tool/backfill pass catches up
+// and the project page starts from authoritative bindings only.
+func (h *CoordinationHandler) registerTaskRoomBinding(ctx context.Context, main map[string]any, roomID string) {
+	projectID := coordinationString(main, "project_id")
+	if projectID == "" || roomID == "" || h.deps.TaskForgeClient == nil {
+		return
+	}
+	body, err := json.Marshal(map[string]any{
+		"room_id": roomID, "role": "task", "is_primary": false, "room_kind": "task_room",
+	})
+	if err != nil {
+		return
+	}
+	claims := taskforge.Claims{
+		ActorType: taskforge.ActorSystem, ActorID: "controller",
+		TeamID: coordinationString(main, "team"), ProjectUID: projectID,
+		Audience: h.deps.TaskForgeClaimsAudience, IssuedAt: time.Now().Unix(),
+	}
+	status, resp, err := h.deps.TaskForgeClient.PutProjectRoom(ctx, claims, projectID, body)
+	if err != nil || (status != 200 && status != 201 && status != 409) {
+		slog.Warn("task room binding", "project", projectID, "room", roomID, "status", status, "err", err, "body", strings.TrimSpace(string(resp)))
+	}
 }
 
 // taskRoomDisplayName renders the visible task-room name from human intent
