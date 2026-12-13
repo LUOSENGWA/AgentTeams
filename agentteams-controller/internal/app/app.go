@@ -761,6 +761,12 @@ func (a *App) initReconcilers(_ context.Context) error {
 		return fmt.Errorf("setup HumanReconciler: %w", err)
 	}
 
+	if err := (&controller.LoopReconciler{
+		Client: a.mgr.GetClient(),
+	}).SetupWithManager(a.mgr); err != nil {
+		return fmt.Errorf("setup LoopReconciler: %w", err)
+	}
+
 	if a.cfg.ManagerEnabled {
 		mgrReconciler := &controller.ManagerReconciler{
 			ObservabilityReader: a.mgr.GetAPIReader(),
@@ -960,7 +966,7 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		PluginDir:                      a.cfg.PluginDir(),
 		SkillScanner:                   a.skillScanner,
 		AdminPasswordRotation:          a.adminPasswordRotation(),
-		TaskDispatchRequireMatrixReady: a.cfg.TaskDispatchRequireMatrixReady,	})
+		TaskDispatchRequireMatrixReady: a.cfg.TaskDispatchRequireMatrixReady})
 
 	// Optional controller → service observation writeback. Opt-in via
 	// AGENTTEAMS_SERVICE_URL; without it this changes nothing.
