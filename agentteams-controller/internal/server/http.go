@@ -672,7 +672,6 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("GET /api/v1/workers/{name}/plugins",
 		mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(
 			http.HandlerFunc(rh.WorkerPlugins(deps.KubeMode, deps.ContainerPrefix))))
-
 	// --- Worker package management (Pi runtime only; the worker's own
 	// bridge-bypass package executor, design). The read side follows
 	// the plugin registry boundary (ActionGet on "worker", team scope
