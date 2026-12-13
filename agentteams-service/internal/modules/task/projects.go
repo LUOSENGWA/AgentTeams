@@ -124,8 +124,8 @@ func (s *Store) CreateProject(ctx context.Context, p *Project, a Actor) (*Projec
 		if strings.TrimSpace(p.OwnerTeamID) != "" {
 			return nil, invalidRequest("task: project create: global scope cannot carry owner_team_id")
 		}
-	} else if strings.TrimSpace(p.OwnerTeamID) == "" {
-		return nil, invalidRequest("task: project create: owner_team_id is required for team/cross_team scope")
+	} else if p.OwnerScope == "team" && strings.TrimSpace(p.OwnerTeamID) == "" {
+		return nil, invalidRequest("task: project create: owner_team_id is required for team scope")
 	}
 	if p.Standalone {
 		p.OwnerScope, p.OwnerTeamID = "global", ""
