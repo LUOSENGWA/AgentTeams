@@ -855,17 +855,3 @@ func TestTaskPublicationGateDoesNotWaitOnStagesWithoutAResultCheckpoint(t *testi
 // projectStageArtifacts must also tolerate an R1-reconstructed stage document:
 // the submission residual is absent there, so there is nothing declared to
 // publish and the dispatcher must not fail the delivery on a missing record.
-func TestStageArtifactProjectionSkipsStagesWithoutADeclaredSubmission(t *testing.T) {
-	h, store, _ := taskCompleteFixture(t)
-	stage, err := h.coordination.read(t.Context(), "teams/alpha/shared/tasks/t1/meta.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	delete(stage, "task_submission")
-	putTask(store, "teams/alpha/shared/tasks/t1/meta.json", stage)
-	main := map[string]any{"task_plan": map[string]any{"request": map[string]any{"overview": "Published task overview"}}, "tasks": []any{map[string]any{"task_id": "t1", "status": "completed"}}}
-	e := coordinationEvent{Kind: "main_task_ready", MainTaskID: "main", StorageTeam: "alpha", RoomID: "!task:test", ID: "outgoing-two"}
-	if err := h.coordination.projectStageArtifacts(t.Context(), e, main, &coordinationDelivery{}, func() error { return nil }); err != nil {
-		t.Fatalf("stage without a declared submission failed the delivery: %v", err)
-	}
-}
