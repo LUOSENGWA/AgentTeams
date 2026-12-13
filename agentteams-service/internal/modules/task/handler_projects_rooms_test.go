@@ -575,3 +575,46 @@ func TestGetProjectRoomsProjectRoomIDWinsOverOriginColumn(t *testing.T) {
 		t.Fatalf("unmet expectations: %v", err)
 	}
 }
+
+// TestPutProjectRoomBindsByProjectKey pins the ref-resolution fix: a
+// key-addressed binding resolves the project first (uid miss, key hit) and
+// then authorizes/binds on the resolved uid.
+func TestPutProjectRoomBindsByProjectKey(t *testing.T) {
+	mux, workMock, resMock := putProjectRoomSetup(t)
+	workMock.ExpectQuery(regexp.QuoteMeta(projectRowQueryUID)).
+		WithArgs("proj-key").
+		WillReturnRows(sqlmock.NewRows(projectRowCols))
+	workMock.ExpectQuery(regexp.QuoteMeta(projectRowQueryKey)).
+		WithArgs("proj-key").
+		WillReturnRows(sqlmock.NewRows(projectRowCols).
+			AddRow("proj-1", "proj-key", "team", "team-1", "name", "active", "team", "", []byte{}, int64(1), metaNow, metaNow, []byte("{}"), ""))
+	resMock.ExpectBegin()
+	resMock.ExpectExec(regexp.QuoteMeta("INSERT INTO project_rooms")).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	resMock.ExpectExec("INSERT INTO .*audit_events").WillReturnResult(sqlmock.NewResult(1, 1))
+	resMock.ExpectCommit()
+
+	req := httptest.NewRequest(http.MethodPut, "/internal/v1/projects/proj-key/rooms", strings.NewReader(
+		"{\"room_id\":\"!room-key:matrix-local\"}"))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Atf-Actor-Type", "system")
+	req.Header.Set("X-Atf-Actor", "svc-x")
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("code = %d, want 201 (body %s)", w.Code, w.Body.String())
+	}
+	var out map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if out["project_uid"] != "proj-1" || out["room_id"] != "!room-key:matrix-local" {
+		t.Fatalf("response = %v, want project_uid=proj-1 room_id=!room-key", out)
+	}
+	if err := workMock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("work pool unmet expectations: %v", err)
+	}
+	if err := resMock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("res pool unmet expectations: %v", err)
+	}
+}

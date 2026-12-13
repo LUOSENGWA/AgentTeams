@@ -429,12 +429,15 @@ func (h *Handler) putProjectRoom(w http.ResponseWriter, r *http.Request) {
 		writeTaskError(w, invalidRequest("task: rooms binding requires a project uid or key"))
 		return
 	}
-	if err := h.authorizeProject(r.Context(), r, ref, true); err != nil {
+	// Resolve the project first: the path segment may be the project UID or the
+	// project key, and the ACL is keyed by UID. Resolving first is what makes
+	// key-addressed room bindings work (they used to answer 404 for a key).
+	p, err := h.Store.GetProjectByRef(r.Context(), ref)
+	if err != nil {
 		writeTaskError(w, err)
 		return
 	}
-	p, err := h.Store.GetProjectByRef(r.Context(), ref)
-	if err != nil {
+	if err := h.authorizeProject(r.Context(), r, p.UID, true); err != nil {
 		writeTaskError(w, err)
 		return
 	}
@@ -458,12 +461,14 @@ func (h *Handler) deleteProjectRoom(w http.ResponseWriter, r *http.Request) {
 		writeTaskError(w, invalidRequest("task: rooms unbind requires a project uid or key and room id"))
 		return
 	}
-	if err := h.authorizeProject(r.Context(), r, ref, true); err != nil {
+	// Same ref-resolution ordering as putProjectRoom: authorize on the resolved
+	// project UID so a key-addressed unbind works too.
+	p, err := h.Store.GetProjectByRef(r.Context(), ref)
+	if err != nil {
 		writeTaskError(w, err)
 		return
 	}
-	p, err := h.Store.GetProjectByRef(r.Context(), ref)
-	if err != nil {
+	if err := h.authorizeProject(r.Context(), r, p.UID, true); err != nil {
 		writeTaskError(w, err)
 		return
 	}
