@@ -505,7 +505,6 @@ type WorkerStatus struct {
 	// MatrixSyncReadyProcessID is the Harness process that reported readiness;
 	// it fences a late report from a previous start.
 	MatrixSyncReadyProcessID string `json:"matrixSyncReadyProcessID,omitempty"`
-
 	// SkillWarnings are non-blocking skill load/enable failures reported by the runtime.
 	SkillWarnings []string            `json:"skillWarnings,omitempty"`
 	Message       string              `json:"message,omitempty"`

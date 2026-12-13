@@ -64,8 +64,7 @@ func (*Adapter) Surface() runtimeconfig.Surface {
 				{Key: KeyMCPServers, Label: "MCP servers", Type: "object", Applies: runtimeconfig.AppliesRestart},
 			}},
 			{ID: "skills", Label: "Skills", Fields: []runtimeconfig.Field{
-				{Key: KeySkills, Label: "Enabled skills", Type: "string-list", Applies: runtimeconfig.AppliesRestart},
-			}},
+				{Key: KeySkills, Label: "Enabled skills", Type: "string-list", Applies: runtimeconfig.AppliesRestart}}},
 		},
 	}
 }

@@ -59,8 +59,7 @@ type ServerDeps struct {
 	GatewayURL            string
 	DefaultWorkerRuntime  string // install-time default for Worker create requests
 	DefaultManagerRuntime string // install-time default for Manager prompt requests
-	DefaultModel          string // install-time model for Worker create requests without a model
-	// InternalToken enables the /internal/v1 surface when non-empty.
+	DefaultModel          string // install-time model for Worker create requests without a model	// InternalToken enables the /internal/v1 surface when non-empty.
 	// It is the shared service↔controller bearer; empty = routes not
 	// registered at all (no internal surface on deployments without the
 	// service).
@@ -134,8 +133,7 @@ type ServerDeps struct {
 	// Effective only when TaskStateBackend is wired; off by default.
 	TaskForgeRecoveryCutover bool
 	WorkerAgentDir           string // source of builtin agent templates (skill catalog)
-	PluginDir                string // bundled plugin packages (skill catalog plugin source); empty = no plugin entries
-	// TaskDispatchRequireMatrixReady gates handoff creation and Matrix
+	PluginDir                string // bundled plugin packages (skill catalog plugin source); empty = no plugin entries	// TaskDispatchRequireMatrixReady gates handoff creation and Matrix
 	// assignment delivery on the recipient Harness having reported
 	// matrixSyncReady for its current runtime start. Off by default.
 	TaskDispatchRequireMatrixReady bool

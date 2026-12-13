@@ -55,8 +55,7 @@ func (*Adapter) Surface() runtimeconfig.Surface {
 				{Key: KeyRuntimeMaxRoomProcesses, Label: "Max room processes", Type: "int", Default: 16, Unit: "processes", Applies: runtimeconfig.AppliesRestart},
 				{Key: KeyRuntimeIdleReapMinutes, Label: "Idle reap minutes", Type: "int", Default: 30, Unit: "min", Applies: runtimeconfig.AppliesRestart},
 				{Key: KeyRuntimeTurnTimeoutSeconds, Label: "Turn timeout seconds", Type: "int", Default: 1800, Unit: "s", Applies: runtimeconfig.AppliesRestart},
-				{Key: KeyRuntimeMirrorIntervalSeconds, Label: "Mirror interval seconds", Type: "int", Default: 60, Unit: "s", Applies: runtimeconfig.AppliesRestart},
-			}},
+				{Key: KeyRuntimeMirrorIntervalSeconds, Label: "Mirror interval seconds", Type: "int", Default: 60, Unit: "s", Applies: runtimeconfig.AppliesRestart}}},
 		},
 	}
 }

@@ -290,10 +290,9 @@ func (r *WorkerReconciler) reconcileNormal(ctx context.Context, w *v1beta1.Worke
 	if inTeam {
 		mctx.AgentRole = teamRole
 		mctx.OperatorPermissionLevel = r.owningTeamAdminPermissionLevel(ctx, w)
-		mctx.AppliedSpecHash = workerTeamPodHash(mctx.AppliedSpecHash, mctx.TeamName, teamRole)
-		mctx.AppliedSpecHash = workerOperatorPermissionHash(mctx.AppliedSpecHash, mctx.OperatorPermissionLevel)
+		mctx.AppliedSpecHash = workerTeamPodHash(mctx.AppliedSpecHash, mctx.TeamName, teamRole, mctx.OperatorPermissionLevel)
 		if skillBaseHash != "" {
-			skillBaseHash = workerTeamPodHash(skillBaseHash, mctx.TeamName, teamRole)
+			skillBaseHash = workerTeamPodHash(skillBaseHash, mctx.TeamName, teamRole, mctx.OperatorPermissionLevel)
 		}
 	} else {
 		mctx.TeamName = ""
@@ -952,9 +951,9 @@ func workerPodHash(spec v1beta1.WorkerSpec, runtime, backendRuntime string, reso
 	return hashAppliedWorkerSpecForRuntimeAndResources(hashSpecWithLlmTuningDefaults(hashSpec, teamLlmTuning), runtime, resources)
 }
 
-func workerTeamPodHash(specHash, team string, role MemberRole) string {
+func workerTeamPodHash(specHash, team string, role MemberRole, operatorPermissionLevel int) string {
 	h := fnv.New64a()
-	data, _ := json.Marshal([]string{specHash, team, role.String()})
+	data, _ := json.Marshal([]any{specHash, team, role.String(), operatorPermissionLevel})
 	_, _ = h.Write(data)
 	return fmt.Sprintf("%x", h.Sum64())
 }
@@ -963,15 +962,6 @@ func workerTeamPodHash(specHash, team string, role MemberRole) string {
 // permission level into the applied spec hash so a permissionLevel change
 // converges through container recreation. A zero level (no owning team admin
 // resolved) leaves the hash untouched.
-func workerOperatorPermissionHash(specHash string, operatorPermissionLevel int) string {
-	if operatorPermissionLevel == 0 {
-		return specHash
-	}
-	h := fnv.New64a()
-	data, _ := json.Marshal([]any{specHash, operatorPermissionLevel})
-	_, _ = h.Write(data)
-	return fmt.Sprintf("%x", h.Sum64())
-}
 
 func workerCanApplySkillUpdate(status v1beta1.WorkerStatus, skillBaseHash string) bool {
 	return status.SpecHash != "" && status.SkillHotReloadSpecHash == status.SpecHash &&
