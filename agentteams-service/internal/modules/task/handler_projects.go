@@ -357,7 +357,7 @@ func (h *Handler) getProjectRooms(w http.ResponseWriter, r *http.Request) {
 		seen[roomID] = true
 		rooms = append(rooms, projectRoom{RoomID: roomID, Kind: kind, TaskID: taskID, Title: title})
 	}
-	// 1. The committed legacy meta document's own room fields
+	// 1. The committed legacy meta document's own project-room fields
 	// (metaString tolerates absent or non-string values).
 	if p.Metadata != nil {
 		addRoom(metaString(p.Metadata, "room_id"), "project", "", p.Name)
@@ -367,16 +367,24 @@ func (h *Handler) getProjectRooms(w http.ResponseWriter, r *http.Request) {
 		// show their room without re-backfilling; same class as room_id,
 		// which wins on equal room ids (added first).
 		addRoom(metaString(p.Metadata, "project_room_id"), "project", "", p.Name)
-		addRoom(metaString(p.Metadata, "source_room_id"), "source", "", p.Name)
 	}
-	// 2. The project's origin room column.
-	addRoom(p.OriginRoomID, "source", "", p.Name)
-	// 3. res.project_rooms role bindings (kind = role).
+	// 2. res.project_rooms role bindings (kind = role). Bindings come before
+	// the provenance source room: a wizard-created project binds the DM it
+	// was initiated from, so the same room is both origin/source and the
+	// project's primary room; the binding is the authoritative kind and must
+	// not be masked by the source fallback.
 	if bings, berr := h.Store.ListResProjectRooms(r.Context(), p.UID); berr == nil {
 		for _, b := range bings {
 			addRoom(b.RoomID, b.Role, "", p.Name)
 		}
 	}
+	// 3. Provenance-only source rooms (legacy meta source_room_id / the
+	// projects.origin_room_id column). Added after bindings so a bound room
+	// keeps its authoritative kind.
+	if p.Metadata != nil {
+		addRoom(metaString(p.Metadata, "source_room_id"), "source", "", p.Name)
+	}
+	addRoom(p.OriginRoomID, "source", "", p.Name)
 	// 4. Task origin rooms (kind "task" with the task id + title).
 	if trooms, terr := h.Store.ListProjectTaskRooms(r.Context(), p.UID); terr == nil {
 		for _, t := range trooms {
