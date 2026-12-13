@@ -97,10 +97,10 @@ func TestCreateTaskRoomInferenceFillsProject(t *testing.T) {
 	}
 }
 
-// TestCreateTaskRoomUnboundStaysProjectless is A-case 2: an origin room
-// without a binding resolves to the empty project = the project stays
-// optional (A1); the task is created project-less.
-func TestCreateTaskRoomUnboundStaysProjectless(t *testing.T) {
+// TestCreateTaskRoomUnboundRequiresStandalone pins the mandatory-project
+// rule: an origin room without a project binding no longer silently creates
+// a project-less task; the caller must opt into standalone.
+func TestCreateTaskRoomUnboundRequiresStandalone(t *testing.T) {
 	resDB, resMock, err := sqlmock.New()
 	if err != nil {
 		t.Fatal(err)
@@ -120,10 +120,6 @@ func TestCreateTaskRoomUnboundStaysProjectless(t *testing.T) {
 	resMock.ExpectQuery(regexp.QuoteMeta(roomBindingQuery)).
 		WithArgs("!room-b:matrix-local").
 		WillReturnError(sql.ErrNoRows)
-	workMock.ExpectBegin()
-	workMock.ExpectExec(regexp.QuoteMeta("INSERT INTO tasks")).
-		WillReturnResult(sqlmock.NewResult(1, 1))
-	createTaskTail(t, workMock)
 
 	req := httptest.NewRequest(http.MethodPost, "/internal/v1/tasks", strings.NewReader(
 		"{\"id\":\"task-b\",\"title\":\"t-b\",\"room_id\":\"!room-b:matrix-local\"}"))
@@ -132,15 +128,8 @@ func TestCreateTaskRoomUnboundStaysProjectless(t *testing.T) {
 	req.Header.Set("X-Atf-Actor", "svc-x")
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, req)
-	if w.Code != http.StatusCreated {
-		t.Fatalf("code = %d, want 201 (body %s)", w.Code, w.Body.String())
-	}
-	var view map[string]any
-	if err := json.Unmarshal(w.Body.Bytes(), &view); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if v, _ := view["project_uid"].(string); v != "" {
-		t.Fatalf("created task project_uid = %q, want empty (unbound room)", v)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("code = %d, want 400 (body %s)", w.Code, w.Body.String())
 	}
 	if err := resMock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("res pool unmet expectations: %v", err)
@@ -206,9 +195,9 @@ func TestCreateTaskExplicitProjectWinsOverRoom(t *testing.T) {
 	}
 }
 
-// TestCreateTaskNoRoomNoResQuery is A-case 4: no origin room at all =
-// the inference is skipped entirely (the res pool is never touched).
-func TestCreateTaskNoRoomNoResQuery(t *testing.T) {
+// TestCreateTaskNoRoomRequiresProject pins the same mandatory-project rule
+// for a create with no origin room at all: no DB write happens.
+func TestCreateTaskNoRoomRequiresProject(t *testing.T) {
 	resDB, resMock, err := sqlmock.New()
 	if err != nil {
 		t.Fatal(err)
@@ -225,11 +214,6 @@ func TestCreateTaskNoRoomNoResQuery(t *testing.T) {
 	mux := http.NewServeMux()
 	h.RegisterAt(mux, "/internal/v1")
 
-	workMock.ExpectBegin()
-	workMock.ExpectExec(regexp.QuoteMeta("INSERT INTO tasks")).
-		WillReturnResult(sqlmock.NewResult(1, 1))
-	createTaskTail(t, workMock)
-
 	req := httptest.NewRequest(http.MethodPost, "/internal/v1/tasks", strings.NewReader(
 		"{\"id\":\"task-d\",\"title\":\"t-d\"}"))
 	req.Header.Set("Content-Type", "application/json")
@@ -237,8 +221,8 @@ func TestCreateTaskNoRoomNoResQuery(t *testing.T) {
 	req.Header.Set("X-Atf-Actor", "svc-x")
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, req)
-	if w.Code != http.StatusCreated {
-		t.Fatalf("code = %d, want 201 (body %s)", w.Code, w.Body.String())
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("code = %d, want 400 (body %s)", w.Code, w.Body.String())
 	}
 	if err := resMock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("res pool must see NO query without a room: %v", err)
@@ -467,10 +451,10 @@ func TestPutProjectRoomBadRole(t *testing.T) {
 }
 
 // TestGetProjectRoomsLegacyProjectRoomIDOnly pins the legacy-generation
-// read-path compatibility (yellow #30): a project whose committed
-// metadata carries only project_room_id (the legacy name for the
-// project's own room) surfaces that room with kind "project" — no
-// re-backfilling required after an upgrade.
+// A project whose committed metadata carries only project_room_id (the
+// legacy name for the project's own room) reports it as provenance, not as
+// an authoritative project room: legacy values must be backfilled into
+// project_rooms before the UI treats them as bindings.
 func TestGetProjectRoomsLegacyProjectRoomIDOnly(t *testing.T) {
 	workDB, workMock, err := sqlmock.New()
 	if err != nil {
@@ -505,27 +489,26 @@ func TestGetProjectRoomsLegacyProjectRoomIDOnly(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	rooms, ok := resp["rooms"].([]any)
-	if !ok {
-		t.Fatalf("rooms not a list: %v", resp["rooms"])
+	rooms, _ := resp["rooms"].([]any)
+	if len(rooms) != 0 {
+		t.Fatalf("rooms = %d entries (%v), want 0 before backfill", len(rooms), rooms)
 	}
-	if len(rooms) != 1 {
-		t.Fatalf("rooms = %d entries (%v), want exactly 1", len(rooms), rooms)
+	prov, _ := resp["provenance"].([]any)
+	if len(prov) != 1 {
+		t.Fatalf("provenance = %d entries (%v), want exactly 1", len(prov), prov)
 	}
-	room, _ := rooms[0].(map[string]any)
-	if room["room_id"] != "!legacy-room:matrix-local" || room["kind"] != "project" {
-		t.Fatalf("room = %v, want !legacy-room:matrix-local with kind project", room)
+	room, _ := prov[0].(map[string]any)
+	if room["room_id"] != "!legacy-room:matrix-local" || room["kind"] != "legacy_project_room" {
+		t.Fatalf("room = %v, want !legacy-room:matrix-local with kind legacy_project_room", room)
 	}
 	if err := workMock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("unmet expectations: %v", err)
 	}
 }
 
-// TestGetProjectRoomsProjectRoomIDWinsOverOriginColumn pins the first-wins
-// dedup order: when the legacy meta's project_room_id equals the project's
-// origin_room_id column value, the room is reported once with kind
-// "project" (the metadata source is read before the origin column), not
-// "source".
+// When the legacy meta's project_room_id equals the project's
+// origin_room_id, provenance dedups first-wins: one entry, kind
+// legacy_project_room (metadata is read before the origin column).
 func TestGetProjectRoomsProjectRoomIDWinsOverOriginColumn(t *testing.T) {
 	workDB, workMock, err := sqlmock.New()
 	if err != nil {
@@ -560,16 +543,17 @@ func TestGetProjectRoomsProjectRoomIDWinsOverOriginColumn(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	rooms, ok := resp["rooms"].([]any)
-	if !ok {
-		t.Fatalf("rooms not a list: %v", resp["rooms"])
+	rooms, _ := resp["rooms"].([]any)
+	if len(rooms) != 0 {
+		t.Fatalf("rooms = %d entries (%v), want 0 before backfill", len(rooms), rooms)
 	}
-	if len(rooms) != 1 {
-		t.Fatalf("rooms = %d entries (%v), want exactly 1 (dedup)", len(rooms), rooms)
+	prov, _ := resp["provenance"].([]any)
+	if len(prov) != 1 {
+		t.Fatalf("provenance = %d entries (%v), want exactly 1 (dedup)", len(prov), prov)
 	}
-	room, _ := rooms[0].(map[string]any)
-	if room["room_id"] != "!dup-room:matrix-local" || room["kind"] != "project" {
-		t.Fatalf("room = %v, want kind project (first-wins over origin column)", room)
+	room, _ := prov[0].(map[string]any)
+	if room["room_id"] != "!dup-room:matrix-local" || room["kind"] != "legacy_project_room" {
+		t.Fatalf("room = %v, want kind legacy_project_room (first-wins over origin column)", room)
 	}
 	if err := workMock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("unmet expectations: %v", err)

@@ -66,7 +66,7 @@ func validateMainTaskTx(ctx context.Context, tx *sql.Tx, taskID, mainID string) 
 // Project tasks keep their project ACL; the scope fields only carry the
 // dispatch team (already set by the handler from the project owner team).
 func resolveScope(t *Task, c Caller) {
-	if t.ProjectUID != "" {
+	if t.ProjectUID != "" && !t.Standalone {
 		if t.ScopeType == "" {
 			t.ScopeType = ScopeTeam
 		}

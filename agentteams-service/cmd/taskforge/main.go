@@ -62,6 +62,20 @@ func run() int {
 	}
 	lg.Info("work schema self-check ok", "applied", state.Applied, "want", state.Want, "latest", state.Latest)
 	store := task.NewStore(work)
+	if resDSN := os.Getenv("TASKFORGE_RES_DSN"); resDSN != "" {
+		resDB, err := db.Open(ctx, resDSN)
+		if err != nil {
+			lg.Error("open res db", "err", err)
+			return 1
+		}
+		defer resDB.Close()
+		schema, err := db.SchemaOf(resDSN)
+		if err != nil {
+			lg.Error("parse res schema", "err", err)
+			return 2
+		}
+		store.Res, store.ResSchema = resDB, schema
+	}
 	if cfgDSN := os.Getenv("TASKFORGE_CFG_DSN"); cfgDSN != "" {
 		cfgDB, err := db.Open(ctx, cfgDSN)
 		if err != nil {

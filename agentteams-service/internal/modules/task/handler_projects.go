@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -17,6 +18,7 @@ type projectView struct {
 	OwnerTeamID  string   `json:"owner_team_id,omitempty"`
 	Name         string   `json:"name"`
 	Status       string   `json:"status"`
+	Standalone   bool     `json:"standalone"`
 	PauseSources []string `json:"pause_sources,omitempty"`
 	Version      int64    `json:"version"`
 	CreatedAt    string   `json:"created_at"`
@@ -24,14 +26,36 @@ type projectView struct {
 }
 
 func toProjectView(p *Project) projectView {
+	standalone := p.Standalone || p.OwnerScope == "global"
+	if p.Metadata != nil {
+		if v, ok := p.Metadata["standalone"].(bool); ok {
+			standalone = v
+		}
+	}
 	return projectView{
 		UID: p.UID, Key: p.Key, OwnerScope: p.OwnerScope, OwnerTeamID: p.OwnerTeamID,
-		Name: p.Name, Status: p.Status, PauseSources: p.PauseSources, Version: p.Version,
+		Name: p.Name, Status: p.Status, Standalone: standalone, PauseSources: p.PauseSources, Version: p.Version,
 		CreatedAt: p.CreatedAt.Format(timeFormat), UpdatedAt: p.UpdatedAt.Format(timeFormat),
 	}
 }
 
 const timeFormat = "2006-01-02T15:04:05.999999Z07:00"
+
+// projectRoomIDPattern mirrors the Matrix room-id shape used by the legacy
+// importer (13/28 §4.4): one sigil-prefixed opaque id plus a server suffix.
+var projectRoomIDPattern = regexp.MustCompile(`^![^:]+:.+$`)
+
+// validProjectRoomKind accepts only the project-owned room kind for a
+// role=project binding. Team/worker/direct rooms are runtime collaboration
+// rooms and must never become a project's primary room.
+func validProjectRoomKind(kind string) bool {
+	switch strings.TrimSpace(kind) {
+	case "", "project_room":
+		return true
+	default:
+		return false
+	}
+}
 
 func (h *Handler) createTask(w http.ResponseWriter, r *http.Request) {
 	var body struct {
@@ -66,6 +90,10 @@ func (h *Handler) createTask(w http.ResponseWriter, r *http.Request) {
 		// the legacy protocol meta.json residual is the fallback for
 		// callers that only carry the document.
 		RoomID string `json:"room_id"`
+		// Standalone explicitly permits a task without project context: the
+		// service materialises a standalone project (owner_scope=global) and
+		// the task joins it. Without this flag a project-less create is a 400.
+		Standalone bool `json:"standalone"`
 	}
 	if err := decodeBody(r, &body); err != nil {
 		writeTaskError(w, err)
@@ -96,6 +124,27 @@ func (h *Handler) createTask(w http.ResponseWriter, r *http.Request) {
 		}
 		body.ProjectUID = uid
 	}
+	ensuredStandalone := false
+	if body.ProjectUID == "" {
+		if !body.Standalone {
+			writeTaskError(w, invalidRequest("task: create: project_uid is required (or pass standalone=true for an explicit standalone task)"))
+			return
+		}
+		scope := strings.TrimSpace(body.TeamID)
+		if scope == "" {
+			scope = strings.TrimSpace(CallerFromRequest(r).TeamUID)
+		}
+		if scope == "" {
+			scope = strings.TrimSpace(CallerFromRequest(r).ActorID)
+		}
+		p, perr := h.Store.EnsureStandaloneProject(r.Context(), actorOf(r), scope)
+		if perr != nil {
+			writeTaskError(w, perr)
+			return
+		}
+		body.ProjectUID = p.UID
+		ensuredStandalone = true
+	}
 	if body.ID == "" {
 		body.ID = NewID()
 	}
@@ -105,9 +154,13 @@ func (h *Handler) createTask(w http.ResponseWriter, r *http.Request) {
 	c := CallerFromRequest(r)
 	var ownerTeam string
 	if body.ProjectUID != "" {
-		if err := h.authorizeProject(r.Context(), r, body.ProjectUID, true); err != nil {
-			writeTaskError(w, err)
-			return
+		// The standalone project was materialised by this call, so the caller
+		// has no pre-existing ACL row yet; its creation is the authorization.
+		if !ensuredStandalone {
+			if err := h.authorizeProject(r.Context(), r, body.ProjectUID, true); err != nil {
+				writeTaskError(w, err)
+				return
+			}
 		}
 		p, err := h.Store.GetProject(r.Context(), body.ProjectUID)
 		if err != nil {
@@ -129,7 +182,7 @@ func (h *Handler) createTask(w http.ResponseWriter, r *http.Request) {
 		RetryOfTaskID: body.RetryOfTaskID, SourceEventID: body.SourceEventID,
 		FinalRecipientType: body.FinalRecipientType, FinalRecipientID: body.FinalRecipientID,
 		DispatchAgentID: body.DispatchAgentID, MetadataJSON: body.MetadataJSON,
-		OriginRoomID: roomID,
+		OriginRoomID: roomID, Standalone: ensuredStandalone,
 	}
 	if t.TeamID == "" {
 		t.TeamID = ownerTeam
@@ -216,6 +269,13 @@ func (h *Handler) createProject(w http.ResponseWriter, r *http.Request) {
 		// Provenance only - projects.origin_room_id, never the
 		// project_rooms binding table (16-数据模型 §2.4).
 		SourceRoomID string `json:"source_room_id"`
+		// ProjectRoomID is the project-owned room created before this call.
+		// Non-standalone projects require it; the binding is written in the
+		// same service create transaction.
+		ProjectRoomID string `json:"project_room_id"`
+		RoomKind      string `json:"project_room_kind"`
+		Standalone    bool   `json:"standalone"`
+		ProjectType   string `json:"project_type"`
 	}
 	if err := decodeBody(r, &body); err != nil {
 		writeTaskError(w, err)
@@ -223,6 +283,26 @@ func (h *Handler) createProject(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.UID == "" {
 		body.UID = NewID()
+	}
+	if body.Standalone {
+		body.OwnerScope, body.OwnerTeamID = "global", ""
+	}
+	if body.OwnerScope == "" {
+		body.OwnerScope = "team"
+	}
+	if !body.Standalone {
+		if body.ProjectRoomID = strings.TrimSpace(body.ProjectRoomID); body.ProjectRoomID == "" {
+			writeTaskError(w, invalidRequest("task: project create: project_room_id is required (pass standalone=true only for an explicit standalone project)"))
+			return
+		}
+		if !projectRoomIDPattern.MatchString(body.ProjectRoomID) {
+			writeTaskError(w, invalidRequest("task: project create: project_room_id is not a Matrix room id"))
+			return
+		}
+	}
+	if !validProjectRoomKind(body.RoomKind) {
+		writeTaskError(w, invalidRequest("task: project create: project_room_kind must be project_room; team/worker/direct rooms cannot be project rooms"))
+		return
 	}
 	if h.ACL != nil {
 		if err := h.ACL.AuthorizeCreateProject(CallerFromRequest(r), body.OwnerTeamID); err != nil {
@@ -232,7 +312,8 @@ func (h *Handler) createProject(w http.ResponseWriter, r *http.Request) {
 	}
 	p, err := h.Store.CreateProject(r.Context(), &Project{
 		UID: body.UID, Key: body.Key, OwnerScope: body.OwnerScope, OwnerTeamID: body.OwnerTeamID, Name: body.Name,
-		OriginRoomID: strings.TrimSpace(body.SourceRoomID),
+		OriginRoomID: strings.TrimSpace(body.SourceRoomID), ProjectRoomID: strings.TrimSpace(body.ProjectRoomID),
+		RoomKind: body.RoomKind, Standalone: body.Standalone, ProjectType: strings.TrimSpace(body.ProjectType),
 	}, actorOf(r))
 	if err != nil {
 		writeTaskError(w, err)
@@ -309,9 +390,10 @@ type projectRoom struct {
 }
 
 type projectRoomsResponse struct {
-	ProjectID string        `json:"project_id"`
-	TeamID    string        `json:"team_id,omitempty"`
-	Rooms     []projectRoom `json:"rooms"`
+	ProjectID  string        `json:"project_id"`
+	TeamID     string        `json:"team_id,omitempty"`
+	Rooms      []projectRoom `json:"rooms"`
+	Provenance []projectRoom `json:"provenance,omitempty"`
 }
 
 // getProjectRooms serves GET {prefix}/projects/{uid}/rooms (L1 rooms
@@ -348,6 +430,7 @@ func (h *Handler) getProjectRooms(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	rooms := make([]projectRoom, 0, 4)
+	provenance := make([]projectRoom, 0, 4)
 	seen := make(map[string]bool)
 	addRoom := func(roomID, kind, taskID, title string) {
 		roomID = strings.TrimSpace(roomID)
@@ -357,45 +440,42 @@ func (h *Handler) getProjectRooms(w http.ResponseWriter, r *http.Request) {
 		seen[roomID] = true
 		rooms = append(rooms, projectRoom{RoomID: roomID, Kind: kind, TaskID: taskID, Title: title})
 	}
-	// 1. The committed legacy meta document's own project-room fields
-	// (metaString tolerates absent or non-string values).
-	if p.Metadata != nil {
-		addRoom(metaString(p.Metadata, "room_id"), "project", "", p.Name)
-		// project_room_id is the legacy-generation name for the project's
-		// own room (28-真实语料-字段级分析 §4.4; import mapping role=project,
-		// is_primary=1). Read-only compatibility so historical projects
-		// show their room without re-backfilling; same class as room_id,
-		// which wins on equal room ids (added first).
-		addRoom(metaString(p.Metadata, "project_room_id"), "project", "", p.Name)
-	}
-	// 2. res.project_rooms role bindings (kind = role). Bindings come before
-	// the provenance source room: a wizard-created project binds the DM it
-	// was initiated from, so the same room is both origin/source and the
-	// project's primary room; the binding is the authoritative kind and must
-	// not be masked by the source fallback.
+	// 1. res.project_rooms role bindings (kind = role) are the ONLY project
+	// rooms. Legacy meta/origin/task origin values are provenance, never a
+	// binding substitute: a project page that shows a leader DM as its room
+	// is exactly the defect this split removes.
 	if bings, berr := h.Store.ListResProjectRooms(r.Context(), p.UID); berr == nil {
 		for _, b := range bings {
 			addRoom(b.RoomID, b.Role, "", p.Name)
 		}
 	}
-	// 3. Provenance-only source rooms (legacy meta source_room_id / the
-	// projects.origin_room_id column). Added after bindings so a bound room
-	// keeps its authoritative kind.
-	if p.Metadata != nil {
-		addRoom(metaString(p.Metadata, "source_room_id"), "source", "", p.Name)
+	// 2. Provenance (read-only, explicitly not project rooms): committed
+	// legacy meta room fields, the project origin room, and task origin
+	// rooms. Deduplicated against authoritative bindings first-wins.
+	addProvenance := func(roomID, kind, taskID, title string) {
+		roomID = strings.TrimSpace(roomID)
+		if roomID == "" || seen[roomID] {
+			return
+		}
+		seen[roomID] = true
+		provenance = append(provenance, projectRoom{RoomID: roomID, Kind: kind, TaskID: taskID, Title: title})
 	}
-	addRoom(p.OriginRoomID, "source", "", p.Name)
-	// 4. Task origin rooms (kind "task" with the task id + title).
+	if p.Metadata != nil {
+		addProvenance(metaString(p.Metadata, "room_id"), "legacy_room", "", p.Name)
+		addProvenance(metaString(p.Metadata, "project_room_id"), "legacy_project_room", "", p.Name)
+		addProvenance(metaString(p.Metadata, "source_room_id"), "source", "", p.Name)
+	}
+	addProvenance(p.OriginRoomID, "source", "", p.Name)
 	if trooms, terr := h.Store.ListProjectTaskRooms(r.Context(), p.UID); terr == nil {
 		for _, t := range trooms {
 			title := strings.TrimSpace(t.Title)
 			if title == "" {
 				title = t.TaskID
 			}
-			addRoom(t.RoomID, "task", t.TaskID, title)
+			addProvenance(t.RoomID, "task_origin", t.TaskID, title)
 		}
 	}
-	writeJSON(w, http.StatusOK, projectRoomsResponse{ProjectID: p.UID, TeamID: p.OwnerTeamID, Rooms: rooms})
+	writeJSON(w, http.StatusOK, projectRoomsResponse{ProjectID: p.UID, TeamID: p.OwnerTeamID, Rooms: rooms, Provenance: provenance})
 }
 
 // putProjectRoom binds one Matrix room to the project (SPEC-PROJECT-UID-
@@ -413,6 +493,7 @@ func (h *Handler) putProjectRoom(w http.ResponseWriter, r *http.Request) {
 		RoomID    string `json:"room_id"`
 		Role      string `json:"role"`
 		IsPrimary bool   `json:"is_primary"`
+		RoomKind  string `json:"room_kind"`
 	}
 	if err := decodeBody(r, &body); err != nil {
 		writeTaskError(w, err)
@@ -432,6 +513,25 @@ func (h *Handler) putProjectRoom(w http.ResponseWriter, r *http.Request) {
 		writeTaskError(w, invalidRequest("task: rooms binding role must be one of project, task, review, handoff, notification"))
 		return
 	}
+	switch strings.TrimSpace(body.RoomKind) {
+	case "direct_room", "team_room", "worker_room":
+		writeTaskError(w, stateConflict("task: rooms binding: "+body.RoomKind+" is a runtime room, not a project room"))
+		return
+	case "":
+		if body.Role == "project" {
+			body.RoomKind = "project_room"
+		} else if body.Role == "task" {
+			body.RoomKind = "task_room"
+		}
+	}
+	if body.Role == "project" && body.RoomKind != "project_room" {
+		writeTaskError(w, invalidRequest("task: rooms binding: role=project requires room_kind=project_room"))
+		return
+	}
+	if body.Role == "task" && body.RoomKind != "task_room" {
+		writeTaskError(w, invalidRequest("task: rooms binding: role=task requires room_kind=task_room"))
+		return
+	}
 	ref := strings.TrimSpace(r.PathValue("uid"))
 	if ref == "" {
 		writeTaskError(w, invalidRequest("task: rooms binding requires a project uid or key"))
@@ -449,7 +549,7 @@ func (h *Handler) putProjectRoom(w http.ResponseWriter, r *http.Request) {
 		writeTaskError(w, err)
 		return
 	}
-	if err := h.Store.UpsertResProjectRoom(r.Context(), p.UID, roomID, body.Role, body.IsPrimary, actorOf(r)); err != nil {
+	if err := h.Store.UpsertResProjectRoom(r.Context(), p.UID, roomID, body.Role, body.IsPrimary, body.RoomKind, actorOf(r)); err != nil {
 		writeTaskError(w, err)
 		return
 	}

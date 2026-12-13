@@ -83,14 +83,14 @@ func waitForPCHealthy(ctx context.Context, mod *powercontext.Module, timeout tim
 // socket under ModuleSocketDir, and exactly the env the module binary reads
 // — per-boot token, socket, DSNs, log level, protocol switch. The supervisor
 // prepends os.Environ(), so nothing else is passed.
-func taskforgeModuleSpec(bin, socketDir, token, logLevel, workDSN, opsDSN, cfgDSN string, protocolEnforce bool) supervisor.Spec {
+func taskforgeModuleSpec(bin, socketDir, token, logLevel, workDSN, opsDSN, cfgDSN, resDSN string, protocolEnforce bool) supervisor.Spec {
 	socket := filepath.Join(socketDir, "taskforge.sock")
 	return supervisor.Spec{
 		ID: "taskforge", SocketPath: socket, Command: []string{bin},
 		Env: []string{
 			"MODULE_ID=taskforge", "MODULE_SOCKET=" + socket, "MODULE_INTERNAL_TOKEN=" + token,
 			"TASKFORGE_WORK_DSN=" + workDSN, "TASKFORGE_OPS_DSN=" + opsDSN,
-			"TASKFORGE_CFG_DSN=" + cfgDSN,
+			"TASKFORGE_CFG_DSN=" + cfgDSN, "TASKFORGE_RES_DSN=" + resDSN,
 			"TASKFORGE_LOG_LEVEL=" + logLevel, "TASKFORGE_PROTOCOL_ENFORCE=" + strconv.FormatBool(protocolEnforce),
 		},
 		ReadyTimeout: time.Minute, MaxRestarts: 3,
@@ -534,6 +534,11 @@ func run(args []string) int {
 			// L1 rooms endpoint: the res.project_rooms bindings live in the
 			// resources schema.
 			taskStore.Res = pools.Res
+			if cfg.ResDSN != "" {
+				if schema, serr := db.SchemaOf(cfg.ResDSN); serr == nil {
+					taskStore.ResSchema = schema
+				}
+			}
 			if pools.Cfg != nil {
 				// config.policy enforcement (quota + approval) for in-process
 				// task routes.
@@ -544,7 +549,7 @@ func run(args []string) int {
 			if cfg.TaskForgeSupervised {
 				token := bootToken()
 				sup := supervisorOrCreate()
-				spec := taskforgeModuleSpec(cfg.TaskForgeBin, cfg.ModuleSocketDir, token, cfg.LogLevel, cfg.WorkDSN, cfg.OpsDSN, cfg.CfgDSN, cfg.ProtocolEnforce)
+				spec := taskforgeModuleSpec(cfg.TaskForgeBin, cfg.ModuleSocketDir, token, cfg.LogLevel, cfg.WorkDSN, cfg.OpsDSN, cfg.CfgDSN, cfg.ResDSN, cfg.ProtocolEnforce)
 				// U5-2: fail with an exact diagnostic when the binary is not
 				// on PATH / not at the configured path; routes stay 503.
 				if _, lerr := exec.LookPath(cfg.TaskForgeBin); lerr != nil {

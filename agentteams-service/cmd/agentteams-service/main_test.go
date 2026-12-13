@@ -42,7 +42,7 @@ func TestRunBadFlag(t *testing.T) {
 // switch) and the configured binary as the command.
 func TestTaskForgeModuleSpecEnv(t *testing.T) {
 	spec := taskforgeModuleSpec("taskforge", "/sock", "tok-1", "info",
-		"w:pw@tcp(127.0.0.1:3306)/work?parseTime=true", "o:pw@tcp(127.0.0.1:3306)/ops", "c:pw@tcp(127.0.0.1:3306)/cfg", true)
+		"w:pw@tcp(127.0.0.1:3306)/work?parseTime=true", "o:pw@tcp(127.0.0.1:3306)/ops", "c:pw@tcp(127.0.0.1:3306)/cfg", "r:pw@tcp(127.0.0.1:3306)/res", true)
 
 	if spec.ID != "taskforge" {
 		t.Fatalf("spec.ID = %q, want taskforge", spec.ID)
@@ -72,6 +72,7 @@ func TestTaskForgeModuleSpecEnv(t *testing.T) {
 		"TASKFORGE_WORK_DSN":         "w:pw@tcp(127.0.0.1:3306)/work?parseTime=true",
 		"TASKFORGE_OPS_DSN":          "o:pw@tcp(127.0.0.1:3306)/ops",
 		"TASKFORGE_CFG_DSN":          "c:pw@tcp(127.0.0.1:3306)/cfg",
+		"TASKFORGE_RES_DSN":          "r:pw@tcp(127.0.0.1:3306)/res",
 		"TASKFORGE_LOG_LEVEL":        "info",
 		"TASKFORGE_PROTOCOL_ENFORCE": "true",
 	}
@@ -85,7 +86,7 @@ func TestTaskForgeModuleSpecEnv(t *testing.T) {
 	}
 
 	// Default binary name (PATH lookup) and protocol enforcement off.
-	spec2 := taskforgeModuleSpec("taskforge", "/run/agentteams/modules", "t", "debug", "", "", "", false)
+	spec2 := taskforgeModuleSpec("taskforge", "/run/agentteams/modules", "t", "debug", "", "", "", "", false)
 	if len(spec2.Command) != 1 || spec2.Command[0] != "taskforge" {
 		t.Fatalf("default command = %v", spec2.Command)
 	}

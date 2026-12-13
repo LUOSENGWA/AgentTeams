@@ -2,7 +2,9 @@ package task
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,6 +35,19 @@ type Project struct {
 	// (projects.origin_room_id). Populated by GetProjectByRef only —
 	// the rooms endpoint reads it; no other project read needs it yet.
 	OriginRoomID string
+	// ProjectRoomID is the project-owned Matrix room registered in the
+	// create transaction (res.project_rooms role=project, is_primary=1).
+	ProjectRoomID string
+	// RoomKind is the Matrix room.meta roomKind declared by the caller.
+	// role=project accepts only "project_room"; the controller gateway
+	// verifies the actual room.meta before forwarding.
+	RoomKind string
+	// Standalone marks a project with no team and no required room
+	// (owner_scope=global, metadata.standalone=true).
+	Standalone bool
+	// ProjectType is an optional domain label (D70). Standalone projects
+	// persist project_type=standalone in metadata.
+	ProjectType string
 }
 
 // unmarshalMetadata loads a metadata_json column value into a map, skipping
@@ -80,6 +95,16 @@ func validProjectUID(uid string) bool {
 	return uid != "" && len(uid) <= projectUIDMaxLength
 }
 
+// projectRoomKind defaults an unspecified declared kind to project_room. The
+// handler rejects explicit non-project kinds before the store is reached.
+func projectRoomKind(kind string) string {
+	kind = strings.TrimSpace(kind)
+	if kind == "" {
+		return "project_room"
+	}
+	return kind
+}
+
 func (s *Store) CreateProject(ctx context.Context, p *Project, a Actor) (*Project, error) {
 	if p == nil || strings.TrimSpace(p.UID) == "" || strings.TrimSpace(p.Key) == "" || strings.TrimSpace(p.Name) == "" {
 		return nil, invalidRequest("task: project create: uid, key and name are required")
@@ -90,19 +115,74 @@ func (s *Store) CreateProject(ctx context.Context, p *Project, a Actor) (*Projec
 	if p.OwnerScope == "" {
 		p.OwnerScope = "team"
 	}
+	switch p.OwnerScope {
+	case "team", "cross_team", "global":
+	default:
+		return nil, invalidRequest("task: project create: owner_scope must be team, cross_team or global")
+	}
+	if p.OwnerScope == "global" {
+		if strings.TrimSpace(p.OwnerTeamID) != "" {
+			return nil, invalidRequest("task: project create: global scope cannot carry owner_team_id")
+		}
+	} else if strings.TrimSpace(p.OwnerTeamID) == "" {
+		return nil, invalidRequest("task: project create: owner_team_id is required for team/cross_team scope")
+	}
+	if p.Standalone {
+		p.OwnerScope, p.OwnerTeamID = "global", ""
+	}
+	if p.Metadata == nil {
+		p.Metadata = map[string]any{}
+	}
+	if p.Standalone {
+		p.Metadata["standalone"] = true
+		if _, ok := p.Metadata["project_type"]; !ok {
+			p.Metadata["project_type"] = "standalone"
+		}
+	}
+	if p.ProjectType != "" {
+		p.Metadata["project_type"] = p.ProjectType
+	}
 	p.Status, p.Version = "active", 1
 	now := s.now()
 	p.CreatedAt, p.UpdatedAt = now, now
 	p.CreatedByType, p.CreatedByID = a.Type, a.ID
+	// The room binding is part of the create transaction on the shared v1
+	// database instance (res and work are separate schemas, one DSN server).
+	// Keeping it inside the work transaction makes "project row + primary
+	// room" atomic; the separate-transaction branch exists only for
+	// single-schema test stores and split deployments.
+	roomInTx := p.ProjectRoomID != "" && s.ResSchema != ""
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
 		// rooms (16-数据模型 §2.4/§4.1): origin_room_id is provenance
 		// only (the room the project was initiated from). Written ONLY on
 		// the create path (app-level immutability) and never into
 		// project_rooms bindings - source rooms are not project rooms.
-		_, err := tx.ExecContext(ctx, `INSERT INTO projects (project_uid, project_key, owner_scope, owner_team_id, name, status, created_by_type, created_by_id, pause_sources_json, version, created_at, updated_at, origin_room_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
-			p.UID, p.Key, p.OwnerScope, nullStr(p.OwnerTeamID), p.Name, p.Status, nullStr(p.CreatedByType), nullStr(p.CreatedByID), nil, now, now, nullStr(p.OriginRoomID))
+		metaArg := any(nil)
+		if len(p.Metadata) > 0 {
+			raw, merr := json.Marshal(p.Metadata)
+			if merr != nil {
+				return fmt.Errorf("task: create project %q: metadata: %w", p.UID, merr)
+			}
+			metaArg = string(raw)
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO projects (project_uid, project_key, owner_scope, owner_team_id, name, status, owner_type, owner_id, created_by_type, created_by_id, pause_sources_json, version, created_at, updated_at, origin_room_id, metadata_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
+			p.UID, p.Key, p.OwnerScope, nullStr(p.OwnerTeamID), p.Name, p.Status, nullStr(a.Type), nullStr(a.ID), nullStr(p.CreatedByType), nullStr(p.CreatedByID), nil, now, now, nullStr(p.OriginRoomID), metaArg)
 		if err != nil {
 			return fmt.Errorf("task: create project %q: %w", p.UID, err)
+		}
+		if p.OwnerScope != "global" {
+			if teamUID := s.resolveTeamUIDTx(ctx, tx, p.OwnerTeamID); teamUID != "" {
+				_, terr := tx.ExecContext(ctx, "INSERT IGNORE INTO "+s.resTable("project_teams")+" (project_uid, team_uid, role, workspace_scope, access_mode, granted_by_type, granted_by_uid, granted_at) VALUES (?, ?, 'owner', ?, 'rw', 'system', '', ?)",
+					p.UID, teamUID, "workstreams/"+teamUID+"/", now)
+				if terr != nil {
+					return fmt.Errorf("task: create project %q: owner team: %w", p.UID, terr)
+				}
+			}
+		}
+		if roomInTx {
+			if err := s.bindProjectRoomTx(ctx, tx, p, now); err != nil {
+				return err
+			}
 		}
 		if err := recordProjectAudit(ctx, tx, p.UID, a, "project.create", now); err != nil {
 			return err
@@ -112,7 +192,89 @@ func (s *Store) CreateProject(ctx context.Context, p *Project, a Actor) (*Projec
 	if err != nil {
 		return nil, err
 	}
+	if p.ProjectRoomID != "" && !roomInTx {
+		if err := s.bindProjectRoomSeparate(ctx, p, now); err != nil {
+			return nil, err
+		}
+	}
 	return p, nil
+}
+
+// resTable returns a schema-qualified resources table name. The schema is
+// parsed from the Res DSN and restricted to an identifier-safe value so it
+// cannot inject SQL; an empty/unsafe schema returns the unqualified name
+// (single-schema test stores).
+func (s *Store) resTable(name string) string {
+	schema := strings.TrimSpace(s.ResSchema)
+	if schema == "" {
+		return name
+	}
+	for _, r := range schema {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' {
+			continue
+		}
+		return name
+	}
+	return "`" + schema + "`." + name
+}
+
+// resolveTeamUIDTx resolves a res.teams team_uid from either a team_uid or a
+// team_slug. A missing projection is not fatal: the project row is the
+// authority and the res projection catches up later. Returns "" when the
+// resources schema is not configured or the team is not projected.
+func (s *Store) resolveTeamUIDTx(ctx context.Context, tx *sql.Tx, teamRef string) string {
+	teamRef = strings.TrimSpace(teamRef)
+	if teamRef == "" || strings.TrimSpace(s.ResSchema) == "" {
+		return ""
+	}
+	var uid string
+	err := tx.QueryRowContext(ctx,
+		"SELECT team_uid FROM "+s.resTable("teams")+" WHERE team_uid = ? OR team_slug = ? LIMIT 1",
+		teamRef, teamRef).Scan(&uid)
+	if err != nil {
+		return ""
+	}
+	return uid
+}
+
+// bindProjectRoomTx writes the primary project-room binding inside the
+// project-create transaction (schema-qualified res.project_rooms). room_id is
+// the primary key, so a room already bound to any project fails the whole
+// create with a 409 at the handler.
+func (s *Store) bindProjectRoomTx(ctx context.Context, tx *sql.Tx, p *Project, now time.Time) error {
+	teamUID := s.resolveTeamUIDTx(ctx, tx, p.OwnerTeamID)
+	_, err := tx.ExecContext(ctx,
+		"INSERT INTO "+s.resTable("project_rooms")+" (room_id, project_uid, team_uid, role, is_primary, room_kind, bound_by, created_at) VALUES (?, ?, ?, 'project', 1, ?, 'api', ?)",
+		p.ProjectRoomID, p.UID, nullStr(teamUID), projectRoomKind(p.RoomKind), now)
+	if err != nil {
+		return fmt.Errorf("task: create project %q: bind project room: %w", p.UID, err)
+	}
+	return nil
+}
+
+// bindProjectRoomSeparate is the fallback for stores without a Res schema
+// (unit tests, split res/work deployments): the project row is already
+// committed, so a binding failure leaves a recoverable project row instead
+// of silently reporting success. The shared v1 deployment never takes this
+// path.
+func (s *Store) bindProjectRoomSeparate(ctx context.Context, p *Project, now time.Time) error {
+	if s.Res == nil {
+		return fmt.Errorf("task: create project %q: project_rooms requires the resources schema pool", p.UID)
+	}
+	tx, err := s.Res.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("task: create project %q: bind project room: %w", p.UID, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx,
+		"INSERT INTO project_rooms (room_id, project_uid, team_uid, role, is_primary, room_kind, bound_by, created_at) VALUES (?, ?, NULL, 'project', 1, ?, 'api', ?)",
+		p.ProjectRoomID, p.UID, projectRoomKind(p.RoomKind), now); err != nil {
+		return fmt.Errorf("task: create project %q: bind project room: %w", p.UID, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("task: create project %q: bind project room: %w", p.UID, err)
+	}
+	return nil
 }
 
 // GetProject reads one project.
@@ -190,6 +352,7 @@ func (s *Store) GetProjectByRef(ctx context.Context, ref string) (*Project, erro
 type ResProjectRoom struct {
 	RoomID string
 	Role   string
+	Kind   string
 }
 
 // ListResProjectRooms reads the res.project_rooms rows bound to the project.
@@ -199,7 +362,7 @@ func (s *Store) ListResProjectRooms(ctx context.Context, uid string) ([]ResProje
 	if s.Res == nil {
 		return nil, nil
 	}
-	rows, err := s.Res.QueryContext(ctx, "SELECT room_id, role FROM project_rooms WHERE project_uid = ?", uid)
+	rows, err := s.Res.QueryContext(ctx, "SELECT room_id, role, room_kind FROM project_rooms WHERE project_uid = ? AND invalidated_at IS NULL ORDER BY is_primary DESC, created_at", uid)
 	if err != nil {
 		return nil, fmt.Errorf("task: list res project rooms: %w", err)
 	}
@@ -207,7 +370,7 @@ func (s *Store) ListResProjectRooms(ctx context.Context, uid string) ([]ResProje
 	out := make([]ResProjectRoom, 0, 4)
 	for rows.Next() {
 		var b ResProjectRoom
-		if err := rows.Scan(&b.RoomID, &b.Role); err != nil {
+		if err := rows.Scan(&b.RoomID, &b.Role, &b.Kind); err != nil {
 			return nil, fmt.Errorf("task: scan res project room: %w", err)
 		}
 		out = append(out, b)
@@ -224,7 +387,7 @@ func (s *Store) GetProjectUIDByRoom(ctx context.Context, roomID string) (string,
 		return "", nil
 	}
 	var uid string
-	err := s.Res.QueryRowContext(ctx, "SELECT project_uid FROM project_rooms WHERE room_id = ?", roomID).Scan(&uid)
+	err := s.Res.QueryRowContext(ctx, "SELECT project_uid FROM project_rooms WHERE room_id = ? AND invalidated_at IS NULL", roomID).Scan(&uid)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -240,7 +403,7 @@ func (s *Store) GetProjectUIDByRoom(ctx context.Context, roomID string) (string,
 // project fails with the driver's duplicate-entry error (the handler
 // maps it to 409), and the DDL's UNIQUE uk_project_primary likewise
 // denies a project's second primary room.
-func (s *Store) UpsertResProjectRoom(ctx context.Context, projectUID, roomID, role string, isPrimary bool, a Actor) error {
+func (s *Store) UpsertResProjectRoom(ctx context.Context, projectUID, roomID, role string, isPrimary bool, roomKind string, a Actor) error {
 	if s.Res == nil {
 		return fmt.Errorf("task: bind res project room %q: the res schema pool is not configured", roomID)
 	}
@@ -254,7 +417,7 @@ func (s *Store) UpsertResProjectRoom(ctx context.Context, projectUID, roomID, ro
 		return fmt.Errorf("task: bind res project room %q: %w", roomID, err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, "INSERT INTO project_rooms (room_id, project_uid, role, is_primary, created_at) VALUES (?, ?, ?, ?, ?)", roomID, projectUID, role, primary, now); err != nil {
+	if _, err := tx.ExecContext(ctx, "INSERT INTO project_rooms (room_id, project_uid, role, is_primary, room_kind, bound_by, created_at) VALUES (?, ?, ?, ?, ?, 'api', ?)", roomID, projectUID, role, primary, projectRoomKind(roomKind), now); err != nil {
 		return fmt.Errorf("task: bind res project room %q to project %q: %w", roomID, projectUID, err)
 	}
 	if err := auditRecordResource(ctx, tx, a, "project.bindRoom", projectUID, "", nil, now); err != nil {
@@ -264,6 +427,64 @@ func (s *Store) UpsertResProjectRoom(ctx context.Context, projectUID, roomID, ro
 		return fmt.Errorf("task: bind res project room %q: %w", roomID, err)
 	}
 	return nil
+}
+
+// EnsureStandaloneProject returns the existing standalone project for one
+// caller/team scope or creates it through the normal project-create path
+// (owner_scope=global, metadata.standalone=true, no room). It is the only
+// way for a task with no project context to still satisfy the mandatory
+// project attribution rule: standalone is explicit, never a NULL row.
+func (s *Store) EnsureStandaloneProject(ctx context.Context, a Actor, scope string) (*Project, error) {
+	key := standaloneProjectKey(scope)
+	var uid string
+	err := s.DB.QueryRowContext(ctx, "SELECT project_uid FROM projects WHERE owner_scope = 'global' AND project_key = ? LIMIT 1", key).Scan(&uid)
+	if err == nil {
+		return s.GetProject(ctx, uid)
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("task: standalone project lookup: %w", err)
+	}
+	p, cerr := s.CreateProject(ctx, &Project{
+		UID:        NewID(),
+		Key:        key,
+		OwnerScope: "global",
+		Name:       "Standalone tasks",
+		Standalone: true,
+		Metadata:   map[string]any{"standalone_scope": scope},
+	}, a)
+	if cerr == nil {
+		return p, nil
+	}
+	// A concurrent first task can win the unique key between the lookup and
+	// the insert; converge on the live row instead of surfacing a 500.
+	if err := s.DB.QueryRowContext(ctx, "SELECT project_uid FROM projects WHERE owner_scope = 'global' AND project_key = ? LIMIT 1", key).Scan(&uid); err == nil {
+		return s.GetProject(ctx, uid)
+	}
+	return nil, cerr
+}
+
+// standaloneProjectKey derives a stable, scope-local project key. The scope is
+// a team uid/name or a caller principal; long values are hashed so the key
+// stays well inside projects.project_key's width.
+func standaloneProjectKey(scope string) string {
+	scope = strings.ToLower(strings.TrimSpace(scope))
+	var b strings.Builder
+	for _, r := range scope {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('-')
+		}
+	}
+	clean := strings.Trim(b.String(), "-")
+	if clean == "" {
+		clean = "default"
+	}
+	if len(clean) > 48 {
+		sum := sha256.Sum256([]byte(scope))
+		clean = clean[:32] + "-" + hex.EncodeToString(sum[:8])
+	}
+	return "standalone-" + clean
 }
 
 // DeleteResProjectRoom removes one room binding of the project. The bool

@@ -56,6 +56,10 @@ type Task struct {
 	MainTaskID string // main task for execution children
 	ScopeType  string // team|agent|principal (default team)
 	ScopeID    string // team uid / agent uid / principal uid
+	// Standalone is create-time context only (not a tasks column): the task
+	// belongs to a standalone (owner_scope=global) project and its access
+	// scope resolves from the caller instead of the project's team.
+	Standalone bool
 	// A5 (13/30 §7): review gate — reviewer list, round budget, gate status
 	// (none|in_review|approved|rejected|escalated) and current round.
 	ReviewersJSON   json.RawMessage
@@ -194,6 +198,13 @@ type Store struct {
 	// res.project_rooms bindings). nil keeps single-schema test stores
 	// (ListResProjectRooms then returns an empty list).
 	Res *sql.DB
+	// ResSchema is the resources schema name parsed from the Res DSN.
+	// Project create binds project_rooms inside the work transaction with a
+	// schema-qualified INSERT, so the project row and its primary room
+	// binding commit together on the shared v1 database instance. Empty
+	// keeps the legacy separate-transaction fallback (tests / split
+	// deployments) where the binding runs after the project commit.
+	ResSchema string
 	// Policies, when set, enforces config.policy quota (kind=quota) on task
 	// creation. nil disables enforcement.
 	Policies QuotaPolicySource
