@@ -695,6 +695,45 @@ func (h *MemberConfigHandler) mirrorHeadlessRuntimeConfig(ctx context.Context, w
 				changed = true
 			}
 		}
+		// Heartbeat / autonomous checks: the worker health loop reads the
+		// controller fields, so mirror the written flag onto the Worker spec.
+		hb := false
+		if worker.Spec.LlmHeartbeatEnabled != nil {
+			hb = *worker.Spec.LlmHeartbeatEnabled
+		}
+		next := hb
+		if v, ok := configPatchBool(patch, "heartbeat.enabled"); ok {
+			next = v
+		} else if v, ok := nestedConfigBool(st.Values, "heartbeat", "enabled"); ok {
+			next = v
+		}
+		if worker.Spec.LlmHeartbeatEnabled == nil || *worker.Spec.LlmHeartbeatEnabled != next {
+			value := next
+			worker.Spec.LlmHeartbeatEnabled = &value
+			changed = true
+		}
+		// DSH turn timeout: the Matrix bridge enforces a timeout only when the
+		// Worker env carries it (scripts/matrix_bridge.py reads
+		// AGENTTEAMS_DSH_TASK_TIMEOUT_SECONDS). Mirror the stored runtime value so
+		// it survives reconciles; documents written before this field existed get
+		// the 1800s default instead of running without a timeout.
+		timeoutSeconds := 1800
+		if v, ok := nestedConfigNumber(st.Values, "runtime", "turnTimeoutSeconds"); ok {
+			timeoutSeconds = v
+		}
+		if timeoutSeconds < 60 {
+			timeoutSeconds = 60
+		}
+		env := worker.Spec.Env
+		if env == nil {
+			env = map[string]string{}
+		}
+		timeoutValue := strconv.Itoa(timeoutSeconds)
+		if env["AGENTTEAMS_DSH_TASK_TIMEOUT_SECONDS"] != timeoutValue {
+			env["AGENTTEAMS_DSH_TASK_TIMEOUT_SECONDS"] = timeoutValue
+			changed = true
+		}
+		worker.Spec.Env = env
 	}
 	// Pi runtime limits: the bridge environment is the durable carrier (the
 	// bridge also reads desired.pi from runtime.yaml at start; the env entries
@@ -736,6 +775,9 @@ func (h *MemberConfigHandler) mirrorHeadlessRuntimeConfig(ctx context.Context, w
 	if runtime == backend.RuntimeDeepSeekHarness {
 		servers, ok := mcpServersFromPatch(patch)
 		if !ok && patch == nil {
+			// Rollback: the restored document is authoritative, so refresh the
+			// Worker spec from the projected values; an absent mcp.servers in the
+			// restored document means the servers were cleared.
 			servers, ok = mcpServersFromValues(st.Values)
 			if !ok {
 				servers, ok = []v1beta1.MCPServer{}, true
@@ -814,7 +856,8 @@ func nestedConfigNumber(values map[string]any, path ...string) (int, bool) {
 	case int64:
 		return int(v), true
 	case float64:
-		return int(v), true
+		number := int(v)
+		return number, true
 	default:
 		return 0, false
 	}
@@ -869,6 +912,7 @@ func mcpServersFromPatch(patch map[string]any) ([]v1beta1.MCPServer, bool) {
 			servers = append(servers, v1beta1.MCPServer{Name: name, URL: rawURL})
 		}
 	case nil:
+		// explicit clear
 	default:
 		return nil, false
 	}
@@ -876,7 +920,8 @@ func mcpServersFromPatch(patch map[string]any) ([]v1beta1.MCPServer, bool) {
 }
 
 // mcpServersFromValues converts the projected values object
-// (values.mcp.servers keyed by name) to the Worker spec shape.
+// (values.mcp.servers keyed by name) to the Worker spec shape. ok=false means
+// the projection does not carry an mcp.servers value at all.
 func mcpServersFromValues(values map[string]any) ([]v1beta1.MCPServer, bool) {
 	mcp, ok := values["mcp"].(map[string]any)
 	if !ok {
@@ -886,11 +931,11 @@ func mcpServersFromValues(values map[string]any) ([]v1beta1.MCPServer, bool) {
 	if !present {
 		return nil, false
 	}
+	servers := make([]v1beta1.MCPServer, 0)
 	object, ok := raw.(map[string]any)
 	if !ok {
 		return nil, false
 	}
-	servers := make([]v1beta1.MCPServer, 0)
 	names := make([]string, 0, len(object))
 	for name := range object {
 		names = append(names, name)
@@ -1006,4 +1051,38 @@ func configPatchString(patch map[string]any, dotted string) (string, bool) {
 		return "", false
 	}
 	return strings.TrimSpace(v), true
+}
+
+// nestedConfigBool resolves a bool at a dotted path inside the projected values map.
+func nestedConfigBool(values map[string]any, path ...string) (bool, bool) {
+	var current any = values
+	for _, segment := range path {
+		m, ok := current.(map[string]any)
+		if !ok {
+			return false, false
+		}
+		current = m[segment]
+	}
+	v, ok := current.(bool)
+	return v, ok
+}
+
+// configPatchBool resolves a dotted bool key from the submitted patch.
+func configPatchBool(patch map[string]any, dotted string) (bool, bool) {
+	if patch == nil {
+		return false, false
+	}
+	var current any = patch
+	for _, segment := range strings.Split(dotted, ".") {
+		m, ok := current.(map[string]any)
+		if !ok {
+			return false, false
+		}
+		current, ok = m[segment]
+		if !ok {
+			return false, false
+		}
+	}
+	v, ok := current.(bool)
+	return v, ok
 }

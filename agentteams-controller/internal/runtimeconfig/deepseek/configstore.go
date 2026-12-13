@@ -36,6 +36,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"os"
 	"reflect"
@@ -61,13 +62,22 @@ const (
 	KeyPromptSoul     = "prompt.soul"
 	KeyPromptAgents   = "prompt.agents"
 
-	// v7 assigned MCP servers (the adapter registers streamable-HTTP servers
+	// v6 heartbeat toggle.
+	KeyHeartbeatEnabled = "heartbeat.enabled"
+
+	// v8 assigned MCP servers (the adapter registers streamable-HTTP servers
 	// from desired.mcpServers at worker start).
 	KeyMCPServers = "mcp.servers"
 
-	// v8 enabled skill names; the image installs the assigned skills into the
+	// v9 enabled skill names; the image installs the assigned skills into the
 	// profile at worker start (prepare-skills.js reads desired.skills).
 	KeySkills = "skills"
+
+	// v10 turn timeout: the Matrix bridge kills a hung agent turn after this
+	// many seconds. It only enforces a timeout when
+	// AGENTTEAMS_DSH_TASK_TIMEOUT_SECONDS is set, so the controller mirrors this
+	// value onto the Worker env (member_config.go).
+	KeyRuntimeTurnTimeoutSeconds = "runtime.turnTimeoutSeconds"
 )
 
 // ConfigManager reads and writes a DSH worker's runtime.yaml projection in
@@ -408,6 +418,14 @@ func applyKey(doc map[string]any, key string, value any) (bool, string, error) {
 		}
 		setPath(doc, "desired.inlineConfig."+strings.TrimPrefix(key, "prompt."), strings.TrimSpace(s))
 		return true, "", nil
+	case KeyHeartbeatEnabled:
+		b, ok := value.(bool)
+		if !ok {
+			return false, "", fmt.Errorf("must be a boolean")
+		}
+		setPath(doc, "desired.heartbeat.enabled", b)
+		setPath(doc, "desired.autonomousChecks.enabled", b)
+		return true, "", nil
 	case KeyMCPServers:
 		servers, err := mcpServersFromValue(value)
 		if err != nil {
@@ -422,6 +440,8 @@ func applyKey(doc map[string]any, key string, value any) (bool, string, error) {
 		}
 		setPath(doc, "desired.skills", names)
 		return true, "", nil
+	case KeyRuntimeTurnTimeoutSeconds:
+		return applyRuntimeLimit(doc, "desired.runtime.turnTimeoutSeconds", value, 60, 86400)
 	default:
 		return false, "not part of the controller's runtime.yaml projection for this runtime (worker-internal)", nil
 	}
@@ -450,6 +470,18 @@ func projectValues(doc map[string]any) map[string]any {
 	if len(model) > 0 {
 		values["model"] = model
 	}
+	if hb, ok := desired["heartbeat"].(map[string]any); ok {
+		field := map[string]any{}
+		if v, ok := hb["enabled"].(bool); ok {
+			field["enabled"] = v
+		}
+		if v, ok := hb["every"].(string); ok && v != "" {
+			field["every"] = v
+		}
+		if len(field) > 0 {
+			values["heartbeat"] = field
+		}
+	}
 	// v5: surface id prompt -> document path desired.inlineConfig (identity/
 	// soul/agents). Empty strings are omitted so the panel shows them cleared.
 	if inline, ok := desired["inlineConfig"].(map[string]any); ok {
@@ -463,6 +495,9 @@ func projectValues(doc map[string]any) map[string]any {
 			values["prompt"] = prompt
 		}
 	}
+	// v8: assigned MCP servers, keyed by name for the object editor. Entries the
+	// adapter would reject (missing name/url) are skipped, matching the surface
+	// object shape.
 	if servers, ok := desired["mcpServers"].([]any); ok {
 		mcp := map[string]any{}
 		for _, item := range servers {
@@ -487,6 +522,13 @@ func projectValues(doc map[string]any) map[string]any {
 			}
 		}
 		values["skills"] = names
+	}
+	// v10: turn timeout, read back for the runtime panel and the Worker env
+	// mirror in member_config.go.
+	if runtimeCfg, ok := desired["runtime"].(map[string]any); ok {
+		if n, ok := runtimeCfg["turnTimeoutSeconds"]; ok {
+			values["runtime"] = map[string]any{"turnTimeoutSeconds": n}
+		}
 	}
 	return values
 }
@@ -526,7 +568,9 @@ func skillNamesFromValue(value any) ([]any, error) {
 
 // mcpServersFromValue validates the surface object/list form and returns the
 // desired.mcpServers list. The DSH adapter registers streamable-HTTP servers
-// only, so entries are limited to a name and an absolute http(s) URL.
+// only, so entries are limited to a name and an absolute http(s) URL (no
+// credentials, no reserved teamharness name); a bad write must fail here
+// instead of breaking worker startup.
 func mcpServersFromValue(value any) ([]any, error) {
 	var pairs [][2]any
 	switch v := value.(type) {
@@ -584,6 +628,37 @@ func mcpServersFromValue(value any) ([]any, error) {
 		out = append(out, map[string]any{"name": name, "url": parsed.String()})
 	}
 	return out, nil
+}
+
+// applyRuntimeLimit validates an integer runtime limit against its bounds and
+// stores it at path. JSON decodes numbers as float64; YAML reads ints.
+func applyRuntimeLimit(doc map[string]any, path string, value any, minimum, maximum int) (bool, string, error) {
+	number, ok := numericValue(value)
+	if !ok {
+		return false, "", fmt.Errorf("must be an integer")
+	}
+	if number < minimum || number > maximum {
+		return false, "", fmt.Errorf("must be between %d and %d", minimum, maximum)
+	}
+	setPath(doc, path, number)
+	return true, "", nil
+}
+
+// numericValue accepts the JSON decoder's float64 and the YAML reader's int.
+func numericValue(value any) (int, bool) {
+	switch v := value.(type) {
+	case int:
+		return v, true
+	case int64:
+		return int(v), true
+	case float64:
+		if v != math.Trunc(v) {
+			return 0, false
+		}
+		return int(v), true
+	default:
+		return 0, false
+	}
 }
 
 // setPath assigns value at the dot-separated path inside doc, creating

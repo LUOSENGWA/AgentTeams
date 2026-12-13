@@ -13,13 +13,17 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/backend"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss/ossfake"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/runtimeconfig"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/runtimeconfig/deepseek"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/runtimeconfig/pi"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
@@ -73,4 +77,68 @@ func memberConfigRev(t *testing.T, h *MemberConfigHandler) string {
 		t.Fatalf("decode config: %v", err)
 	}
 	return st.Rev
+}
+
+const dshTurnTimeoutYAML = `apiVersion: agentteams.io/v1beta1
+kind: MemberRuntimeConfig
+metadata:
+  generation: 1
+member:
+  name: dsh-lab-lead
+  runtimeName: dsh-lab-lead
+  runtime: deepseek-harness
+  role: worker
+storage:
+  memberPrefix: agents/dsh-lab-lead
+desired:
+  runtime:
+    turnTimeoutSeconds: 900
+`
+
+// TestMirrorDSHTurnTimeoutEnv pins the v10 mirror: the bridge reads
+// AGENTTEAMS_DSH_TASK_TIMEOUT_SECONDS from the Worker env, so a configured
+// runtime.turnTimeoutSeconds must land there durably (and default to 1800s for
+// documents written before the field existed).
+func TestMirrorDSHTurnTimeoutEnv(t *testing.T) {
+	store := ossfake.NewMemory()
+	if err := store.PutObject(context.Background(), "agents/dsh-lab-lead/runtime/runtime.yaml", []byte(dshTurnTimeoutYAML)); err != nil {
+		t.Fatal(err)
+	}
+	worker := &v1beta1.Worker{
+		ObjectMeta: metav1.ObjectMeta{Name: "dsh-lab-lead", Namespace: "default"},
+		Spec:       v1beta1.WorkerSpec{Runtime: "deepseek-harness"},
+	}
+	k8s := fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).WithRuntimeObjects(worker).Build()
+	adapter := deepseek.New()
+	reg := runtimeconfig.NewRegistry()
+	reg.Register(adapter)
+	mgr := deepseek.NewConfigManager(adapter, store)
+	h := NewMemberConfigHandler(k8s, "default", "embedded", nil, nil, store, reg, "openclaw")
+
+	live := &v1beta1.Worker{}
+	if err := k8s.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: "dsh-lab-lead"}, live); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.mirrorHeadlessRuntimeConfig(context.Background(), live, backend.RuntimeDeepSeekHarness, mgr, nil, map[string]any{}); err != nil {
+		t.Fatalf("mirror: %v", err)
+	}
+	got := &v1beta1.Worker{}
+	if err := k8s.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: "dsh-lab-lead"}, got); err != nil {
+		t.Fatal(err)
+	}
+	if env := got.Spec.Env["AGENTTEAMS_DSH_TASK_TIMEOUT_SECONDS"]; env != "900" {
+		t.Fatalf("timeout env = %q, want 900", env)
+	}
+	// A document without the field must fall back to the 1800s default.
+	plain := strings.Replace(dshTurnTimeoutYAML, "  runtime:\n    turnTimeoutSeconds: 900\n", "", 1)
+	if err := store.PutObject(context.Background(), "agents/dsh-lab-lead/runtime/runtime.yaml", []byte(plain)); err != nil {
+		t.Fatal(err)
+	}
+	got.Spec.Env = nil
+	if err := h.mirrorHeadlessRuntimeConfig(context.Background(), got, backend.RuntimeDeepSeekHarness, mgr, nil, map[string]any{}); err != nil {
+		t.Fatalf("mirror default: %v", err)
+	}
+	if env := got.Spec.Env["AGENTTEAMS_DSH_TASK_TIMEOUT_SECONDS"]; env != "1800" {
+		t.Fatalf("default timeout env = %q, want 1800", env)
+	}
 }

@@ -202,6 +202,9 @@ func TestWriteUndeclaredKeyRejected(t *testing.T) {
 func TestWriteMCPServers(t *testing.T) {
 	store := &fakeStore{objects: map[string][]byte{"agents/dsh-lab-lead/runtime/runtime.yaml": []byte(fixtureDocument)}}
 	m := newManager(store)
+	// The v8 surface declares assigned streamable-HTTP MCP servers: a valid
+	// entry is stored under desired.mcpServers, and an entry the image adapter
+	// would reject (reserved name) fails at write time.
 	if _, err := m.Write(context.Background(), "dsh-lab-lead", map[string]any{
 		"mcp": map[string]any{"servers": map[string]any{"mytools": map[string]any{"url": "https://mcp.example:8443/mcp"}}},
 	}, ""); err != nil {
@@ -225,8 +228,9 @@ func TestWriteProviderRejected(t *testing.T) {
 }
 
 func TestSurfaceCarriesOnlyGatewayEndpoint(t *testing.T) {
-	// v6: the model id stays a Worker field, but the gateway endpoint is a real
-	// runtime.yaml lever consumed by the worker bridge.
+	// v7: the model id binding stays a Worker field, but the gateway endpoint is
+	// a real runtime.yaml lever consumed by the worker bridge, so the surface
+	// declares exactly model.baseUrl among the model.* keys.
 	surface := (&Adapter{}).Surface()
 	var modelKeys []string
 	for _, key := range surface.Keys() {
@@ -286,13 +290,19 @@ func TestApplyMCPServers(t *testing.T) {
 	if len(servers) != 1 {
 		t.Fatalf("desired.mcpServers = %v; want one entry", servers)
 	}
-	for name, entry := range map[string]map[string]any{
-		"teamharness": {"url": "http://127.0.0.1:9001/mcp"},
-		"no-scheme":   {"url": "127.0.0.1:9001/mcp"},
-		"creds":       {"url": "http://user:pass@127.0.0.1/mcp"},
-		"unknown":     {"url": "http://127.0.0.1/mcp", "command": "x"},
-	} {
-		if _, _, err := applyKey(map[string]any{}, KeyMCPServers, map[string]any{name: entry}); err == nil {
+	entry, _ := servers[0].(map[string]any)
+	if entry["name"] != "probe" || entry["url"] != "http://127.0.0.1:9001/mcp" {
+		t.Fatalf("mcp entry = %v", entry)
+	}
+	bad := map[string]any{
+		"teamharness": map[string]any{"url": "http://127.0.0.1:9001/mcp"},
+		"no-scheme":   map[string]any{"url": "127.0.0.1:9001/mcp"},
+		"creds":       map[string]any{"url": "http://user:pass@127.0.0.1/mcp"},
+		"unknown":     map[string]any{"url": "http://127.0.0.1/mcp", "command": "x"},
+		"empty-url":   map[string]any{},
+	}
+	for name, value := range bad {
+		if _, _, err := applyKey(map[string]any{}, KeyMCPServers, map[string]any{name: value}); err == nil {
 			t.Fatalf("mcp entry %q should be rejected", name)
 		}
 	}
