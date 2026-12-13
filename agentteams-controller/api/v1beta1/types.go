@@ -482,7 +482,6 @@ type WorkerStatus struct {
 	// SkillHotReloadBaseHash records the last applied legacy Worker spec without its Skills.
 	SkillHotReloadBaseHash string `json:"skillHotReloadBaseHash,omitempty"`
 
-
 	// MatrixSyncReady is set by a Harness ready report that carries
 	// matrixSyncReady=true: that start's Matrix sync consumer is live. Legacy
 	// runtimes never report it. The dispatcher only trusts it while
@@ -493,10 +492,10 @@ type WorkerStatus struct {
 	MatrixSyncReadyAt string `json:"matrixSyncReadyAt,omitempty"`
 	// MatrixSyncReadyProcessID is the Harness process that reported readiness;
 	// it fences a late report from a previous start.
-	MatrixSyncReadyProcessID string `json:"matrixSyncReadyProcessID,omitempty"`	// SkillWarnings are non-blocking skill load/enable failures reported by the runtime.
-	SkillWarnings []string            `json:"skillWarnings,omitempty"`
-	Message       string              `json:"message,omitempty"`
-	ExposedPorts  []ExposedPortStatus `json:"exposedPorts,omitempty"`
+	MatrixSyncReadyProcessID string              `json:"matrixSyncReadyProcessID,omitempty"` // SkillWarnings are non-blocking skill load/enable failures reported by the runtime.
+	SkillWarnings            []string            `json:"skillWarnings,omitempty"`
+	Message                  string              `json:"message,omitempty"`
+	ExposedPorts             []ExposedPortStatus `json:"exposedPorts,omitempty"`
 
 	// BackendRuntime records the backend type currently used for this worker's container.
 	// Set after successful creation or backend switch.

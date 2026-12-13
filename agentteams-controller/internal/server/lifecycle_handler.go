@@ -400,7 +400,8 @@ type workerRuntimeReport struct {
 	MatrixSyncReady *bool `json:"matrixSyncReady"`
 	// ProcessID identifies the reporting Harness process so a late report
 	// from a previous start cannot be attributed to the current one.
-	ProcessID string `json:"processId"`}
+	ProcessID string `json:"processId"`
+}
 
 func readWorkerRuntimeReport(r *http.Request) workerRuntimeReport {
 	var report workerRuntimeReport

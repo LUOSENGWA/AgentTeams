@@ -184,7 +184,8 @@ func (h *ProjectHandler) PublishTaskFile(w http.ResponseWriter, r *http.Request)
 			blob := path.Dir(key) + "/artifacts/" + digest
 			created, _, err := h.taskState.StoreCandidateBlob(r.Context(), blob, data)
 			if err != nil {
-				writeError(w, 503, "artifact upload unavailable")				return
+				writeError(w, 503, "artifact upload unavailable")
+				return
 			}
 			if !created {
 				saved, readErr := h.taskState.ReadBlob(r.Context(), blob)

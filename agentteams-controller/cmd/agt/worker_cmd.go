@@ -295,7 +295,8 @@ Worker name is read from --name, AGENTTEAMS_WORKER_CR_NAME, or AGENTTEAMS_WORKER
 			// Initial ready report with retries
 			var lastErr error
 			for attempt := 1; attempt <= 5; attempt++ {
-				if err := client.DoJSON("POST", path, mergeRuntimeReportPayloads(body, runtimeReport), nil); err != nil {					lastErr = err
+				if err := client.DoJSON("POST", path, mergeRuntimeReportPayloads(body, runtimeReport), nil); err != nil {
+					lastErr = err
 					fmt.Fprintf(os.Stderr, "report-ready attempt %d/5 failed: %v\n", attempt, err)
 					time.Sleep(time.Duration(attempt) * 2 * time.Second)
 					// Re-read token on retry (projected tokens may rotate)
@@ -317,7 +318,8 @@ Worker name is read from --name, AGENTTEAMS_WORKER_CR_NAME, or AGENTTEAMS_WORKER
 			// Heartbeat loop
 			for {
 				time.Sleep(interval)
-				if err := client.DoJSON("POST", path, mergeRuntimeReportPayloads(body, runtimeReport), nil); err != nil {					fmt.Fprintf(os.Stderr, "heartbeat failed: %v (will retry)\n", err)
+				if err := client.DoJSON("POST", path, mergeRuntimeReportPayloads(body, runtimeReport), nil); err != nil {
+					fmt.Fprintf(os.Stderr, "heartbeat failed: %v (will retry)\n", err)
 					// Re-read token on failure (may have rotated)
 					client = NewAPIClient()
 				}
