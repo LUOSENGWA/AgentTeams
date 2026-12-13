@@ -786,7 +786,8 @@ func (h *CoordinationHandler) sendMatrixEvent(ctx context.Context, kind, name, r
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return "", fmt.Errorf("Matrix projection rejected")
+		body, _ := io.ReadAll(io.LimitReader(response.Body, 1024))
+		return "", fmt.Errorf("Matrix projection rejected: status=%d body=%s", response.StatusCode, string(body))
 	}
 	var result map[string]any
 	if err = json.NewDecoder(io.LimitReader(response.Body, 64<<10)).Decode(&result); err != nil {

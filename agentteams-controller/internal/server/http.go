@@ -262,6 +262,20 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// stable while specs are, so it is ETag/304-protected (#1475 PR-3).
 	mux.Handle("GET /api/v1/mcp-servers", mw.RequireAuthz(authpkg.ActionList, "mcp-server", nil)(httputil.ETagMiddleware(http.HandlerFunc(rh.ListMCPServers))))
 
+	// Externally managed agents (#1681 Phase 1): locally hosted agent
+	// identities onboarded through one-time join codes. The admin
+	// management surface is standard authz; the /api/v1/join exchange path
+	// carries no pre-auth by design — the join code is the credential.
+	eah := NewExternalAgentHandler(deps.Client, deps.Namespace, deps.MatrixClient, deps.MatrixConfig.ServerURL, deps.MatrixConfig.AppServiceEnabled)
+	mux.Handle("POST /api/v1/agents", mw.RequireAuthz(authpkg.ActionCreate, "externalagent", nil)(http.HandlerFunc(eah.CreateExternalAgent)))
+	mux.Handle("GET /api/v1/agents/{id}", mw.RequireAuthz(authpkg.ActionGet, "externalagent", nameFn)(http.HandlerFunc(eah.GetExternalAgent)))
+	mux.Handle("POST /api/v1/agents/{id}/join-codes", mw.RequireAuthz(authpkg.ActionCreate, "externalagent", nameFn)(http.HandlerFunc(eah.CreateJoinCode)))
+	mux.Handle("GET /api/v1/agents/{id}/join-codes", mw.RequireAuthz(authpkg.ActionGet, "externalagent", nameFn)(http.HandlerFunc(eah.ListJoinCodes)))
+	mux.Handle("POST /api/v1/agents/{id}/unbind", mw.RequireAuthz(authpkg.ActionUpdate, "externalagent", nameFn)(http.HandlerFunc(eah.UnbindAgent)))
+	mux.Handle("POST /api/v1/join", http.HandlerFunc(eah.ExchangeJoin))
+	mux.Handle("GET /api/v1/join/status", http.HandlerFunc(eah.JoinStatus))
+	mux.Handle("POST /api/v1/join/revoke", http.HandlerFunc(eah.RevokeJoin))
+
 	probe := &workerGatewayProbe{client: deps.Client, namespace: deps.Namespace, gatewayURL: deps.GatewayURL, gateway: deps.Gateway, healthStore: deps.OSS}
 	if deps.Provisioner != nil {
 		probe.key = deps.Provisioner.WorkerGatewayKey
@@ -692,6 +706,16 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("POST /api/v1/workers/{name}/packages/disable",
 		mw.RequireAuthz(authpkg.ActionUpdate, "module", nameFn)(
 			http.HandlerFunc(rh.WorkerPackages(deps.KubeMode, deps.ContainerPrefix, "disable", pkgKeyLoader))))
+
+	// --- Pi extension detail (Pi runtime only; read-only inventory of the
+	// worker's .pi agent state through one container exec — baked template
+	// extensions, agent extensions with their MCP server declarations, and
+	// the model provider config with redacted credentials; see
+	// worker_pi_detail.go). Same boundary discipline as the package read
+	// side: ActionGet on "worker", team scope in the handler, embedded
+	// only, uniform 503 in kube mode. ---
+	pidh := NewPiDetailHandler(deps.Client, deps.Namespace, deps.KubeMode, deps.Backend)
+	mux.Handle("GET /api/v1/workers/{name}/pi-detail", mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(http.HandlerFunc(pidh.List)))
 
 	// --- DSH profile plugins (deepseek-harness workers only; controller-side
 	// management through the dsh plugin CLI via container exec — the headless
