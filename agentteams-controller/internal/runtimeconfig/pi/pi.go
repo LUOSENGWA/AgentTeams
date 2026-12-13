@@ -46,10 +46,11 @@ func (*Adapter) Surface() runtimeconfig.Surface {
 		// v5 (2026-12-13): the gateway endpoint is a real runtime.yaml lever —
 		// the entrypoint writes desired.model.gatewayUrl into models.json — so it
 		// is declared here while the model id stays a Worker field.
-		SurfaceVersion: "2026-12-13-v6",
+		SurfaceVersion: "2026-12-13-v7",
 		Faces: []runtimeconfig.Face{
 			{ID: "model", Label: "Model gateway", Fields: []runtimeconfig.Field{
 				{Key: KeyModelBaseURL, Label: "Gateway base URL", Type: "string", Applies: runtimeconfig.AppliesRestart, Class: runtimeconfig.ClassDefinition},
+				{Key: KeyModelWire, Label: "Model API wire", Type: "enum", Default: "openai-completions", Enum: []string{"openai-completions", "openai-responses"}, Applies: runtimeconfig.AppliesRestart},
 			}},
 			{ID: "runtime", Label: "Runtime limits", Fields: []runtimeconfig.Field{
 				{Key: KeyRuntimeMaxRoomProcesses, Label: "Max room processes", Type: "int", Default: 16, Unit: "processes", Applies: runtimeconfig.AppliesRestart},

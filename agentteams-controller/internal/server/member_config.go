@@ -733,6 +733,29 @@ func (h *MemberConfigHandler) mirrorHeadlessRuntimeConfig(ctx context.Context, w
 			env["AGENTTEAMS_DSH_TASK_TIMEOUT_SECONDS"] = timeoutValue
 			changed = true
 		}
+		// v11: output budget and wire family are consumed by the adapter patch
+		// layer from the container env; mirror the written values so a reconcile
+		// cannot drop them.
+		maxTokens := 16384
+		if v, ok := nestedConfigNumber(st.Values, "model", "maxTokens"); ok {
+			maxTokens = v
+		}
+		if maxTokens < 1 {
+			maxTokens = 1
+		}
+		maxTokensValue := strconv.Itoa(maxTokens)
+		if env["AGENTTEAMS_MODEL_MAX_TOKENS"] != maxTokensValue {
+			env["AGENTTEAMS_MODEL_MAX_TOKENS"] = maxTokensValue
+			changed = true
+		}
+		wire := nestedConfigString(st.Values, "model", "wire")
+		if wire == "" {
+			wire = "agentteams-gateway"
+		}
+		if env["DSH_MODEL_API"] != wire {
+			env["DSH_MODEL_API"] = wire
+			changed = true
+		}
 		worker.Spec.Env = env
 	}
 	// Pi runtime limits: the bridge environment is the durable carrier (the

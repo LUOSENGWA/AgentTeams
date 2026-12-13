@@ -228,6 +228,7 @@ func TestSurfaceDeclaresRuntimeConfig(t *testing.T) {
 	surface := (&Adapter{}).Surface()
 	want := []string{
 		KeyModelBaseURL,
+		KeyModelWire,
 		KeyRuntimeMaxRoomProcesses,
 		KeyRuntimeIdleReapMinutes,
 		KeyRuntimeTurnTimeoutSeconds,

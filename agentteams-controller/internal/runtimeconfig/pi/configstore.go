@@ -58,6 +58,7 @@ const (
 	KeyModelProvider = "model.provider"
 	KeyModelModel    = "model.model"
 	KeyModelBaseURL  = "model.baseUrl"
+	KeyModelWire     = "model.wire"
 	KeyMCPServers    = "mcp.servers"
 
 	// v6 runtime limits consumed by the Matrix bridge at worker start.
@@ -428,6 +429,17 @@ func applyKey(doc map[string]any, key string, value any) (bool, string, error) {
 		}
 		setPath(doc, "desired.model.gatewayUrl", s)
 		return true, "", nil
+	case KeyModelWire:
+		s, ok := value.(string)
+		if !ok {
+			return false, "", fmt.Errorf("must be a string")
+		}
+		s = strings.TrimSpace(s)
+		if s != "openai-completions" && s != "openai-responses" {
+			return false, "", fmt.Errorf("must be one of openai-completions, openai-responses")
+		}
+		setPath(doc, "desired.model.wire", s)
+		return true, "", nil
 	case KeyMCPServers:
 		servers, err := mcpServersFromValue(value)
 		if err != nil {
@@ -468,6 +480,9 @@ func projectValues(doc map[string]any) map[string]any {
 		}
 		if v, ok := m["gatewayUrl"].(string); ok && v != "" {
 			model["baseUrl"] = v
+		}
+		if v, ok := m["wire"].(string); ok && v != "" {
+			model["wire"] = v
 		}
 	}
 	if len(model) > 0 {

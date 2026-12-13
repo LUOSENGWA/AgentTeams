@@ -228,9 +228,9 @@ func TestWriteProviderRejected(t *testing.T) {
 }
 
 func TestSurfaceCarriesOnlyGatewayEndpoint(t *testing.T) {
-	// v7: the model id binding stays a Worker field, but the gateway endpoint is
-	// a real runtime.yaml lever consumed by the worker bridge, so the surface
-	// declares exactly model.baseUrl among the model.* keys.
+	// v11: the model id binding stays a Worker field; the gateway endpoint,
+	// the output-token budget and the wire family are real levers consumed by
+	// the worker image, so the surface declares exactly those model.* keys.
 	surface := (&Adapter{}).Surface()
 	var modelKeys []string
 	for _, key := range surface.Keys() {
@@ -238,8 +238,14 @@ func TestSurfaceCarriesOnlyGatewayEndpoint(t *testing.T) {
 			modelKeys = append(modelKeys, key)
 		}
 	}
-	if len(modelKeys) != 1 || modelKeys[0] != KeyModelBaseURL {
-		t.Fatalf("model.* surface keys = %v; want only %s", modelKeys, KeyModelBaseURL)
+	wantModelKeys := map[string]bool{KeyModelBaseURL: true, KeyModelMaxTokens: true, KeyModelWire: true}
+	if len(modelKeys) != len(wantModelKeys) {
+		t.Fatalf("model.* surface keys = %v; want %v", modelKeys, wantModelKeys)
+	}
+	for _, key := range modelKeys {
+		if !wantModelKeys[key] {
+			t.Fatalf("unexpected model.* surface key %q (keys=%v)", key, modelKeys)
+		}
 	}
 	for _, want := range []string{KeyPromptIdentity, KeyPromptSoul, KeyPromptAgents} {
 		if _, ok := surface.Field(want); !ok {

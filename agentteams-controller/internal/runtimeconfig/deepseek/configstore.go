@@ -54,8 +54,10 @@ const runtimeID = "deepseek-harness"
 
 // Writable and declared surface keys.
 const (
-	KeyModelModel   = "model.model"
-	KeyModelBaseURL = "model.baseUrl"
+	KeyModelModel     = "model.model"
+	KeyModelBaseURL   = "model.baseUrl"
+	KeyModelMaxTokens = "model.maxTokens"
+	KeyModelWire      = "model.wire"
 
 	// v5 runtime-native prompt overlay (desired.inlineConfig.*).
 	KeyPromptIdentity = "prompt.identity"
@@ -411,6 +413,19 @@ func applyKey(doc map[string]any, key string, value any) (bool, string, error) {
 		}
 		setPath(doc, "desired.model.gatewayUrl", s)
 		return true, "", nil
+	case KeyModelMaxTokens:
+		return applyRuntimeLimit(doc, "desired.model.maxTokens", value, 1, 131072)
+	case KeyModelWire:
+		s, ok := value.(string)
+		if !ok {
+			return false, "", fmt.Errorf("must be a string")
+		}
+		s = strings.TrimSpace(s)
+		if s != "agentteams-gateway" && s != "deepseek-official" {
+			return false, "", fmt.Errorf("must be one of agentteams-gateway, deepseek-official")
+		}
+		setPath(doc, "desired.model.wire", s)
+		return true, "", nil
 	case KeyPromptIdentity, KeyPromptSoul, KeyPromptAgents:
 		s, ok := value.(string)
 		if !ok {
@@ -465,6 +480,12 @@ func projectValues(doc map[string]any) map[string]any {
 		}
 		if v, ok := m["gatewayUrl"].(string); ok && v != "" {
 			model["baseUrl"] = v
+		}
+		if v, ok := m["maxTokens"]; ok {
+			model["maxTokens"] = v
+		}
+		if v, ok := m["wire"].(string); ok && v != "" {
+			model["wire"] = v
 		}
 	}
 	if len(model) > 0 {
