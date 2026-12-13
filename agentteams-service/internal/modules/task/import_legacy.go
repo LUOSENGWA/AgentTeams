@@ -85,8 +85,10 @@ func ValidateLegacyProject(meta map[string]any, dirName string) *ValidationRepor
 	if dirName != "" && projectID != "" && projectID != dirName {
 		rep.Errors = append(rep.Errors, ValidationError{Code: "V2", EntityID: projectID, Message: "project id does not match directory name"})
 	}
-	if room := metaString(meta, "room_id"); room != "" && normalizeLegacyRoomID(room) == "" {
-		rep.Errors = append(rep.Errors, ValidationError{Code: "V6", EntityID: projectID, Field: "room_id", Message: "invalid matrix room id"})
+	for _, field := range []string{"project_room_id", "source_room_id", "room_id"} {
+		if room := metaString(meta, field); room != "" && normalizeLegacyRoomID(room) == "" {
+			rep.Errors = append(rep.Errors, ValidationError{Code: "V6", EntityID: projectID, Field: field, Message: "invalid matrix room id"})
+		}
 	}
 	for _, field := range []string{"created_at", "updated_at", "completed_at", "confirmed_at"} {
 		if v := metaString(meta, field); v != "" {
