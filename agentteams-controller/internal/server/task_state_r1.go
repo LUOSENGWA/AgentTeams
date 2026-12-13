@@ -477,6 +477,11 @@ func (b *r1TaskStateBackend) CreateTaskMeta(ctx context.Context, key string, dat
 	if v, ok := doc["project_id"].(string); ok && v != "" {
 		req["project_uid"] = v
 	}
+	// Explicit standalone is the only way a project-less task is accepted by
+	// the service now; preserve the protocol flag on the typed create request.
+	if v, ok := doc["standalone"].(bool); ok && v {
+		req["standalone"] = true
+	}
 	if v, ok := doc["room_id"].(string); ok && v != "" {
 		req["room_id"] = v
 	}

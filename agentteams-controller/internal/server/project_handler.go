@@ -2473,6 +2473,43 @@ func (h *ProjectHandler) PutProjectRoom(w http.ResponseWriter, r *http.Request) 
 		httputil.WriteError(w, http.StatusBadRequest, "invalid room binding request")
 		return
 	}
+	var input struct {
+		RoomID   string `json:"room_id"`
+		Role     string `json:"role"`
+		RoomKind string `json:"room_kind"`
+	}
+	if err := json.Unmarshal(body, &input); err != nil || strings.TrimSpace(input.RoomID) == "" {
+		httputil.WriteError(w, http.StatusBadRequest, "invalid room binding request")
+		return
+	}
+	if role := strings.TrimSpace(input.Role); role == "project" || role == "task" {
+		kind := strings.TrimSpace(input.RoomKind)
+		if kind == "" {
+			kind = "project_room"
+			if role == "task" {
+				kind = "task_room"
+			}
+		}
+		expected := "project_room"
+		if role == "task" {
+			expected = "task_room"
+		}
+		if kind != expected {
+			httputil.WriteError(w, http.StatusConflict, "runtime rooms cannot be bound as project/task rooms")
+			return
+		}
+		// The declared kind is checked against the actual Matrix room.meta when
+		// the admin can read it. A read failure is not a rejection (older rooms
+		// may predate room.meta); a known runtime kind is.
+		if h.matrix != nil {
+			if meta, merr := h.matrix.GetRoomState(r.Context(), strings.TrimSpace(input.RoomID), "room.meta", "", ""); merr == nil && meta != nil {
+				if actual := strings.TrimSpace(coordinationString(meta, "roomKind")); actual != "" && actual != expected {
+					httputil.WriteError(w, http.StatusConflict, "room.meta roomKind="+actual+" cannot be bound as "+expected)
+					return
+				}
+			}
+		}
+	}
 	ctx := taskforge.WithClaims(r.Context(), taskForgeClaims(caller, r, h.taskForgeClaimsAudience))
 	status, respBody, werr := h.taskForgeReader.PutProjectRoom(ctx, projectID, body)
 	if werr != nil {
