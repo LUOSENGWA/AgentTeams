@@ -216,6 +216,22 @@ func (h *ProjectHandler) nativeOperationScope(w http.ResponseWriter, r *http.Req
 				return "", scope, false
 			}
 		}
+		// Accept requires the exact submitted candidate. A speculative accept
+		// before submit (or with a stale submission id) cannot commit and would
+		// occupy the actor's single native-operation slot as unknown, fencing
+		// every later leader mutation including complete.
+		if input.Mode == "begin" && scope.Action == "accept" && task.Kind == "execution" {
+			if task.Status == "assigned" || task.Status == "planned" || task.Status == "in_progress" {
+				httputil.WriteJSON(w, http.StatusConflict, map[string]any{"ok": false, "effect": "none",
+					"error": "invalid_task_state", "message": "Accept requires a submitted candidate; wait for the execution to submit."})
+				return "", scope, false
+			}
+			if task.Status == "submitted" && (scope.SubmissionID == "" || scope.SubmissionID != task.SubmissionID) {
+				httputil.WriteJSON(w, http.StatusConflict, map[string]any{"ok": false, "effect": "none",
+					"error": "invalid_task_submission", "message": "Accept requires the execution's exact submitted candidate id."})
+				return "", scope, false
+			}
+		}
 		if input.Mode == "begin" && scope.Action == "accept" && caller.Role == authpkg.RoleTeamLeader &&
 			task.Kind == "execution" && task.Status == "submitted" &&
 			scope.SubmissionID != "" && scope.SubmissionID == task.SubmissionID &&
