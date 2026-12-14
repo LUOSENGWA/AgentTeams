@@ -649,6 +649,31 @@ func TestNativeSubmitBeforeBeginCreatesNoFenceAndSucceedsAfterBegin(t *testing.T
 	}
 }
 
+func TestNativeCompleteBeforeNodesCompletedCreatesNoFence(t *testing.T) {
+	h, store, caller := nativeOperationFixture(t)
+	key := "teams/alpha/shared/tasks/main/meta.json"
+	putTask(store, key, map[string]any{"task_id": "main", "task_kind": "main", "team_id": "alpha", "status": "in_progress", "assigned_to": "worker-cr",
+		"tasks": []any{map[string]any{"task_id": "exec-one", "status": "completed"}, map[string]any{"task_id": "exec-two", "status": "assigned"}}})
+	args := map[string]any{"action": "complete", "taskId": "main", "report": "premature"}
+	w, result := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": args})
+	if w.Code != http.StatusConflict || result["effect"] != "none" || result["error"] != "invalid_task_state" {
+		t.Fatalf("premature complete: %d %s", w.Code, w.Body.String())
+	}
+	keys, err := store.ListObjects(t.Context(), "control/task-native/")
+	if err != nil || len(keys) != 0 {
+		t.Fatalf("premature complete left an operation fence: %v %v", keys, err)
+	}
+	raw, _ := store.GetObject(t.Context(), key)
+	var task map[string]any
+	_ = json.Unmarshal(raw, &task)
+	task["tasks"].([]any)[1].(map[string]any)["status"] = "completed"
+	putTask(store, key, task)
+	w, begun := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": args})
+	if w.Code != http.StatusOK || begun["mode"] != "execute" {
+		t.Fatalf("complete after nodes: %d %s", w.Code, w.Body.String())
+	}
+}
+
 // R1 writes the transition into the service row and does not reconstruct the
 // legacy protocol receipts (review.id / completionId residuals). A completed
 // authoritative state must still verify the canonical finish, otherwise every

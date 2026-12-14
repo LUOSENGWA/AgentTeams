@@ -204,6 +204,18 @@ func (h *ProjectHandler) nativeOperationScope(w http.ResponseWriter, r *http.Req
 				"error": "invalid_task_state", "message": "Task execution has not begun; wait for begin and retry submit."})
 			return "", scope, false
 		}
+		// A complete while any execution node is still incomplete cannot commit:
+		// CompleteTask requires every node to be completed. Reject before the
+		// ledger records anything so a premature complete does not leave an
+		// unknown fence that blocks the post-work retry.
+		if input.Mode == "begin" && scope.Action == "complete" {
+			var main map[string]any
+			if err := json.Unmarshal(raw, &main); err != nil || !coordinationReady(main) {
+				httputil.WriteJSON(w, http.StatusConflict, map[string]any{"ok": false, "effect": "none",
+					"error": "invalid_task_state", "message": "Every execution node must be completed before completion."})
+				return "", scope, false
+			}
+		}
 		if input.Mode == "begin" && scope.Action == "accept" && caller.Role == authpkg.RoleTeamLeader &&
 			task.Kind == "execution" && task.Status == "submitted" &&
 			scope.SubmissionID != "" && scope.SubmissionID == task.SubmissionID &&
