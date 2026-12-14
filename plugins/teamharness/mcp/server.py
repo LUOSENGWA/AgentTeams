@@ -169,7 +169,15 @@ def call_tool(name: str, arguments: dict[str, Any] | None = None, *,
             "message": "message tool is not available to worker roles",
         }
     elif name == "health":
-        payload = {"ok": True, "tool": name, "status": "ok"}
+        payload = {
+            "ok": True,
+            "tool": name,
+            "status": "ok",
+            "version": _plugin_version(),
+            "role": _runtime_role(),
+            "protocol": {"enforce": _protocol_enforce_enabled()},
+            "kernel": {"backend": _kernel_backend()},
+        }
     elif name == "message":
         payload = _message(args, room_reply=room_reply) if room_reply else _message(args)
     elif name == "roomflow":
@@ -304,6 +312,18 @@ def _plugin_version() -> str:
     except OSError:
         pass
     return "0.1.0"
+
+
+def _kernel_backend() -> str:
+    """Report which TaskForge backend is active for this TeamHarness process.
+
+    ``controller`` means the kernel adapter (AGENTTEAMS_KERNEL_TASKFORGE=1)
+    routes taskflow/projectflow to the AgentTeams controller; ``file`` is the
+    local shared-storage path. This is observability for protocol-enforced
+    experiment conditions (e.g. Millforge AT C3), not a health verdict.
+    """
+    flag = str(os.getenv("AGENTTEAMS_KERNEL_TASKFORGE", "")).strip().lower()
+    return "controller" if flag in {"1", "true", "yes", "on"} else "file"
 
 
 def _message_tool_blocked_for_runtime_role() -> bool:

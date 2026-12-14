@@ -10,7 +10,11 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
         "description": (
             "Check TeamHarness MCP server availability and basic tool wiring. "
             "This is not runtime worker health, QwenPaw process health, storage "
-            "status, or controller readiness."
+            "status, or controller readiness. The result also reports the "
+            "installed TeamHarness version, runtime role, protocol.enforce "
+            "state, and active TaskForge kernel backend (controller|file) so "
+            "protocol-enforced experiment conditions can be verified from "
+            "the MCP surface."
         ),
         "inputSchema": {
             "type": "object",
@@ -768,5 +772,4 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
         },
     },
 }
-
 
