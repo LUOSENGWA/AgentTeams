@@ -194,6 +194,16 @@ func (h *ProjectHandler) nativeOperationScope(w http.ResponseWriter, r *http.Req
 			writeError(w, 503, "Task execution authority unavailable")
 			return "", scope, false
 		}
+		// A submit before the execution has begun cannot commit: SubmitTask
+		// rejects an assigned/planned execution. Return effect none before the
+		// ledger records anything, otherwise the failed attempt would occupy a
+		// generation-0 unknown slot and fence the later submit after begin.
+		if input.Mode == "begin" && scope.Action == "submit" && task.Kind == "execution" &&
+			(task.Status == "assigned" || task.Status == "planned") {
+			httputil.WriteJSON(w, http.StatusConflict, map[string]any{"ok": false, "effect": "none",
+				"error": "invalid_task_state", "message": "Task execution has not begun; wait for begin and retry submit."})
+			return "", scope, false
+		}
 		if input.Mode == "begin" && scope.Action == "accept" && caller.Role == authpkg.RoleTeamLeader &&
 			task.Kind == "execution" && task.Status == "submitted" &&
 			scope.SubmissionID != "" && scope.SubmissionID == task.SubmissionID &&
