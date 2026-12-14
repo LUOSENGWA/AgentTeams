@@ -237,6 +237,38 @@ func (h *ProjectHandler) nativeOperationScope(w http.ResponseWriter, r *http.Req
 				return "", scope, false
 			}
 		}
+		// Reject requires an exact submitted candidate; rejecting an unfinished
+		// or already completed execution cannot commit and would fence the
+		// leader's actor slot.
+		if input.Mode == "begin" && scope.Action == "reject" && task.Kind == "execution" {
+			if task.Status != "submitted" {
+				httputil.WriteJSON(w, http.StatusConflict, map[string]any{"ok": false, "effect": "none",
+					"error": "invalid_task_state", "message": "Reject requires a submitted candidate."})
+				return "", scope, false
+			}
+			if scope.SubmissionID == "" || scope.SubmissionID != task.SubmissionID {
+				httputil.WriteJSON(w, http.StatusConflict, map[string]any{"ok": false, "effect": "none",
+					"error": "invalid_task_submission", "message": "Reject requires the execution's exact submitted candidate id."})
+				return "", scope, false
+			}
+		}
+		// A main task can be planned only once. A duplicate plan (for example a
+		// retry after the first plan already dispatched nodes) cannot commit and
+		// must not occupy the actor slot or fence the later complete.
+		if input.Mode == "begin" && scope.Action == "plan" && task.Kind == "main" {
+			var main map[string]any
+			if err := json.Unmarshal(raw, &main); err == nil {
+				var nodes []any
+				if rawNodes, ok := main["tasks"].([]any); ok {
+					nodes = rawNodes
+				}
+				if task.Status != "planned" || len(nodes) > 0 || coordinationString(main, "plan_id") != "" {
+					httputil.WriteJSON(w, http.StatusConflict, map[string]any{"ok": false, "effect": "none",
+						"error": "invalid_task_state", "message": "Task already has a plan; do not plan again."})
+					return "", scope, false
+				}
+			}
+		}
 		if input.Mode == "begin" && scope.Action == "accept" && caller.Role == authpkg.RoleTeamLeader &&
 			task.Kind == "execution" && task.Status == "submitted" &&
 			scope.SubmissionID != "" && scope.SubmissionID == task.SubmissionID &&
