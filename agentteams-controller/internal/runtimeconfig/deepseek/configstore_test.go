@@ -356,3 +356,28 @@ func TestProjectSkills(t *testing.T) {
 		t.Fatalf("projected skills = %v", values)
 	}
 }
+
+func TestWriteBaseURLValidationAndClear(t *testing.T) {
+	store := &fakeStore{objects: map[string][]byte{"agents/dsh-lab-lead/runtime/runtime.yaml": []byte(fixtureDocument)}}
+	m := newManager(store)
+	for _, value := range []string{"https://evil.example/v1", "https://user:pass@higress.sat.cctechstudio.com:7113", "ftp://higress.sat.cctechstudio.com:7113"} {
+		_, err := m.Write(context.Background(), "dsh-lab-lead", map[string]any{"model.baseUrl": value}, "")
+		var verr *rc.ValidationError
+		if !errors.As(err, &verr) {
+			t.Fatalf("expected ValidationError for %q, got %v", value, err)
+		}
+	}
+	if _, err := m.Write(context.Background(), "dsh-lab-lead", map[string]any{"model.baseUrl": "https://higress.sat.cctechstudio.com:7113/v1"}, ""); err != nil {
+		t.Fatalf("same-origin override rejected: %v", err)
+	}
+	if _, err := m.Write(context.Background(), "dsh-lab-lead", map[string]any{"model.baseUrl": ""}, ""); err != nil {
+		t.Fatalf("clear model.baseUrl: %v", err)
+	}
+	st, err := m.Read(context.Background(), "dsh-lab-lead")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, present := st.Values["model"].(map[string]any)["baseUrl"]; present {
+		t.Fatalf("cleared baseUrl still projected: %#v", st.Values["model"])
+	}
+}

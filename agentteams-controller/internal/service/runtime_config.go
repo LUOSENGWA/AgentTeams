@@ -67,8 +67,9 @@ func normalizeDSHWire(raw string) string {
 
 // preserveRuntimeNativeFields carries runtime-native values that a reconcile
 // cannot reconstruct from the Worker spec alone. The Worker env mirror is the
-// first fallback; this merge covers values written before the mirror existed
-// (and Pi's model.wire, which has no env mirror).
+// first fallback; this merge covers values written before the mirror existed,
+// Pi's settings.json managed values, and the model context-window/reasoning
+// overrides that have no Worker spec carrier.
 func preserveRuntimeNativeFields(previous, next *memberRuntimeConfigDocument) {
 	if previous == nil || next == nil {
 		return
@@ -80,13 +81,90 @@ func preserveRuntimeNativeFields(previous, next *memberRuntimeConfigDocument) {
 		if next.Desired.Model.Wire == "" {
 			next.Desired.Model.Wire = previous.Desired.Model.Wire
 		}
+		if next.Desired.Model.ContextWindow == 0 {
+			next.Desired.Model.ContextWindow = previous.Desired.Model.ContextWindow
+		}
+		if next.Desired.Model.CatalogContextWindow == 0 {
+			next.Desired.Model.CatalogContextWindow = previous.Desired.Model.CatalogContextWindow
+		}
+		if next.Desired.Model.Reasoning == nil {
+			next.Desired.Model.Reasoning = previous.Desired.Model.Reasoning
+		}
 	}
 	if next.Desired.Runtime == nil {
 		next.Desired.Runtime = previous.Desired.Runtime
 	}
 	if next.Desired.PI == nil {
 		next.Desired.PI = previous.Desired.PI
+	} else if previous.Desired.PI != nil {
+		if next.Desired.PI.PackageOpTimeoutSeconds == 0 {
+			next.Desired.PI.PackageOpTimeoutSeconds = previous.Desired.PI.PackageOpTimeoutSeconds
+		}
+		next.Desired.PI.Settings = mergePISettings(previous.Desired.PI.Settings, next.Desired.PI.Settings)
 	}
+}
+
+// mergePISettings carries Pi settings.json managed values that the reconcile
+// cannot reconstruct from the Worker spec. The stored previous document is
+// authoritative for fields the reconciler did not populate (it never writes
+// settings itself), so explicit false/0 values survive.
+func mergePISettings(previous, next *memberRuntimeConfigPISettings) *memberRuntimeConfigPISettings {
+	if previous == nil {
+		return next
+	}
+	if next == nil {
+		return previous
+	}
+	merged := *next
+	if merged.DefaultTools == nil {
+		merged.DefaultTools = previous.DefaultTools
+	}
+	if merged.DefaultThinkingLevel == "" {
+		merged.DefaultThinkingLevel = previous.DefaultThinkingLevel
+	}
+	merged.Compaction = mergePICompaction(previous.Compaction, merged.Compaction)
+	merged.Retry = mergePIRetry(previous.Retry, merged.Retry)
+	return &merged
+}
+
+func mergePICompaction(previous, next *memberRuntimeConfigPICompaction) *memberRuntimeConfigPICompaction {
+	if previous == nil {
+		return next
+	}
+	if next == nil {
+		return previous
+	}
+	merged := *next
+	if merged.Enabled == nil {
+		merged.Enabled = previous.Enabled
+	}
+	if merged.ReserveTokens == nil {
+		merged.ReserveTokens = previous.ReserveTokens
+	}
+	if merged.KeepRecentTokens == nil {
+		merged.KeepRecentTokens = previous.KeepRecentTokens
+	}
+	return &merged
+}
+
+func mergePIRetry(previous, next *memberRuntimeConfigPIRetry) *memberRuntimeConfigPIRetry {
+	if previous == nil {
+		return next
+	}
+	if next == nil {
+		return previous
+	}
+	merged := *next
+	if merged.Enabled == nil {
+		merged.Enabled = previous.Enabled
+	}
+	if merged.MaxRetries == nil {
+		merged.MaxRetries = previous.MaxRetries
+	}
+	if merged.BaseDelayMs == nil {
+		merged.BaseDelayMs = previous.BaseDelayMs
+	}
+	return &merged
 }
 
 func memberRuntimeConfigObjectKey(runtimeName string) string {
@@ -278,6 +356,20 @@ type memberRuntimeConfigModel struct {
 	GatewayURL string   `json:"gatewayUrl,omitempty"`
 	GatewayKey string   `json:"gatewayKey,omitempty"`
 	Input      []string `json:"input,omitempty"` // model input modalities, e.g. ["text", "image"]
+	// ContextWindow is the optional per-worker model context-window override
+	// written by the runtime surface. Pi writes the effective value (this
+	// override or CatalogContextWindow) into models.json so compaction and
+	// context accounting match the real model.
+	ContextWindow int `json:"contextWindow,omitempty"`
+	// CatalogContextWindow carries the controller model-catalog default next
+	// to the optional ContextWindow override; the Pi entrypoint uses the
+	// override when present and otherwise this catalog value.
+	CatalogContextWindow int `json:"catalogContextWindow,omitempty"`
+	// Reasoning advertises the reasoning capability in models.json. It is nil
+	// unless the runtime surface explicitly set it: the controller does not
+	// flip it on from the catalog because the gateway must accept the Pi
+	// thinking parameters first.
+	Reasoning *bool `json:"reasoning,omitempty"`
 	// MaxTokens is the output budget consumed by the runtime adapter; it is
 	// declared by the runtime surface and must survive reconcile re-renders.
 	MaxTokens int `json:"maxTokens,omitempty"`
@@ -292,13 +384,42 @@ type memberRuntimeConfigRuntime struct {
 	TurnTimeoutSeconds int `json:"turnTimeoutSeconds,omitempty"`
 }
 
-// memberRuntimeConfigPI carries Pi bridge limits into runtime.yaml. The Pi
-// bridge reads these at startup; mirrors to Worker env keep them durable.
+// memberRuntimeConfigPI carries Pi bridge limits and image-consumed native
+// settings into runtime.yaml. The bridge reads the limits at startup; mirrors
+// to Worker env keep them durable. Settings are merged from the previous
+// document by preserveRuntimeNativeFields because the Worker spec has no
+// field for them.
 type memberRuntimeConfigPI struct {
-	MaxRoomProcesses       int `json:"maxRoomProcesses,omitempty"`
-	IdleReapMinutes        int `json:"idleReapMinutes,omitempty"`
-	TurnTimeoutSeconds     int `json:"turnTimeoutSeconds,omitempty"`
-	MirrorIntervalSeconds  int `json:"mirrorIntervalSeconds,omitempty"`
+	MaxRoomProcesses        int                            `json:"maxRoomProcesses,omitempty"`
+	IdleReapMinutes         int                            `json:"idleReapMinutes,omitempty"`
+	TurnTimeoutSeconds      int                            `json:"turnTimeoutSeconds,omitempty"`
+	MirrorIntervalSeconds   int                            `json:"mirrorIntervalSeconds,omitempty"`
+	PackageOpTimeoutSeconds int                            `json:"packageOpTimeoutSeconds,omitempty"`
+	Settings                *memberRuntimeConfigPISettings `json:"settings,omitempty"`
+}
+
+// memberRuntimeConfigPISettings mirrors the managed subset of Pi 1.7.0
+// settings.json. Field names are the Pi-native settings keys; pointers keep
+// explicit false/0 values distinguishable from "not configured".
+type memberRuntimeConfigPISettings struct {
+	// DefaultTools is a pointer so the explicit empty list (Pi: disable all
+	// built-in tools) survives reconcile re-marshalling; nil means unset.
+	DefaultTools         *[]string                        `json:"defaultTools,omitempty"`
+	DefaultThinkingLevel string                           `json:"defaultThinkingLevel,omitempty"`
+	Compaction           *memberRuntimeConfigPICompaction `json:"compaction,omitempty"`
+	Retry                *memberRuntimeConfigPIRetry      `json:"retry,omitempty"`
+}
+
+type memberRuntimeConfigPICompaction struct {
+	Enabled          *bool `json:"enabled,omitempty"`
+	ReserveTokens    *int  `json:"reserveTokens,omitempty"`
+	KeepRecentTokens *int  `json:"keepRecentTokens,omitempty"`
+}
+
+type memberRuntimeConfigPIRetry struct {
+	Enabled     *bool `json:"enabled,omitempty"`
+	MaxRetries  *int  `json:"maxRetries,omitempty"`
+	BaseDelayMs *int  `json:"baseDelayMs,omitempty"`
 }
 
 type memberRuntimeConfigAgentPackage struct {
@@ -609,6 +730,24 @@ func (d *Deployer) memberRuntimeConfigDocument(req MemberRuntimeConfigDeployRequ
 				desired.Model.Wire = normalizeDSHWire(rawWire)
 			}
 		}
+		if runtime == backend.RuntimePI {
+			// v8: models.json capability metadata. The context window default
+			// comes from the controller model catalog; an explicit surface
+			// override in the stored document wins and is preserved across
+			// reconciles. The wire and output budget are mirrored into Worker
+			// env by member_config.go so a reconcile cannot drop them.
+			if spec := d.agentConfig.ResolveModelSpec(req.Spec.Model); spec.ContextWindow > 0 {
+				desired.Model.CatalogContextWindow = spec.ContextWindow
+			}
+			if desired.Model.MaxTokens == 0 {
+				desired.Model.MaxTokens = 16384
+			}
+			if rawWire := strings.TrimSpace(req.Spec.Env["AGENTTEAMS_PI_MODEL_WIRE"]); rawWire != "" {
+				desired.Model.Wire = normalizeDSHWire(rawWire)
+			} else {
+				desired.Model.Wire = "openai-completions"
+			}
+		}
 	}
 	if runtime == backend.RuntimeDeepSeekHarness {
 		if timeout := runtimeEnvInt(req.Spec.Env, "AGENTTEAMS_DSH_TASK_TIMEOUT_SECONDS"); timeout > 0 {
@@ -617,12 +756,13 @@ func (d *Deployer) memberRuntimeConfigDocument(req MemberRuntimeConfigDeployRequ
 	}
 	if runtime == backend.RuntimePI {
 		pi := &memberRuntimeConfigPI{
-			MaxRoomProcesses:      runtimeEnvInt(req.Spec.Env, "AGENTTEAMS_PI_MAX_ROOM_PROCESSES"),
-			IdleReapMinutes:       runtimeEnvInt(req.Spec.Env, "AGENTTEAMS_PI_IDLE_REAP_MINUTES"),
-			TurnTimeoutSeconds:    runtimeEnvInt(req.Spec.Env, "AGENTTEAMS_PI_TURN_TIMEOUT_SECONDS"),
-			MirrorIntervalSeconds: runtimeEnvInt(req.Spec.Env, "AGENTTEAMS_PI_MIRROR_INTERVAL_SECONDS"),
+			MaxRoomProcesses:        runtimeEnvInt(req.Spec.Env, "AGENTTEAMS_PI_MAX_ROOM_PROCESSES"),
+			IdleReapMinutes:         runtimeEnvInt(req.Spec.Env, "AGENTTEAMS_PI_IDLE_REAP_MINUTES"),
+			TurnTimeoutSeconds:      runtimeEnvInt(req.Spec.Env, "AGENTTEAMS_PI_TURN_TIMEOUT_SECONDS"),
+			MirrorIntervalSeconds:   runtimeEnvInt(req.Spec.Env, "AGENTTEAMS_PI_MIRROR_INTERVAL_SECONDS"),
+			PackageOpTimeoutSeconds: runtimeEnvInt(req.Spec.Env, "AGENTTEAMS_PI_PACKAGE_OP_TIMEOUT_SECONDS"),
 		}
-		if pi.MaxRoomProcesses > 0 || pi.IdleReapMinutes > 0 || pi.TurnTimeoutSeconds > 0 || pi.MirrorIntervalSeconds > 0 {
+		if pi.MaxRoomProcesses > 0 || pi.IdleReapMinutes > 0 || pi.TurnTimeoutSeconds > 0 || pi.MirrorIntervalSeconds > 0 || pi.PackageOpTimeoutSeconds > 0 {
 			desired.PI = pi
 		}
 	}

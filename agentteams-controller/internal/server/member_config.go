@@ -642,10 +642,12 @@ func mergePendingRestartKeys(existing, extra []string) []string {
 }
 
 // mirrorHeadlessRuntimeConfig projects a headless-runtime config write onto
-// the Worker resource: model.model -> spec.model, model.baseUrl -> the
-// model-gateway-url annotation (honoured by the member/team config render),
-// and the pending-restart marker for the keys the running container has not
-// consumed yet. Runtimes whose config lives inside the worker are untouched.
+// the Worker resource: model.model -> spec.model, an explicitly written
+// model.baseUrl -> the model-gateway-url annotation (honoured by the
+// member/team config render; unrelated writes leave it alone), MCP servers ->
+// spec.mcpServers, runtime/model env mirrors, and the pending-restart marker
+// for the keys the running container has not consumed yet. Runtimes whose
+// config lives inside the worker are untouched.
 func (h *MemberConfigHandler) mirrorHeadlessRuntimeConfig(ctx context.Context, worker *v1beta1.Worker, runtime string, mgr runtimeconfig.Manager, pending []string, patch map[string]any) error {
 	if !headlessRuntime(runtime) || worker == nil || mgr == nil {
 		return nil
@@ -655,7 +657,6 @@ func (h *MemberConfigHandler) mirrorHeadlessRuntimeConfig(ctx context.Context, w
 		return fmt.Errorf("read back worker config: %w", err)
 	}
 	model := nestedConfigString(st.Values, "model", "model")
-	baseURL := nestedConfigString(st.Values, "model", "baseUrl")
 	annotations := make(map[string]string, len(worker.GetAnnotations())+2)
 	for k, v := range worker.GetAnnotations() {
 		annotations[k] = v
@@ -665,8 +666,24 @@ func (h *MemberConfigHandler) mirrorHeadlessRuntimeConfig(ctx context.Context, w
 		worker.Spec.Model = model
 		changed = true
 	}
-	if baseURL != "" && annotations[v1beta1.AnnotationModelGatewayURL] != baseURL {
-		annotations[v1beta1.AnnotationModelGatewayURL] = baseURL
+	// The model-gateway-url annotation is an explicit per-worker override on
+	// top of the provider route the Controller resolves for the member. Only a
+	// patch that actually touches model.baseUrl may set or clear it: an
+	// unrelated runtime-config write must not pin the current gateway URL or a
+	// later provider change in the unified model selector stops working. On
+	// rollback (patch nil) the restored document is authoritative.
+	baseURL := annotations[v1beta1.AnnotationModelGatewayURL]
+	if patch == nil {
+		baseURL = nestedConfigString(st.Values, "model", "baseUrl")
+	} else if value, ok := configPatchString(patch, "model.baseUrl"); ok {
+		baseURL = value
+	}
+	if baseURL != annotations[v1beta1.AnnotationModelGatewayURL] {
+		if baseURL == "" {
+			delete(annotations, v1beta1.AnnotationModelGatewayURL)
+		} else {
+			annotations[v1beta1.AnnotationModelGatewayURL] = baseURL
+		}
 		changed = true
 	}
 	// DSH prompt overlay: reconcile renders desired.inlineConfig from the Worker
@@ -787,12 +804,43 @@ func (h *MemberConfigHandler) mirrorHeadlessRuntimeConfig(ctx context.Context, w
 				changed = true
 			}
 		}
+		// v8: model wire and output budget are read back from the Worker env so
+		// reconcile can rebuild desired.model without relying on the previous
+		// document. The model catalog carries the context-window default, and
+		// the surface override/reasoning flag survive through the document.
+		wire := "openai-completions"
+		if raw := nestedConfigString(st.Values, "model", "wire"); raw == "openai-responses" {
+			wire = raw
+		}
+		if env["AGENTTEAMS_PI_MODEL_WIRE"] != wire {
+			env["AGENTTEAMS_PI_MODEL_WIRE"] = wire
+			changed = true
+		}
+		maxTokens := 16384
+		if number, ok := nestedConfigNumber(st.Values, "model", "maxTokens"); ok && number > 0 {
+			maxTokens = number
+		}
+		maxTokensValue := strconv.Itoa(maxTokens)
+		if env["AGENTTEAMS_MODEL_MAX_TOKENS"] != maxTokensValue {
+			env["AGENTTEAMS_MODEL_MAX_TOKENS"] = maxTokensValue
+			changed = true
+		}
+		if number, ok := nestedConfigNumber(st.Values, "runtime", "packageOpTimeoutSeconds"); ok && number > 0 {
+			value := strconv.Itoa(number)
+			if env["AGENTTEAMS_PI_PACKAGE_OP_TIMEOUT_SECONDS"] != value {
+				env["AGENTTEAMS_PI_PACKAGE_OP_TIMEOUT_SECONDS"] = value
+				changed = true
+			}
+		} else if _, exists := env["AGENTTEAMS_PI_PACKAGE_OP_TIMEOUT_SECONDS"]; exists {
+			delete(env, "AGENTTEAMS_PI_PACKAGE_OP_TIMEOUT_SECONDS")
+			changed = true
+		}
 		worker.Spec.Env = env
 	}
 	// DSH assigned MCP servers: the image adapter registers desired.mcpServers at
 	// worker start, and the reconcile renders that projection from the Worker
 	// spec, so mirror the written object onto spec.mcpServers (durable).
-	if runtime == backend.RuntimeDeepSeekHarness {
+	if runtime == backend.RuntimeDeepSeekHarness || runtime == backend.RuntimePI {
 		servers, ok := mcpServersFromPatch(patch)
 		if !ok && patch == nil {
 			// Rollback: the restored document is authoritative, so refresh the
@@ -912,11 +960,11 @@ func mcpServersFromPatch(patch map[string]any) ([]v1beta1.MCPServer, bool) {
 			if !ok {
 				continue
 			}
-			rawURL, _ := entry["url"].(string)
-			if strings.TrimSpace(name) == "" || strings.TrimSpace(rawURL) == "" {
+			server, ok := mcpServerFromEntry(name, entry)
+			if !ok {
 				continue
 			}
-			servers = append(servers, v1beta1.MCPServer{Name: name, URL: rawURL})
+			servers = append(servers, server)
 		}
 	case []any:
 		for _, item := range v {
@@ -925,11 +973,11 @@ func mcpServersFromPatch(patch map[string]any) ([]v1beta1.MCPServer, bool) {
 				continue
 			}
 			name, _ := entry["name"].(string)
-			rawURL, _ := entry["url"].(string)
-			if strings.TrimSpace(name) == "" || strings.TrimSpace(rawURL) == "" {
+			server, ok := mcpServerFromEntry(name, entry)
+			if !ok {
 				continue
 			}
-			servers = append(servers, v1beta1.MCPServer{Name: name, URL: rawURL})
+			servers = append(servers, server)
 		}
 	case nil:
 		// explicit clear
@@ -966,13 +1014,34 @@ func mcpServersFromValues(values map[string]any) ([]v1beta1.MCPServer, bool) {
 		if !ok {
 			continue
 		}
-		rawURL, _ := entry["url"].(string)
-		if strings.TrimSpace(name) == "" || strings.TrimSpace(rawURL) == "" {
+		server, ok := mcpServerFromEntry(name, entry)
+		if !ok {
 			continue
 		}
-		servers = append(servers, v1beta1.MCPServer{Name: name, URL: rawURL})
+		servers = append(servers, server)
 	}
 	return servers, true
+}
+
+// mcpServerFromEntry converts one projected mcp.servers entry
+// (name -> {url, transport?, approvals?}) into the Worker spec shape.
+func mcpServerFromEntry(name string, entry map[string]any) (v1beta1.MCPServer, bool) {
+	rawURL, _ := entry["url"].(string)
+	if strings.TrimSpace(name) == "" || strings.TrimSpace(rawURL) == "" {
+		return v1beta1.MCPServer{}, false
+	}
+	server := v1beta1.MCPServer{Name: name, URL: rawURL}
+	if transport, ok := entry["transport"].(string); ok && strings.TrimSpace(transport) != "" {
+		server.Transport = transport
+	}
+	if approvals, ok := entry["approvals"].(map[string]any); ok {
+		tools, _ := approvals["tools"].(string)
+		mode, _ := approvals["mode"].(string)
+		if tools != "" || mode != "" {
+			server.Approvals = &v1beta1.MCPApprovals{Tools: tools, Mode: mode}
+		}
+	}
+	return server, true
 }
 
 // skillNamesFromPatch extracts an explicitly submitted skills list. ok=false
@@ -1038,7 +1107,13 @@ func mcpServersEqual(current, next []v1beta1.MCPServer) bool {
 		return false
 	}
 	for i := range current {
-		if current[i].Name != next[i].Name || current[i].URL != next[i].URL {
+		if current[i].Name != next[i].Name || current[i].URL != next[i].URL || current[i].Transport != next[i].Transport {
+			return false
+		}
+		if (current[i].Approvals == nil) != (next[i].Approvals == nil) {
+			return false
+		}
+		if current[i].Approvals != nil && *current[i].Approvals != *next[i].Approvals {
 			return false
 		}
 	}
