@@ -54,3 +54,5 @@ run `runs-invalid/e3atk5-sw-01-c3-s1-enforce-active-submit-blocked`.
   runs-invalid/e3atk5..e3atk8-*.
 
 - e3atk9 (begin-retry addendum): 4 retries with wait/get all returned canonical_operation_requires_verification; task stayed assigned; prompt-level retry insufficient -> implement code-level begin retry/ledger recovery/auto-begin.
+
+- e3atk11 (binding auto-begin workaround, AGENTTEAMS_AUTO_BEGIN=1): dev/critic auto-begun; dev worked in shared workspace, files_put/list ok; TeamHarness submit still canonical_operation_requires_verification (failureStage=cli, httpStatus=409); manual direct agt task submit succeeded -> dev exec completed; critic reviewing. Next: canonical submit/native-op fence fix; leader review/accept; automated submit.
