@@ -221,6 +221,11 @@ func (h *ProjectHandler) nativeOperationScope(w http.ResponseWriter, r *http.Req
 		// occupy the actor's single native-operation slot as unknown, fencing
 		// every later leader mutation including complete.
 		if input.Mode == "begin" && scope.Action == "accept" && task.Kind == "execution" {
+			if task.Status == "completed" {
+				httputil.WriteJSON(w, http.StatusConflict, map[string]any{"ok": false, "effect": "none",
+					"error": "invalid_task_state", "message": "Execution is already completed and accepted; continue to complete."})
+				return "", scope, false
+			}
 			if task.Status == "assigned" || task.Status == "planned" || task.Status == "in_progress" {
 				httputil.WriteJSON(w, http.StatusConflict, map[string]any{"ok": false, "effect": "none",
 					"error": "invalid_task_state", "message": "Accept requires a submitted candidate; wait for the execution to submit."})
