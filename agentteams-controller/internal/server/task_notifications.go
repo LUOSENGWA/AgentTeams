@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"path"
 	"strings"
+	"time"
 
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 )
@@ -188,6 +189,10 @@ func (h *ProjectHandler) recoverTaskNotifications(ctx context.Context) {
 				}
 				if len(task["task_plan"]) > 0 {
 					_ = h.reconcileTaskPlan(ctx, key)
+					var mainDoc map[string]any
+					if json.Unmarshal(body, &mainDoc) == nil {
+						h.ensureMainClosePrompt(ctx, key, mainDoc)
+					}
 				}
 				if len(task["task_handoff"]) > 0 {
 					var child map[string]any
@@ -224,6 +229,52 @@ func (h *ProjectHandler) recoverTaskNotifications(ctx context.Context) {
 				break
 			}
 			cursor = next
+		}
+	}
+}
+
+// ensureMainClosePrompt delivers an explicit leader close instruction once the
+// last plan node is accepted. The queued main_task_ready outbox event and the
+// accept handler are not reliable for CLI/service accepts, so the recovery scan
+// emits a direct Matrix mention and records a durable marker on the main task.
+func (h *ProjectHandler) ensureMainClosePrompt(ctx context.Context, key string, main map[string]any) {
+	if h.coordination == nil || coordinationString(main, "task_kind") != "main" || coordinationString(main, "status") != "in_progress" || !coordinationReady(main) {
+		return
+	}
+	if coordinationMap(main, "main_close_prompt") != nil {
+		return
+	}
+	leader := coordinationString(coordinationMap(main, "task_plan"), "actor_name")
+	room := coordinationString(main, "room_id")
+	if leader == "" || room == "" {
+		return
+	}
+	mainID := coordinationString(main, "task_id")
+	mention := "@" + leader
+	if idx := strings.LastIndex(room, ":"); idx >= 0 {
+		mention += ":" + room[idx+1:]
+	}
+	body := mention + " MAIN_TASK_READY_TO_CLOSE: " + mainID + "\nAll execution subtasks are accepted. Run `agt task complete " + mainID + " --report \"SW-01 complete: accepted results verified; tests pass.\" --no-artifacts` now. Do not write memory, ask the user, or re-verify first."
+	content := map[string]any{"msgtype": "m.text", "body": body, "m.mentions": map[string]any{"user_ids": []string{mention}}}
+	eventID, err := h.coordination.sendMatrixContent(ctx, authpkg.RoleTeamLeader, leader, room, "main-ready:"+mainID, content, true)
+	if err != nil || eventID == "" {
+		return
+	}
+	for attempt := 0; attempt < 3; attempt++ {
+		body, version, err := h.taskState.ReadTask(ctx, key)
+		var current map[string]any
+		if err != nil || json.Unmarshal(body, &current) != nil {
+			return
+		}
+		if coordinationString(current, "status") != "in_progress" || coordinationMap(current, "main_close_prompt") != nil {
+			return
+		}
+		current["main_close_prompt"] = map[string]any{"event_id": eventID, "sent_at": time.Now().UTC().Format(time.RFC3339)}
+		next, _ := json.Marshal(current)
+		if _, err := h.taskState.CommitTaskMeta(ctx, key, next, version); err == nil {
+			return
+		} else if !errors.Is(err, ErrTaskVersionConflict) {
+			return
 		}
 	}
 }
