@@ -30,3 +30,25 @@ Worker execution never transitioned `assigned -> in_progress`:
 
 Evidence: `analysis/g022-at-e3atk5-enforce-findings.md` (Millforge paper repo); archived
 run `runs-invalid/e3atk5-sw-01-c3-s1-enforce-active-submit-blocked`.
+
+## Follow-up (e3atk5–e3atk9, 2026-12-15)
+
+- e3atk5 (enforce=true/controller, leader plan): dev executed; task assigned; shell agt task begin
+  409 task execution changed; TeamHarness submit canonical_operation_requires_verification.
+- Controller upgraded to current-branch arm64 build (g022-arm64, backup v1.2.9):
+  e3atk7 still assigned; controller upgrade alone not sufficient.
+- Binding addendum begin-first (worker must call teamharness task action=begin before work;
+  no agt mutations): e3atk8 worker called begin first and wrote into the shared task workspace.
+  First begin returned 409 canonical_operation_requires_verification (native execution identity/
+  workspace not ready yet). Manual agt task begin with the MCP AGENTTEAMS_PROCESS_ID + shared
+  dir succeeded and set the execution to in_progress, proving the begin path works once the
+  native execution is ready; however the earlier failed canonical begin left an unknown
+  native-operation ledger slot that still fenced subsequent TeamHarness submit.
+- Candidate fixes (next):
+  1. TeamHarness task begin retry while task is still assigned (controller retryBegin clears the
+     unknown slot once the task is in_progress); prompt/addendum retry tested in e3atk9.
+  2. Controller native-operation ledger: recover an uncertain begin from authoritative
+     in_progress execution state so later submit is not fenced.
+  3. QwenPaw auto-begin once native execution identity/workspace are ready (before agent turn).
+- Evidence: analysis/g022-at-begin-ledger-findings.md (Millforge paper repo); archived runs
+  runs-invalid/e3atk5..e3atk8-*.
