@@ -14,7 +14,8 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
             "installed TeamHarness version, runtime role, protocol.enforce "
             "state, and active TaskForge kernel backend (controller|file) so "
             "protocol-enforced experiment conditions can be verified from "
-            "the MCP surface."
+            "the MCP surface. When TEAMHARNESS_FAULT_TOOL is configured, the "
+            "fault injection summary is included as well."
         ),
         "inputSchema": {
             "type": "object",
@@ -772,4 +773,3 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
         },
     },
 }
-

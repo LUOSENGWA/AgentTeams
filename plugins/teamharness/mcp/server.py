@@ -149,7 +149,10 @@ def list_tools() -> list[dict[str, Any]]:
 def call_tool(name: str, arguments: dict[str, Any] | None = None, *,
               room_reply: tuple[str, str] | None = None, outbox: Path | None = None) -> dict[str, Any]:
     args = arguments or {}
-    if name not in TOOL_NAMES:
+    fault = _fault_fired(name, args)
+    if fault is not None:
+        payload = fault
+    elif name not in TOOL_NAMES:
         payload = {"ok": False, "error": "unknown_tool", "tool": name}
     elif _runtime_role() == "manager" and name not in _visible_tool_names():
         payload = {
@@ -177,6 +180,7 @@ def call_tool(name: str, arguments: dict[str, Any] | None = None, *,
             "role": _runtime_role(),
             "protocol": {"enforce": _protocol_enforce_enabled()},
             "kernel": {"backend": _kernel_backend()},
+            "fault": _fault_summary(),
         }
     elif name == "message":
         payload = _message(args, room_reply=room_reply) if room_reply else _message(args)
@@ -324,6 +328,83 @@ def _kernel_backend() -> str:
     """
     flag = str(os.getenv("AGENTTEAMS_KERNEL_TASKFORGE", "")).strip().lower()
     return "controller" if flag in {"1", "true", "yes", "on"} else "file"
+
+
+# E22 / protocol-fault experiment hook. TeamHarness is the AT kernel, so tool
+# faults for the E22 fault matrix must be injectable at the TeamHarness MCP
+# surface (the old mf-kernel MCP shim is not attached to the new C3-AT).
+# Configuration:
+#   TEAMHARNESS_FAULT_TOOL    tool name to fail (e.g. taskflow, task, health)
+#   TEAMHARNESS_FAULT_ACTION  optional action match; '*' or empty = any action
+#   TEAMHARNESS_FAULT_COUNT   optional number of matching calls to fail; empty = fail every match
+# Matching calls return {"ok": false, "error": "INJECTED_FAULT", ...} before any
+# handler runs; no task/meta/room/controller write is attempted.
+_FAULT_COUNTS: dict[str, int] = {}
+
+
+def _fault_config() -> dict[str, Any]:
+    tool = str(os.getenv("TEAMHARNESS_FAULT_TOOL", "")).strip()
+    if not tool:
+        return {}
+    action = str(os.getenv("TEAMHARNESS_FAULT_ACTION", "")).strip()
+    raw_count = str(os.getenv("TEAMHARNESS_FAULT_COUNT", "")).strip()
+    count: int | None = None
+    if raw_count:
+        try:
+            count = int(raw_count)
+        except ValueError:
+            count = None
+    return {"tool": tool, "action": action, "count": count}
+
+
+def _fault_action(arguments: dict[str, Any]) -> str:
+    action = str(arguments.get("action") or "").strip()
+    if action:
+        return action
+    payload = arguments.get("payload")
+    if isinstance(payload, dict):
+        return str(payload.get("action") or "").strip()
+    return ""
+
+
+def _fault_key(config: dict[str, Any]) -> str:
+    return str(config.get("tool") or "") + ":" + (str(config.get("action") or "") or "*")
+
+
+def _fault_fired(name: str, arguments: dict[str, Any]) -> dict[str, Any] | None:
+    config = _fault_config()
+    if not config or name != config["tool"]:
+        return None
+    configured_action = str(config.get("action") or "")
+    action = _fault_action(arguments)
+    if configured_action and configured_action != "*" and action != configured_action:
+        return None
+    key = _fault_key(config)
+    seen = _FAULT_COUNTS.get(key, 0)
+    limit = config.get("count")
+    if limit is not None and seen >= limit:
+        return None
+    _FAULT_COUNTS[key] = seen + 1
+    return {
+        "ok": False,
+        "error": "INJECTED_FAULT",
+        "tool": name,
+        "action": action or None,
+        "message": "injected fault: tool %s is unavailable" % name,
+    }
+
+
+def _fault_summary() -> dict[str, Any]:
+    config = _fault_config()
+    if not config:
+        return {"configured": False}
+    return {
+        "configured": True,
+        "tool": config["tool"],
+        "action": config["action"] or "*",
+        "count": config["count"],
+        "fired": _FAULT_COUNTS.get(_fault_key(config), 0),
+    }
 
 
 def _message_tool_blocked_for_runtime_role() -> bool:
