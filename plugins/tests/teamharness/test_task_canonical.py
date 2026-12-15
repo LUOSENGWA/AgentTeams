@@ -394,6 +394,83 @@ def test_main_amend_accepts_a_correction_receipt_with_the_original_spec(monkeypa
     assert not guard.confirmed(args, {key: value for key, value in result.items() if key != 'correctionId'})
 
 
+
+
+def _files_put_args(tmp_path, monkeypatch):
+    monkeypatch.setenv('TEAMHARNESS_SHARED_DIR', str(tmp_path))
+    (tmp_path / 'tasks/T/workspace/out').mkdir(parents=True)
+    (tmp_path / 'tasks/T/workspace/out/a.txt').write_text('abc')
+    return {'action': 'files_put', 'taskId': 'T', 'source': 'out/a.txt', 'name': 'a.txt', 'kind': 'output'}
+
+
+def test_files_put_cli_error_reconciles_via_admit_receipt(monkeypatch, tmp_path):
+    monkeypatch.setenv('AGENTTEAMS_CONTROLLER_URL', 'http://own-fixture')
+    args = _files_put_args(tmp_path, monkeypatch)
+    receipt = {'artifactId': 'art-1', 'name': 'a.txt', 'kind': 'output', 'version': 'v1', 'sha256': 'v1', 'size': 3}
+    calls = []
+    def rpc(payload):
+        calls.append(payload['mode'])
+        if payload['mode'] == 'begin':
+            return {'mode': 'execute', 'operationId': 'op-fp'}
+        if payload['mode'] == 'unknown':
+            return {'mode': 'unknown'}
+        if payload['mode'] == 'admit':
+            return {'mode': 'admitted', 'action': 'files_put', 'result': receipt}
+        return {'mode': 'verify'}
+    call = Mock(side_effect=TimeoutError('lost files_put finish response'))
+    assert guard.run(args, call, rpc=rpc) == receipt
+    assert calls == ['begin', 'unknown', 'admit']
+    call.assert_called_once()
+
+
+def test_files_put_cli_error_absent_returns_effect_none(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv('AGENTTEAMS_CONTROLLER_URL', 'http://own-fixture')
+    args = _files_put_args(tmp_path, monkeypatch)
+    not_applied = {'ok': False, 'effect': 'none', 'error': 'files_put_not_applied', 'message': 'retry or correct'}
+    calls = []
+    def rpc(payload):
+        calls.append(payload['mode'])
+        if payload['mode'] == 'begin':
+            return {'mode': 'execute', 'operationId': 'op-fp2'}
+        if payload['mode'] == 'unknown':
+            return {'mode': 'unknown'}
+        if payload['mode'] == 'admit':
+            return {'mode': 'admitted', 'action': 'files_put', 'result': not_applied}
+        return {'mode': 'verify'}
+    call = Mock(return_value={'ok': False, 'error': 'task execution changed', 'httpStatus': 409})
+    assert guard.run(args, call, rpc=rpc) == not_applied
+    assert calls == ['begin', 'unknown', 'admit']
+    err = capsys.readouterr().err
+    assert 'cli_error_no_probe' not in err
+    assert '"action": "files_put"' in err and '"name": "a.txt"' in err
+    assert '"kind": "output"' in err and '"source": "out/a.txt"' in err
+    assert '"cliError": "task execution changed"' in err
+
+
+def test_files_put_http_error_probes_admit_and_logs_safe_fields(monkeypatch, tmp_path, capsys):
+    import io
+    import urllib.error
+    monkeypatch.setenv('AGENTTEAMS_CONTROLLER_URL', 'http://own-fixture')
+    args = _files_put_args(tmp_path, monkeypatch)
+    calls = []
+    def rpc(payload):
+        calls.append(payload['mode'])
+        if payload['mode'] == 'begin':
+            return {'mode': 'execute', 'operationId': 'op-fp3'}
+        if payload['mode'] == 'unknown':
+            return {'mode': 'unknown'}
+        if payload['mode'] == 'admit':
+            return {'mode': 'admitted', 'action': None, 'result': None}
+        return {'mode': 'verify'}
+    error = urllib.error.HTTPError('http://own', 409, 'Conflict', {}, io.BytesIO(b'{"error":"task execution changed","message":"secretless"}'))
+    out = guard.run(args, Mock(side_effect=error), rpc=rpc)
+    assert out['effect'] == 'unknown' and out['failureStage'] == 'cli' and out['httpStatus'] == 409
+    assert calls == ['begin', 'unknown', 'admit']
+    err = capsys.readouterr().err
+    assert '"event": "cli_error_admit_probe"' in err
+    assert '"cliError": "task execution changed"' in err
+    assert '"name": "a.txt"' in err and '"source": "out/a.txt"' in err
+
 def test_ambiguous_amend_is_never_blindly_replayed(monkeypatch):
     monkeypatch.setenv('AGENTTEAMS_CONTROLLER_URL', 'http://own-fixture')
     ledger = Ledger()

@@ -60,6 +60,11 @@ def _diag(event, arguments, **extra):
               'taskId': arguments.get('taskId'),
               'argKeys': sorted(str(k) for k in arguments)[:20],
               **extra}
+    if arguments.get('action') == 'files_put':
+        # Safe, non-secret locators needed to diagnose files_put 409s (F-G023-024).
+        record.update({'name': str(arguments.get('name') or '')[:200],
+                       'kind': str(arguments.get('kind') or '')[:40],
+                       'source': str(arguments.get('source') or '')[:200]})
     try:
         print('[teamharness-canonical] ' + json.dumps(record, ensure_ascii=False), file=sys.stderr, flush=True)
     except (OSError, ValueError):
@@ -148,7 +153,7 @@ def run(arguments, call, *, validate=None, rpc=None):
     if admission.get('mode') != 'execute' or not admission.get('operationId'):
         return _failure(admission.get('authority'))
     payload['operationId'] = admission['operationId']
-    stage, http_status = 'cli', None
+    stage, http_status, cli_error = 'cli', None, None
     try:
         result = call(arguments)
         if confirmed(arguments, result):
@@ -158,10 +163,21 @@ def run(arguments, call, *, validate=None, rpc=None):
                 return result
         elif isinstance(result, dict) and result.get('ok') is False:
             http_status = result.get('httpStatus')
+            cli_error = result.get('error') or str(result.get('message') or '')[:160] or None
         else:
             stage = 'receipt'
     except (OSError, ValueError) as error:
         http_status = getattr(error, 'code', None)
+        if isinstance(error, urllib.error.HTTPError):
+            # The CLI maps a controller error body to HTTPError; keep only its
+            # safe error code/message so files_put 409s are diagnosable.
+            try:
+                body = error.read().decode('utf-8', 'replace')
+                parsed = json.loads(body)
+                if isinstance(parsed, dict):
+                    cli_error = parsed.get('error') or str(parsed.get('message') or '')[:160] or None
+            except (OSError, ValueError):
+                pass
     # A failed marker write cannot authorize replay: the earlier start remains.
     try:
         rpc(dict(payload, mode='unknown'))
@@ -169,22 +185,23 @@ def run(arguments, call, *, validate=None, rpc=None):
         # lost response). Ask the controller's fence to reconcile the exact
         # same action from the authoritative Task; only an admitted receipt
         # for this action is treated as committed, never a replay.
-        if arguments.get('action') in {'plan', 'submit', 'accept', 'reject', 'complete', 'cancel', 'force_finish', 'amend', 'rework'} and arguments.get('taskId'):
+        if arguments.get('action') in {'plan', 'submit', 'accept', 'reject', 'complete', 'cancel', 'force_finish', 'amend', 'rework', 'files_put'} and arguments.get('taskId'):
             probe = {'action': 'get', 'taskId': arguments['taskId']}
             if arguments.get('team'):
                 probe['team'] = arguments['team']
             admitted = rpc({'mode': 'admit', 'arguments': probe})
             _diag('cli_error_admit_probe', arguments, stage=stage, http_status=http_status,
+                  cliError=cli_error,
                   admitMode=(admitted or {}).get('mode'), admitAction=(admitted or {}).get('action'),
                   admitHasResult=bool((admitted or {}).get('result')))
             if (isinstance(admitted, dict) and admitted.get('mode') == 'admitted'
                     and admitted.get('action') == arguments.get('action') and admitted.get('result')):
                 return admitted['result']
         else:
-            _diag('cli_error_no_probe', arguments, stage=stage, http_status=http_status)
+            _diag('cli_error_no_probe', arguments, stage=stage, http_status=http_status, cliError=cli_error)
     except (OSError, ValueError):
-        _diag('cli_error_probe_failed', arguments, stage=stage, http_status=http_status)
-    _diag('canonical_failure', arguments, stage=stage, http_status=http_status,
+        _diag('cli_error_probe_failed', arguments, stage=stage, http_status=http_status, cliError=cli_error)
+    _diag('canonical_failure', arguments, stage=stage, http_status=http_status, cliError=cli_error,
           hasReport=bool(str(arguments.get('report') or '').strip()),
           hasForceFinish=bool(str(arguments.get('forceFinishReason') or '').strip()),
           artifactCount=len(arguments.get('artifacts') or []))
