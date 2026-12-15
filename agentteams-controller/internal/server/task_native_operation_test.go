@@ -361,7 +361,7 @@ func TestNativeOperationRejectsReplacedProcessBeforeRecordingIntent(t *testing.T
 	request.Header.Set("X-AgentTeams-Process-ID", "old-process")
 	response := httptest.NewRecorder()
 	h.NativeTaskOperation(response, withCaller(request, caller))
-	if response.Code != 409 {
+	if response.Code != 409 || !strings.Contains(response.Body.String(), "\"effect\":\"none\"") || !strings.Contains(response.Body.String(), "invalid_native_process") {
 		t.Fatal(response.Code, response.Body.String())
 	}
 	_, accepted := callNativeOperation(h, caller, input)
@@ -646,6 +646,42 @@ func TestNativeSubmitBeforeBeginCreatesNoFenceAndSucceedsAfterBegin(t *testing.T
 	w, begun := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": args})
 	if w.Code != http.StatusOK || begun["mode"] != "execute" {
 		t.Fatalf("submit after begin: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestNativeSubmitWhileExecutionNotReadyCreatesNoFence(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		exec     map[string]any
+		wantBody string
+	}{
+		{"queued state", map[string]any{"generation": 1, "state": "queued", "process_id": "canonical-process", "instance_id": "native-instance"}, "invalid_task_execution"},
+		{"different process", map[string]any{"generation": 1, "state": "active", "process_id": "old-process", "instance_id": "native-instance"}, "invalid_task_execution"},
+		{"different instance", map[string]any{"generation": 1, "state": "active", "process_id": "canonical-process", "instance_id": "old-instance"}, "invalid_task_execution"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, store, caller := nativeOperationFixture(t)
+			key := "teams/alpha/shared/tasks/exec-ready/meta.json"
+			putTask(store, key, map[string]any{"task_id": "exec-ready", "task_kind": "execution", "main_task_id": "main", "team_id": "alpha", "assigned_to": "worker-cr", "status": "in_progress", "execution": tc.exec})
+			args := map[string]any{"action": "submit", "taskId": "exec-ready", "summary": "none"}
+			w, result := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": args})
+			if w.Code != http.StatusConflict || result["effect"] != "none" || result["error"] != tc.wantBody {
+				t.Fatalf("not-ready submit: %d %s", w.Code, w.Body.String())
+			}
+			keys, err := store.ListObjects(t.Context(), "control/task-native/")
+			if err != nil || len(keys) != 0 {
+				t.Fatalf("not-ready submit left an operation fence: %v %v", keys, err)
+			}
+			raw, _ := store.GetObject(t.Context(), key)
+			var task map[string]any
+			_ = json.Unmarshal(raw, &task)
+			task["execution"] = map[string]any{"generation": 1, "state": "active", "process_id": "canonical-process", "instance_id": "native-instance"}
+			putTask(store, key, task)
+			w, begun := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": args})
+			if w.Code != http.StatusOK || begun["mode"] != "execute" {
+				t.Fatalf("ready submit was not admitted: %d %s", w.Code, w.Body.String())
+			}
+		})
 	}
 }
 

@@ -57,6 +57,7 @@ func canonicalNativeLedgerKey(actor []string) string {
 func (h *ProjectHandler) nativeOperationScope(w http.ResponseWriter, r *http.Request, input canonicalNativeRequest) (string, canonicalNativeOperation, bool) {
 	caller := authpkg.CallerFromContext(r.Context())
 	scope := canonicalNativeOperation{Action: coordinationString(input.Arguments, "action"), SubmissionID: coordinationString(input.Arguments, "submissionId")}
+	activeInstance := ""
 	if caller == nil || (caller.Role != authpkg.RoleManager && caller.Role != authpkg.RoleTeamLeader && caller.Role != authpkg.RoleWorker) || (caller.ServiceAccountNamespace != "" && caller.ServiceAccountNamespace != h.namespace) {
 		writeError(w, 403, "registered Task actor required")
 		return "", scope, false
@@ -80,9 +81,11 @@ func (h *ProjectHandler) nativeOperationScope(w http.ResponseWriter, r *http.Req
 			return "", scope, false
 		}
 		if process == "" || state.ActiveStart.ProcessID != process || state.ActiveStart.InstanceID == "" {
-			writeError(w, 409, "native process was replaced")
+			httputil.WriteJSON(w, http.StatusConflict, map[string]any{"ok": false, "effect": "none",
+				"error": "invalid_native_process", "message": "Native process was replaced; wait for the current worker process and retry."})
 			return "", scope, false
 		}
+		activeInstance = state.ActiveStart.InstanceID
 		if input.Mode == "begin" && scope.Action == "plan" && caller.Role == authpkg.RoleTeamLeader {
 			nodes, _ := input.Arguments["nodes"].([]any)
 			for _, raw := range nodes {
@@ -188,6 +191,9 @@ func (h *ProjectHandler) nativeOperationScope(w http.ResponseWriter, r *http.Req
 			CorrectionID string `json:"task_correction_id"`
 			Execution    struct {
 				Generation uint64 `json:"generation"`
+				State      string `json:"state"`
+				ProcessID  string `json:"process_id"`
+				InstanceID string `json:"instance_id"`
 			} `json:"execution"`
 		}
 		if err != nil || json.Unmarshal(raw, &task) != nil {
@@ -203,6 +209,25 @@ func (h *ProjectHandler) nativeOperationScope(w http.ResponseWriter, r *http.Req
 			httputil.WriteJSON(w, http.StatusConflict, map[string]any{"ok": false, "effect": "none",
 				"error": "invalid_task_state", "message": "Task execution has not begun; wait for begin and retry submit."})
 			return "", scope, false
+		}
+		// A submit while the execution is in_progress but its native start is not
+		// ready cannot commit: SubmitTask's ownedTaskExecution rejects a
+		// missing/queued state, a different process, or a different instance.
+		// Mirror those checks here so a race returns effect none instead of a CLI
+		// 409 that would occupy the actor's single ledger slot as unknown and fence
+		// every retry (e3atk25 OPS-01).
+		if input.Mode == "begin" && scope.Action == "submit" && task.Kind == "execution" && task.Status == "in_progress" {
+			ex := task.Execution
+			headerProcess := r.Header.Get("X-AgentTeams-Process-ID")
+			stateReady := ex.State == "" || ex.State == "active" || ex.State == "needs_verification"
+			processReady := ex.ProcessID == "" || headerProcess == "" || ex.ProcessID == headerProcess
+			instanceReady := ex.InstanceID == "" || activeInstance == "" || ex.InstanceID == activeInstance
+			generationReady := ex.Generation > 0 || (ex.State == "" && ex.ProcessID == "" && ex.InstanceID == "")
+			if !stateReady || !processReady || !instanceReady || !generationReady {
+				httputil.WriteJSON(w, http.StatusConflict, map[string]any{"ok": false, "effect": "none",
+					"error": "invalid_task_execution", "message": "Execution is not ready for submission (native start/state/instance mismatch); wait for begin to complete and retry."})
+				return "", scope, false
+			}
 		}
 		// A complete while any execution node is still incomplete cannot commit:
 		// CompleteTask requires every node to be completed. Reject before the
