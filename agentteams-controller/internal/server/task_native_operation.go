@@ -200,11 +200,25 @@ func (h *ProjectHandler) nativeOperationScope(w http.ResponseWriter, r *http.Req
 			writeError(w, 503, "Task execution authority unavailable")
 			return "", scope, false
 		}
+		// A prior ledger entry for this actor means this call is a recovery /
+		// verification / replay of that operation. Let the native ledger path
+		// decide (recovered/verify/admitted); state prechecks below must only
+		// guard a fresh begin that could otherwise fence a later legitimate
+		// retry or recovery. e3atk25 expose that prechecks must not block retries.
+		ledgerPending := false
+		if input.Mode == "begin" && h.oss != nil {
+			// The ledger actor is scoped to the exact task; compute the same key
+			// the handler will use before deciding whether this begin is fresh.
+			ledgerActor := append(append([]string{}, actor...), "task", team, id)
+			if _, err := h.oss.GetObject(r.Context(), canonicalNativeLedgerKey(ledgerActor)); err == nil {
+				ledgerPending = true
+			}
+		}
 		// A submit before the execution has begun cannot commit: SubmitTask
 		// rejects an assigned/planned execution. Return effect none before the
 		// ledger records anything, otherwise the failed attempt would occupy a
 		// generation-0 unknown slot and fence the later submit after begin.
-		if input.Mode == "begin" && scope.Action == "submit" && task.Kind == "execution" &&
+		if !ledgerPending && input.Mode == "begin" && scope.Action == "submit" && task.Kind == "execution" &&
 			(task.Status == "assigned" || task.Status == "planned") {
 			httputil.WriteJSON(w, http.StatusConflict, map[string]any{"ok": false, "effect": "none",
 				"error": "invalid_task_state", "message": "Task execution has not begun; wait for begin and retry submit."})
@@ -216,7 +230,7 @@ func (h *ProjectHandler) nativeOperationScope(w http.ResponseWriter, r *http.Req
 		// Mirror those checks here so a race returns effect none instead of a CLI
 		// 409 that would occupy the actor's single ledger slot as unknown and fence
 		// every retry (e3atk25 OPS-01).
-		if input.Mode == "begin" && scope.Action == "submit" && task.Kind == "execution" && task.Status == "in_progress" {
+		if !ledgerPending && input.Mode == "begin" && scope.Action == "submit" && task.Kind == "execution" && task.Status == "in_progress" {
 			ex := task.Execution
 			headerProcess := r.Header.Get("X-AgentTeams-Process-ID")
 			stateReady := ex.State == "" || ex.State == "active" || ex.State == "needs_verification"
@@ -233,19 +247,26 @@ func (h *ProjectHandler) nativeOperationScope(w http.ResponseWriter, r *http.Req
 		// CompleteTask requires every node to be completed. Reject before the
 		// ledger records anything so a premature complete does not leave an
 		// unknown fence that blocks the post-work retry.
-		if input.Mode == "begin" && scope.Action == "complete" {
+		if !ledgerPending && input.Mode == "begin" && scope.Action == "complete" &&
+			strings.TrimSpace(coordinationString(input.Arguments, "forceFinishReason")) == "" {
 			var main map[string]any
-			if err := json.Unmarshal(raw, &main); err != nil || !coordinationReady(main) {
-				httputil.WriteJSON(w, http.StatusConflict, map[string]any{"ok": false, "effect": "none",
-					"error": "invalid_task_state", "message": "Every execution node must be completed before completion."})
-				return "", scope, false
+			if err := json.Unmarshal(raw, &main); err == nil {
+				nodes, _ := main["tasks"].([]any)
+				for _, item := range nodes {
+					node, _ := item.(map[string]any)
+					if coordinationString(node, "status") != "completed" {
+						httputil.WriteJSON(w, http.StatusConflict, map[string]any{"ok": false, "effect": "none",
+							"error": "invalid_task_state", "message": "Every execution node must be completed before completion."})
+						return "", scope, false
+					}
+				}
 			}
 		}
 		// Accept requires the exact submitted candidate. A speculative accept
 		// before submit (or with a stale submission id) cannot commit and would
 		// occupy the actor's single native-operation slot as unknown, fencing
 		// every later leader mutation including complete.
-		if input.Mode == "begin" && scope.Action == "accept" && task.Kind == "execution" {
+		if !ledgerPending && input.Mode == "begin" && scope.Action == "accept" && task.Kind == "execution" {
 			if task.Status == "completed" {
 				httputil.WriteJSON(w, http.StatusConflict, map[string]any{"ok": false, "effect": "none",
 					"error": "invalid_task_state", "message": "Execution is already completed and accepted; continue to complete."})
@@ -265,7 +286,7 @@ func (h *ProjectHandler) nativeOperationScope(w http.ResponseWriter, r *http.Req
 		// Reject requires an exact submitted candidate; rejecting an unfinished
 		// or already completed execution cannot commit and would fence the
 		// leader's actor slot.
-		if input.Mode == "begin" && scope.Action == "reject" && task.Kind == "execution" {
+		if !ledgerPending && input.Mode == "begin" && scope.Action == "reject" && task.Kind == "execution" {
 			if task.Status != "submitted" {
 				httputil.WriteJSON(w, http.StatusConflict, map[string]any{"ok": false, "effect": "none",
 					"error": "invalid_task_state", "message": "Reject requires a submitted candidate."})
@@ -280,7 +301,7 @@ func (h *ProjectHandler) nativeOperationScope(w http.ResponseWriter, r *http.Req
 		// A main task can be planned only once. A duplicate plan (for example a
 		// retry after the first plan already dispatched nodes) cannot commit and
 		// must not occupy the actor slot or fence the later complete.
-		if input.Mode == "begin" && scope.Action == "plan" && task.Kind == "main" {
+		if !ledgerPending && input.Mode == "begin" && scope.Action == "plan" && task.Kind == "main" {
 			var main map[string]any
 			if err := json.Unmarshal(raw, &main); err == nil {
 				var nodes []any
