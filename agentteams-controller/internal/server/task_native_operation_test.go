@@ -685,6 +685,57 @@ func TestNativeSubmitWhileExecutionNotReadyCreatesNoFence(t *testing.T) {
 	}
 }
 
+func TestNativeFilesPutUnknownAbsentReopensForSubmit(t *testing.T) {
+	h, store, caller := nativeOperationFixture(t)
+	key := "teams/alpha/shared/tasks/exec-fp/meta.json"
+	putTask(store, key, map[string]any{"task_id": "exec-fp", "task_kind": "execution", "main_task_id": "main", "team_id": "alpha", "assigned_to": "lead-cr", "status": "in_progress", "execution": map[string]any{"generation": 1, "state": "active", "process_id": "canonical-process", "instance_id": "native-instance"}})
+	args := map[string]any{"action": "files_put", "taskId": "exec-fp", "source": "out/a.txt", "name": "a.txt", "kind": "output"}
+	content := map[string]any{"out/a.txt": "abc"}
+	w, begun := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": args, "contentFingerprints": content})
+	if w.Code != http.StatusOK || begun["mode"] != "execute" {
+		t.Fatalf("files_put begin: %d %s", w.Code, w.Body.String())
+	}
+	if _, marked := callNativeOperation(h, caller, map[string]any{"mode": "unknown", "operationId": begun["operationId"], "arguments": args, "contentFingerprints": content}); marked["mode"] != "unknown" {
+		t.Fatalf("mark unknown: %v", marked)
+	}
+	// No artifact exists, so the files_put effect is provably unapplied: a later
+	// submit must execute instead of being fenced by the stale unknown slot.
+	submit := map[string]any{"action": "submit", "taskId": "exec-fp", "summary": "done"}
+	w, next := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": submit})
+	if w.Code != http.StatusOK || next["mode"] != "execute" {
+		t.Fatalf("submit after unapplied files_put was fenced: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestNativeFilesPutUnknownPresentRecoversReceipt(t *testing.T) {
+	h, store, caller := nativeOperationFixture(t)
+	key := "teams/alpha/shared/tasks/exec-fp2/meta.json"
+	putTask(store, key, map[string]any{"task_id": "exec-fp2", "task_kind": "execution", "main_task_id": "main", "team_id": "alpha", "assigned_to": "lead-cr", "status": "in_progress", "execution": map[string]any{"generation": 1, "state": "active", "process_id": "canonical-process", "instance_id": "native-instance"}})
+	args := map[string]any{"action": "files_put", "taskId": "exec-fp2", "source": "out/a.txt", "name": "a.txt", "kind": "output"}
+	content := map[string]any{"out/a.txt": "abc"}
+	w, begun := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": args, "contentFingerprints": content})
+	if w.Code != http.StatusOK || begun["mode"] != "execute" {
+		t.Fatalf("files_put begin: %d %s", w.Code, w.Body.String())
+	}
+	if _, marked := callNativeOperation(h, caller, map[string]any{"mode": "unknown", "operationId": begun["operationId"], "arguments": args, "contentFingerprints": content}); marked["mode"] != "unknown" {
+		t.Fatalf("mark unknown: %v", marked)
+	}
+	// The artifact landed before the finish response was lost: retrying the same
+	// content-addressed call must return its receipt instead of replaying.
+	raw, _ := store.GetObject(t.Context(), key)
+	var task map[string]any
+	_ = json.Unmarshal(raw, &task)
+	task["task_files"] = map[string]any{"artifacts": map[string]any{"art-1": map[string]any{"artifactId": "art-1", "name": "a.txt", "kind": "output", "version": "abc", "sha256": "abc", "size": 3}}, "heads": map[string]any{"a.txt": "art-1"}}
+	putTask(store, key, task)
+	w, recovered := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": args, "contentFingerprints": content})
+	if w.Code != http.StatusOK || recovered["mode"] != "recovered" {
+		t.Fatalf("files_put should recover committed receipt: %d %s", w.Code, w.Body.String())
+	}
+	result, _ := recovered["result"].(map[string]any)
+	if result["artifactId"] != "art-1" || result["version"] != "abc" {
+		t.Fatalf("files_put recovered receipt = %v", recovered)
+	}
+}
 func TestNativeCompleteBeforeNodesCompletedCreatesNoFence(t *testing.T) {
 	h, store, caller := nativeOperationFixture(t)
 	key := "teams/alpha/shared/tasks/main/meta.json"

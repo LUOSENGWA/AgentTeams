@@ -40,7 +40,7 @@ def request(payload):
             result = json.load(error)
             if (isinstance(result, dict) and result.get('ok') is False
                     and result.get('effect') == 'none'
-                    and result.get('error') in {'invalid_task_handoff', 'invalid_task_plan_assignee', 'invalid_task_target', 'repeated_task_request'}):
+                    and result.get('error') in {'invalid_task_handoff', 'invalid_task_plan_assignee', 'invalid_task_target', 'repeated_task_request', 'invalid_task_state', 'invalid_task_submission', 'invalid_task_execution', 'invalid_native_process'}):
                 return result
         raise
     if not isinstance(result, dict):

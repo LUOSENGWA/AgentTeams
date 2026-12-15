@@ -277,6 +277,24 @@ def test_controller_preledger_handoff_rejection_is_correctable_and_never_runs_cl
     assert rpc.call_count == 1
 
 
+def test_controller_execution_and_process_prechecks_are_correctable(monkeypatch):
+    import io
+    import urllib.error
+    monkeypatch.setenv('AGENTTEAMS_CONTROLLER_URL', 'http://own-fixture')
+    monkeypatch.setenv('AGENTTEAMS_AUTH_TOKEN', 'own-fixture-token')
+    bodies = [
+        {'ok': False, 'effect': 'none', 'error': 'invalid_task_execution', 'message': 'Execution is not ready for submission'},
+        {'ok': False, 'effect': 'none', 'error': 'invalid_task_state', 'message': 'Task execution has not begun'},
+        {'ok': False, 'effect': 'none', 'error': 'invalid_task_submission', 'message': 'Accept requires exact submission'},
+        {'ok': False, 'effect': 'none', 'error': 'invalid_native_process', 'message': 'Native process was replaced'},
+    ]
+    def response(body):
+        return urllib.error.HTTPError('http://own-fixture', 409, 'Request rejected', {}, io.BytesIO(json.dumps(body).encode()))
+    for body in bodies:
+        with patch.object(guard.urllib.request, 'urlopen', side_effect=response(body)):
+            assert guard.request({'mode': 'begin'}) == body
+
+
 def test_http_preledger_contract_is_required_and_never_trusted_after_execution(monkeypatch):
     import io
     import urllib.error

@@ -19,6 +19,11 @@ import (
 
 // A separate framework ledger fences ambiguous canonical CLI calls without
 // blocking their own Task transactions with a generic started operation.
+type canonicalFilesPutIntent struct {
+	Name   string `json:"name,omitempty"`
+	Kind   string `json:"kind,omitempty"`
+	SHA256 string `json:"sha256,omitempty"`
+}
 type canonicalNativeOperation struct {
 	sourceActor     string         // Current authenticated Matrix identity, resolved for this request only.
 	Generation      uint64         `json:"generation,omitempty"`
@@ -34,6 +39,7 @@ type canonicalNativeOperation struct {
 	TaskKey         string         `json:"task_key,omitempty"`
 	TaskID          string         `json:"task_id,omitempty"`
 	Team            string         `json:"team,omitempty"`
+	FilesPut        *canonicalFilesPutIntent `json:"files_put,omitempty"`
 	Result          map[string]any `json:"result,omitempty"`
 }
 type canonicalNativeRequest struct {
@@ -57,6 +63,27 @@ func canonicalNativeLedgerKey(actor []string) string {
 func (h *ProjectHandler) nativeOperationScope(w http.ResponseWriter, r *http.Request, input canonicalNativeRequest) (string, canonicalNativeOperation, bool) {
 	caller := authpkg.CallerFromContext(r.Context())
 	scope := canonicalNativeOperation{Action: coordinationString(input.Arguments, "action"), SubmissionID: coordinationString(input.Arguments, "submissionId")}
+	if scope.Action == "files_put" && input.Mode == "begin" {
+		name := strings.TrimSpace(coordinationString(input.Arguments, "name"))
+		source := strings.TrimSpace(coordinationString(input.Arguments, "source"))
+		if name == "" && source != "" {
+			name = path.Base(source)
+		}
+		kind := strings.TrimSpace(coordinationString(input.Arguments, "kind"))
+		if kind == "" {
+			kind = "intermediate"
+		}
+		sha := ""
+		if input.ContentFingerprints != nil {
+			sha = input.ContentFingerprints[source]
+			if sha == "" {
+				sha = input.ContentFingerprints[name]
+			}
+		}
+		if name != "" {
+			scope.FilesPut = &canonicalFilesPutIntent{Name: name, Kind: kind, SHA256: sha}
+		}
+	}
 	activeInstance := ""
 	if caller == nil || (caller.Role != authpkg.RoleManager && caller.Role != authpkg.RoleTeamLeader && caller.Role != authpkg.RoleWorker) || (caller.ServiceAccountNamespace != "" && caller.ServiceAccountNamespace != h.namespace) {
 		writeError(w, 403, "registered Task actor required")
@@ -243,6 +270,25 @@ func (h *ProjectHandler) nativeOperationScope(w http.ResponseWriter, r *http.Req
 				return "", scope, false
 			}
 		}
+		// files_put publication also needs a started, matching execution; mirror
+		// PublishTaskFile's ownership preconditions before the ledger records a
+		// fresh begin so a readiness race returns effect none instead of a CLI
+		// 409 that would leave an unknown files_put fence (e3atk29 AT-CL-10).
+		if !ledgerPending && input.Mode == "begin" && scope.Action == "files_put" && task.Kind == "execution" &&
+			(task.Status == "in_progress" || task.Status == "submitted") {
+			ex := task.Execution
+			headerProcess := r.Header.Get("X-AgentTeams-Process-ID")
+			reporting := strings.EqualFold(coordinationString(input.Arguments, "kind"), "output")
+			stateReady := ex.State == "" || ex.State == "active" || (reporting && ex.State == "needs_verification")
+			processReady := ex.ProcessID == "" || headerProcess == "" || ex.ProcessID == headerProcess
+			instanceReady := ex.InstanceID == "" || activeInstance == "" || ex.InstanceID == activeInstance
+			generationReady := ex.Generation > 0 || (ex.State == "" && ex.ProcessID == "" && ex.InstanceID == "")
+			if !stateReady || !processReady || !instanceReady || !generationReady {
+				httputil.WriteJSON(w, http.StatusConflict, map[string]any{"ok": false, "effect": "none",
+					"error": "invalid_task_execution", "message": "Execution is not ready for file publication (native start/state/instance mismatch); wait for begin to complete and retry."})
+				return "", scope, false
+			}
+		}
 		// A complete while any execution node is still incomplete cannot commit:
 		// CompleteTask requires every node to be completed. Reject before the
 		// ledger records anything so a premature complete does not leave an
@@ -376,6 +422,37 @@ func (h *ProjectHandler) nativeOperationScope(w http.ResponseWriter, r *http.Req
 		}
 	}
 	return canonicalNativeLedgerKey(actor), scope, true
+}
+
+// filesPutArtifact checks whether an uncertain files_put already committed its
+// immutable artifact. files_put is content-addressed: if the exact name/kind/
+// digest is present in Task files, the operation committed; if absent, it is
+// provably unapplied and its unknown ledger slot may be reopened instead of
+// fencing every later mutation (e3atk29 AT-CL-10).
+func (h *ProjectHandler) filesPutArtifact(r *http.Request, taskKey string, want *canonicalFilesPutIntent) (map[string]any, bool) {
+	if want == nil || want.Name == "" || want.SHA256 == "" {
+		return nil, false
+	}
+	raw, err := h.oss.GetObject(r.Context(), taskKey)
+	if err != nil {
+		return nil, false
+	}
+	var record map[string]json.RawMessage
+	if json.Unmarshal(raw, &record) != nil {
+		return nil, false
+	}
+	var index taskFileIndex
+	if json.Unmarshal(record["task_files"], &index) != nil {
+		return nil, false
+	}
+	for _, artifact := range index.Artifacts {
+		if artifact.Name == want.Name && artifact.Kind == want.Kind &&
+			(artifact.SHA256 == want.SHA256 || artifact.Version == want.SHA256) {
+			return map[string]any{"artifactId": artifact.ArtifactID, "name": artifact.Name, "kind": artifact.Kind,
+				"version": artifact.Version, "sha256": artifact.SHA256, "size": artifact.Size}, true
+		}
+	}
+	return nil, false
 }
 
 func (h *ProjectHandler) nativeOperationAuthority(r *http.Request, operation canonicalNativeOperation) (map[string]any, error) {
@@ -534,6 +611,28 @@ func (h *ProjectHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Requ
 					(task["tasks"] == nil || valid && len(nodes) == 0)
 			}
 			authoritativeTask, _ := authority["task"].(taskResource)
+			// files_put is content-addressed: an unknown slot can be resolved by
+			// checking the authoritative task files. If the artifact is present,
+			// replaying the same call returns its receipt; otherwise the slot is
+			// provably unapplied and a fresh begin may proceed (e3atk29).
+			reopenFilesPut := false
+			if saved.Action == "files_put" && saved.FilesPut != nil && saved.State == "unknown" &&
+				saved.TaskKey == scope.TaskKey && saved.TaskID == scope.TaskID {
+				receipt, present := h.filesPutArtifact(r, saved.TaskKey, saved.FilesPut)
+				if input.Mode == "begin" && present && saved.Intent == intent && scope.Action == "files_put" {
+					saved.State, saved.Result = "verified", receipt
+					encoded, _ := json.Marshal(saved)
+					if err := store.PutObjectIfMatchStrict(r.Context(), key, encoded, contentETag(data)); err != nil {
+						writeError(w, http.StatusServiceUnavailable, "native operation ledger unavailable")
+						return
+					}
+					httputil.WriteJSON(w, 200, map[string]any{"mode": "recovered", "operationId": saved.ID, "result": receipt})
+					return
+				}
+				if input.Mode == "begin" || input.Mode == "admit" {
+					reopenFilesPut = true
+				}
+			}
 			// Allow the Leader to inspect an uncertain main task. Every write
 			// still goes through begin, including an independent force_finish.
 			if input.Mode == "admit" && scope.Action == "get" && authoritativeTask.Kind == "main" &&
@@ -669,7 +768,7 @@ func (h *ProjectHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Requ
 					fenceClosed = true
 				}
 			}
-			if !retryForceFinish && !retryPlan && !rejectedAmend && !rejectedAccept && !retrySubmit && !retryAccept && !retryBegin && !fenceClosed {
+			if !retryForceFinish && !retryPlan && !rejectedAmend && !rejectedAccept && !retrySubmit && !retryAccept && !retryBegin && !fenceClosed && !reopenFilesPut {
 				httputil.WriteJSON(w, 200, map[string]any{"mode": "verify", "operationId": saved.ID, "authority": authority})
 				return
 			}
