@@ -767,6 +767,58 @@ func TestNativeFilesPutUnknownPresentRecoversReceipt(t *testing.T) {
 		t.Fatalf("files_put recovered receipt = %v", recovered)
 	}
 }
+func TestNativeFilesPutNewIntentAfterVerifiedLedgerChecksReadiness(t *testing.T) {
+	h, store, caller := nativeOperationFixture(t)
+	key := "teams/alpha/shared/tasks/exec-fp3/meta.json"
+	putTask(store, key, map[string]any{"task_id": "exec-fp3", "task_kind": "execution", "main_task_id": "main", "team_id": "alpha", "assigned_to": "lead-cr", "status": "in_progress", "execution": map[string]any{"generation": 1, "state": "active", "process_id": "canonical-process", "instance_id": "native-instance"}})
+	first := map[string]any{"action": "files_put", "taskId": "exec-fp3", "source": "out/results.jsonl", "name": "results.jsonl", "kind": "output"}
+	content := map[string]any{"out/results.jsonl": "abc"}
+	_, begun := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": first, "contentFingerprints": content})
+	if begun["mode"] != "execute" {
+		t.Fatalf("first files_put not admitted: %v", begun)
+	}
+	// Simulate the first publication finishing: the actor-scoped ledger holds a
+	// verified receipt and the execution moved to needs_verification.
+	keys, err := store.ListObjects(t.Context(), "control/task-native/")
+	if err != nil || len(keys) != 1 {
+		t.Fatalf("ledger fixture unavailable: %v %v", keys, err)
+	}
+	ledgerKey := "control/task-native/" + keys[0]
+	ledgerData, err := store.GetObject(t.Context(), ledgerKey)
+	var verified canonicalNativeOperation
+	if err != nil || json.Unmarshal(ledgerData, &verified) != nil {
+		t.Fatal("ledger fixture unavailable", err)
+	}
+	verified.State, verified.Result = "verified", map[string]any{"artifactId": "art-results", "name": "results.jsonl", "kind": "output", "version": "abc", "sha256": "abc", "size": 3}
+	ledgerData, _ = json.Marshal(verified)
+	if err := store.PutObject(t.Context(), ledgerKey, ledgerData); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := store.GetObject(t.Context(), key)
+	var task map[string]any
+	_ = json.Unmarshal(raw, &task)
+	task["execution"] = map[string]any{"generation": 1, "state": "needs_verification", "process_id": "canonical-process", "instance_id": "native-instance"}
+	putTask(store, key, task)
+	// An intermediate publish is not allowed once the execution needs
+	// verification; without a pre-ledger check a new intent reached the CLI and
+	// returned a canonical 409 (e3atk47 F-G023-024).
+	intermediate := map[string]any{"action": "files_put", "taskId": "exec-fp3", "source": "protocol/evidence.txt", "name": "evidence.txt", "kind": "intermediate"}
+	w, blocked := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": intermediate, "contentFingerprints": map[string]any{"protocol/evidence.txt": "evidence"}})
+	if w.Code != http.StatusConflict || blocked["effect"] != "none" || blocked["error"] != "invalid_task_execution" {
+		t.Fatalf("intermediate files_put bypassed readiness precheck: %d %s", w.Code, w.Body.String())
+	}
+	keys, err = store.ListObjects(t.Context(), "control/task-native/")
+	if err != nil || len(keys) != 1 {
+		t.Fatalf("blocked files_put created a second operation/fence: %v %v", keys, err)
+	}
+	// A reporting (output) publication remains valid in needs_verification.
+	second := map[string]any{"action": "files_put", "taskId": "exec-fp3", "source": "out/recovery_report.md", "name": "recovery_report.md", "kind": "output"}
+	w, allowed := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": second, "contentFingerprints": map[string]any{"out/recovery_report.md": "report"}})
+	if w.Code != http.StatusOK || allowed["mode"] != "execute" {
+		t.Fatalf("output files_put in needs_verification should execute: %d %s", w.Code, w.Body.String())
+	}
+}
+
 func TestNativeCompleteBeforeNodesCompletedCreatesNoFence(t *testing.T) {
 	h, store, caller := nativeOperationFixture(t)
 	key := "teams/alpha/shared/tasks/main/meta.json"

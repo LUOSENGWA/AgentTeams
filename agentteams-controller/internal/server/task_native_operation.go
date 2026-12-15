@@ -807,6 +807,50 @@ func (h *ProjectHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Requ
 			httputil.WriteJSON(w, 200, map[string]any{"mode": "recovered", "operationId": saved.ID, "result": saved.Result})
 			return
 		}
+		// A verified files_put ledger for a different intent must not start a new
+		// files_put when the execution is no longer ready for that publication
+		// kind. Without this check the new intent skipped the fresh-begin
+		// readiness precheck above and reached PublishTaskFile, which returned a
+		// CLI 409 (e3atk47 dev files_put, F-G023-024). Same-intent retries are
+		// recovered above; unknown/started fences keep their reopen semantics.
+		if input.Mode == "begin" && scope.Action == "files_put" && !absent && saved.Action == "files_put" &&
+			saved.State == "verified" && saved.Generation == scope.Generation && saved.Intent != intent &&
+			saved.TaskKey == scope.TaskKey && saved.TaskID == scope.TaskID {
+			activeInstance := ""
+			if caller := authpkg.CallerFromContext(r.Context()); caller != nil && caller.Role != authpkg.RoleManager && h.coordination != nil {
+				if worker, werr := h.coordination.worker(r.Context(), caller.Username); werr == nil {
+					if state, _, lerr := (&service.WorkerMatrixStore{Storage: h.oss}).Load(r.Context(), worker.Spec.EffectiveWorkerName(worker.Name)); lerr == nil {
+						activeInstance = state.ActiveStart.InstanceID
+					}
+				}
+			}
+			rawTask, _, rerr := h.taskState.ReadTask(r.Context(), saved.TaskKey)
+			var record struct {
+				Kind      string `json:"task_kind"`
+				Status    string `json:"status"`
+				Execution struct {
+					Generation uint64 `json:"generation"`
+					State      string `json:"state"`
+					ProcessID  string `json:"process_id"`
+					InstanceID string `json:"instance_id"`
+				} `json:"execution"`
+			}
+			if rerr == nil && json.Unmarshal(rawTask, &record) == nil && record.Kind == "execution" &&
+				(record.Status == "in_progress" || record.Status == "submitted") {
+				ex := record.Execution
+				headerProcess := r.Header.Get("X-AgentTeams-Process-ID")
+				reporting := strings.EqualFold(coordinationString(input.Arguments, "kind"), "output")
+				stateReady := ex.State == "" || ex.State == "active" || (reporting && ex.State == "needs_verification")
+				processReady := ex.ProcessID == "" || headerProcess == "" || ex.ProcessID == headerProcess
+				instanceReady := ex.InstanceID == "" || activeInstance == "" || ex.InstanceID == activeInstance
+				generationReady := ex.Generation > 0 || (ex.State == "" && ex.ProcessID == "" && ex.InstanceID == "")
+				if !stateReady || !processReady || !instanceReady || !generationReady {
+					httputil.WriteJSON(w, http.StatusConflict, map[string]any{"ok": false, "effect": "none",
+						"error": "invalid_task_execution", "message": "Execution is not ready for file publication (native start/state/instance mismatch); wait for begin to complete and retry."})
+					return
+				}
+			}
+		}
 		// A verified plan ledger for a different intent must not start a second
 		// plan once the authoritative main Task already carries a plan. Without
 		// this check the new intent fell through to a fresh execute, reached the
