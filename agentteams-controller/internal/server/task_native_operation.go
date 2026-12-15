@@ -346,11 +346,11 @@ func (h *ProjectHandler) nativeOperationScope(w http.ResponseWriter, r *http.Req
 		}
 		// A main task can be planned only once. A duplicate plan (for example a
 		// retry after the first plan already dispatched nodes) cannot commit and
-		// must not occupy the actor slot or fence the later complete. This check
-		// must also run when an actor-scoped ledger already exists: a re-plan
-		// with a different intent would otherwise skip the earlier state check,
-		// reach the CLI, and surface a canonical 409 (e3atk45, F-G023-022).
-		if input.Mode == "begin" && scope.Action == "plan" && task.Kind == "main" {
+		// must not occupy the actor slot or fence the later complete. A prior
+		// actor ledger is handled by the ledger path (unknown/started fences keep
+		// verify/admit semantics; a verified different-intent replay is rejected
+		// before a new operation is created below).
+		if !ledgerPending && input.Mode == "begin" && scope.Action == "plan" && task.Kind == "main" {
 			var main map[string]any
 			if err := json.Unmarshal(raw, &main); err == nil {
 				var nodes []any
@@ -806,6 +806,28 @@ func (h *ProjectHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Requ
 		if !absent && saved.Intent == intent && saved.Result != nil {
 			httputil.WriteJSON(w, 200, map[string]any{"mode": "recovered", "operationId": saved.ID, "result": saved.Result})
 			return
+		}
+		// A verified plan ledger for a different intent must not start a second
+		// plan once the authoritative main Task already carries a plan. Without
+		// this check the new intent fell through to a fresh execute, reached the
+		// CLI, and surfaced a canonical 409 (e3atk45, F-G023-022). Same-intent
+		// replays are recovered above; unknown/started fences keep their verify
+		// semantics so a committed plan is never dispatched twice (e3atk32).
+		if input.Mode == "begin" && scope.Action == "plan" && !absent && saved.Action == "plan" &&
+			saved.State == "verified" && saved.Generation == scope.Generation && saved.Intent != intent &&
+			saved.TaskKey == scope.TaskKey && saved.TaskID == scope.TaskID {
+			rawTask, _, rerr := h.taskState.ReadTask(r.Context(), saved.TaskKey)
+			var main map[string]any
+			if rerr == nil && json.Unmarshal(rawTask, &main) == nil {
+				nodes, _ := main["tasks"].([]any)
+				if coordinationString(main, "task_kind") == "main" &&
+					(coordinationString(main, "plan_id") != "" || main["task_plan"] != nil ||
+						len(nodes) > 0 || coordinationString(main, "status") != "planned") {
+					httputil.WriteJSON(w, http.StatusConflict, map[string]any{"ok": false, "effect": "none",
+						"error": "invalid_task_state", "message": "Task already has a plan; do not plan again."})
+					return
+				}
+			}
 		}
 		var id [16]byte
 		if _, err := rand.Read(id[:]); err != nil {

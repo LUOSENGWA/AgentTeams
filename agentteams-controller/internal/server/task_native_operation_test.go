@@ -855,15 +855,31 @@ func TestNativeDuplicatePlanWithExistingLedgerReturnsEffectNone(t *testing.T) {
 	if begun["mode"] != "execute" {
 		t.Fatalf("first plan was not admitted: %v", begun)
 	}
-	// Simulate the first plan having been applied: the main task is now
-	// assigned and carries nodes, while the actor-scoped ledger entry exists.
+	// Simulate the first plan having been applied and its receipt verified: the
+	// main task is assigned with nodes, and the actor-scoped ledger holds the
+	// finished plan (the e3atk45 state before the late re-plan).
 	putTask(store, key, map[string]any{"task_id": "main", "task_kind": "main", "team_id": "alpha", "status": "assigned", "assigned_to": "@lead:test", "plan_id": "plan-one", "tasks": []any{map[string]any{"task_id": "exec-one", "status": "assigned"}}})
+	keys, err := store.ListObjects(t.Context(), "control/task-native/")
+	if err != nil || len(keys) != 1 {
+		t.Fatalf("ledger fixture unavailable: %v %v", keys, err)
+	}
+	ledgerKey := "control/task-native/" + keys[0]
+	ledgerData, err := store.GetObject(t.Context(), ledgerKey)
+	var verified canonicalNativeOperation
+	if err != nil || json.Unmarshal(ledgerData, &verified) != nil {
+		t.Fatal("ledger fixture unavailable", err)
+	}
+	verified.State, verified.Result = "verified", map[string]any{"task": map[string]any{"id": "main", "planId": "plan-one"}}
+	ledgerData, _ = json.Marshal(verified)
+	if err := store.PutObject(t.Context(), ledgerKey, ledgerData); err != nil {
+		t.Fatal(err)
+	}
 	second := map[string]any{"action": "plan", "taskId": "main", "overview": "replanned differ", "nodes": []any{map[string]any{"id": "n2", "title": "second", "assignedTo": "worker-cr"}}}
 	w, result := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": second})
 	if w.Code != http.StatusConflict || result["effect"] != "none" || result["error"] != "invalid_task_state" {
 		t.Fatalf("duplicate plan bypassed precheck: %d %s", w.Code, w.Body.String())
 	}
-	keys, err := store.ListObjects(t.Context(), "control/task-native/")
+	keys, err = store.ListObjects(t.Context(), "control/task-native/")
 	if err != nil || len(keys) != 1 {
 		t.Fatalf("duplicate plan created a second operation/fence: %v %v", keys, err)
 	}
