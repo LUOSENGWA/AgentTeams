@@ -48,6 +48,24 @@ def request(payload):
     return result
 
 
+def _diag(event, arguments, **extra):
+    """Emit a compact, non-secret canonical-failure diagnostic to stderr.
+
+    The evidence collector captures worker logs, so this records which action
+    fenced and which safe flags were present without logging report bodies or
+    any credentials (F-G023-015).
+    """
+    import sys
+    record = {'event': event, 'action': arguments.get('action'),
+              'taskId': arguments.get('taskId'),
+              'argKeys': sorted(str(k) for k in arguments)[:20],
+              **extra}
+    try:
+        print('[teamharness-canonical] ' + json.dumps(record, ensure_ascii=False), file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        pass
+
+
 def _failure(authority=None, *, stage=None, http_status=None):
     result = {'ok': False, 'effect': 'unknown', 'error': 'canonical_operation_requires_verification',
               'message': 'Canonical Task outcome requires authoritative verification; do not replay the call.'}
@@ -156,11 +174,20 @@ def run(arguments, call, *, validate=None, rpc=None):
             if arguments.get('team'):
                 probe['team'] = arguments['team']
             admitted = rpc({'mode': 'admit', 'arguments': probe})
+            _diag('cli_error_admit_probe', arguments, stage=stage, http_status=http_status,
+                  admitMode=(admitted or {}).get('mode'), admitAction=(admitted or {}).get('action'),
+                  admitHasResult=bool((admitted or {}).get('result')))
             if (isinstance(admitted, dict) and admitted.get('mode') == 'admitted'
                     and admitted.get('action') == arguments.get('action') and admitted.get('result')):
                 return admitted['result']
+        else:
+            _diag('cli_error_no_probe', arguments, stage=stage, http_status=http_status)
     except (OSError, ValueError):
-        pass
+        _diag('cli_error_probe_failed', arguments, stage=stage, http_status=http_status)
+    _diag('canonical_failure', arguments, stage=stage, http_status=http_status,
+          hasReport=bool(str(arguments.get('report') or '').strip()),
+          hasForceFinish=bool(str(arguments.get('forceFinishReason') or '').strip()),
+          artifactCount=len(arguments.get('artifacts') or []))
     return _failure(stage=stage, http_status=http_status)
 
 
