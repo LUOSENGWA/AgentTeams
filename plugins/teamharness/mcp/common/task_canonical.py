@@ -147,6 +147,18 @@ def run(arguments, call, *, validate=None, rpc=None):
     # A failed marker write cannot authorize replay: the earlier start remains.
     try:
         rpc(dict(payload, mode='unknown'))
+        # A CLI may report 409/error after its effect committed (or after a
+        # lost response). Ask the controller's fence to reconcile the exact
+        # same action from the authoritative Task; only an admitted receipt
+        # for this action is treated as committed, never a replay.
+        if arguments.get('action') in {'plan', 'submit', 'accept', 'reject', 'complete', 'cancel', 'force_finish', 'amend', 'rework'} and arguments.get('taskId'):
+            probe = {'action': 'get', 'taskId': arguments['taskId']}
+            if arguments.get('team'):
+                probe['team'] = arguments['team']
+            admitted = rpc({'mode': 'admit', 'arguments': probe})
+            if (isinstance(admitted, dict) and admitted.get('mode') == 'admitted'
+                    and admitted.get('action') == arguments.get('action') and admitted.get('result')):
+                return admitted['result']
     except (OSError, ValueError):
         pass
     return _failure(stage=stage, http_status=http_status)

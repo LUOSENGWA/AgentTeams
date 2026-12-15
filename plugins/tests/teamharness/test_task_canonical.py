@@ -55,6 +55,43 @@ def test_timeout_and_new_native_instance_never_replay_even_when_task_still_activ
     assert ledger.saved['state'] == 'unknown'
 
 
+def test_committed_cli_error_reconciles_through_admit_without_replay(monkeypatch):
+    monkeypatch.setenv('AGENTTEAMS_CONTROLLER_URL', 'http://own-fixture')
+    result = {'ok': True, 'task': {'id': 'exec-1', 'kind': 'execution', 'status': 'submitted', 'submissionId': 'sub-1'}, 'notification': {'status': 'ready', 'recipient': 'lead', 'eventId': 'evt-1'}}
+    calls = []
+    def rpc(payload):
+        calls.append(payload['mode'])
+        if payload['mode'] == 'begin':
+            return {'mode': 'execute', 'operationId': 'canonical-id'}
+        if payload['mode'] == 'unknown':
+            return {'mode': 'unknown'}
+        if payload['mode'] == 'admit':
+            return {'mode': 'admitted', 'action': 'submit', 'result': result}
+        return {'mode': 'verify'}
+    args = {'action': 'submit', 'taskId': 'exec-1', 'files': []}
+    call = Mock(side_effect=TimeoutError('lost submit response after commit'))
+    assert guard.run(args, call, rpc=rpc) == result
+    assert calls == ['begin', 'unknown', 'admit']
+    call.assert_called_once()
+
+
+def test_uncommitted_cli_error_stays_unknown_after_admit_probe(monkeypatch):
+    monkeypatch.setenv('AGENTTEAMS_CONTROLLER_URL', 'http://own-fixture')
+    calls = []
+    def rpc(payload):
+        calls.append(payload['mode'])
+        if payload['mode'] == 'begin':
+            return {'mode': 'execute', 'operationId': 'canonical-id'}
+        if payload['mode'] == 'admit':
+            return {'mode': 'admitted', 'action': None, 'result': None}
+        return {'mode': 'unknown'}
+    args = {'action': 'submit', 'taskId': 'exec-1', 'files': []}
+    call = Mock(side_effect=TimeoutError('submit never reached the service'))
+    out = guard.run(args, call, rpc=rpc)
+    assert out['effect'] == 'unknown' and out['failureStage'] == 'cli'
+    assert calls == ['begin', 'unknown', 'admit']
+
+
 def test_known_prevalidation_rejection_creates_no_ledger_or_cli_call(monkeypatch):
     monkeypatch.setenv('AGENTTEAMS_CONTROLLER_URL', 'http://own-fixture')
     rpc, call = Mock(), Mock()
