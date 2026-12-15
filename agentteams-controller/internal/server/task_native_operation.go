@@ -25,22 +25,22 @@ type canonicalFilesPutIntent struct {
 	SHA256 string `json:"sha256,omitempty"`
 }
 type canonicalNativeOperation struct {
-	sourceActor     string         // Current authenticated Matrix identity, resolved for this request only.
-	Generation      uint64         `json:"generation,omitempty"`
-	Action          string         `json:"action"`
-	SourceEventID   string         `json:"source_event_id,omitempty"`
-	SubmissionID    string         `json:"submission_id,omitempty"`
-	ReworkID        string         `json:"rework_id,omitempty"`
-	CorrectionID    string         `json:"correction_id,omitempty"`
-	CompletionRound string         `json:"completion_round,omitempty"`
-	ID              string         `json:"id"`
-	Intent          string         `json:"intent"`
-	State           string         `json:"state"`
-	TaskKey         string         `json:"task_key,omitempty"`
-	TaskID          string         `json:"task_id,omitempty"`
-	Team            string         `json:"team,omitempty"`
+	sourceActor     string                   // Current authenticated Matrix identity, resolved for this request only.
+	Generation      uint64                   `json:"generation,omitempty"`
+	Action          string                   `json:"action"`
+	SourceEventID   string                   `json:"source_event_id,omitempty"`
+	SubmissionID    string                   `json:"submission_id,omitempty"`
+	ReworkID        string                   `json:"rework_id,omitempty"`
+	CorrectionID    string                   `json:"correction_id,omitempty"`
+	CompletionRound string                   `json:"completion_round,omitempty"`
+	ID              string                   `json:"id"`
+	Intent          string                   `json:"intent"`
+	State           string                   `json:"state"`
+	TaskKey         string                   `json:"task_key,omitempty"`
+	TaskID          string                   `json:"task_id,omitempty"`
+	Team            string                   `json:"team,omitempty"`
 	FilesPut        *canonicalFilesPutIntent `json:"files_put,omitempty"`
-	Result          map[string]any `json:"result,omitempty"`
+	Result          map[string]any           `json:"result,omitempty"`
 }
 type canonicalNativeRequest struct {
 	Mode                string            `json:"mode"`
@@ -58,6 +58,12 @@ func canonicalNativeHash(value any) string {
 
 func canonicalNativeLedgerKey(actor []string) string {
 	return "control/task-native/" + canonicalNativeHash(actor) + ".json"
+}
+
+func writeNativePlanAssigneeReject(w http.ResponseWriter, status int, message string) {
+	httputil.WriteJSON(w, status, map[string]any{
+		"ok": false, "effect": "none", "error": "invalid_task_plan_assignee", "message": message,
+	})
 }
 
 func (h *ProjectHandler) nativeOperationScope(w http.ResponseWriter, r *http.Request, input canonicalNativeRequest) (string, canonicalNativeOperation, bool) {
@@ -118,12 +124,26 @@ func (h *ProjectHandler) nativeOperationScope(w http.ResponseWriter, r *http.Req
 			for _, raw := range nodes {
 				node, _ := raw.(map[string]any)
 				assignee := strings.TrimPrefix(strings.TrimSpace(coordinationString(node, "assignedTo")), "user:")
-				if assignee == worker.Name || assignee == worker.Spec.EffectiveWorkerName(worker.Name) ||
-					(worker.Status.MatrixUserID != "" && assignee == worker.Status.MatrixUserID) {
-					httputil.WriteJSON(w, 403, map[string]any{
-						"ok": false, "effect": "none", "error": "invalid_task_plan_assignee",
-						"message": "Choose an independent registered Worker from your Team for the self-assigned node.",
-					})
+				if assignee == "" {
+					writeNativePlanAssigneeReject(w, 403, "Every plan node requires an assignedTo Worker registered in your Team.")
+					return "", scope, false
+				}
+				target, resolveErr := h.coordination.worker(r.Context(), assignee)
+				if resolveErr != nil {
+					writeNativePlanAssigneeReject(w, 403, "Plan assignee must be a registered Worker (use the exact Worker name from the Team; do not use a display name or an unregistered alias).")
+					return "", scope, false
+				}
+				if target.Name == worker.Name {
+					writeNativePlanAssigneeReject(w, 403, "Choose an independent registered Worker from your Team for the self-assigned node.")
+					return "", scope, false
+				}
+				if _, teamErr := h.coordination.memberTeam(r.Context(), target.Name, "worker", caller.Team); teamErr != nil {
+					writeNativePlanAssigneeReject(w, 403, "Plan assignee is outside your Team; choose a Worker member of this Team.")
+					return "", scope, false
+				}
+				var event coordinationEvent
+				if readyErr := h.coordination.targetWorker(&event, target); readyErr != nil {
+					writeNativePlanAssigneeReject(w, 409, "Plan assignee is not ready for task coordination; wait for the Worker to be Running and retry.")
 					return "", scope, false
 				}
 			}

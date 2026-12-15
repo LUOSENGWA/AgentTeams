@@ -162,6 +162,44 @@ func TestNativePlanSelfAssignmentIsCorrectableWithoutOpeningLedger(t *testing.T)
 	}
 }
 
+func TestNativePlanUnregisteredOrOutOfTeamAssigneeIsCorrectableWithoutOpeningLedger(t *testing.T) {
+	for _, tc := range []struct {
+		name, assignee string
+		wantStatus     int
+	}{
+		{"empty", "", http.StatusForbidden},
+		{"unregistered", "ghost-worker", http.StatusForbidden},
+		{"outside team", "outsider-cr", http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, store, caller := nativeOperationFixture(t)
+			if tc.name == "outside team" {
+				outsider := workerCR("outsider-cr", "outsider-runtime")
+				outsider.Spec.Runtime = "qwenpaw"
+				outsider.Status.MatrixUserID = "@outsider:test"
+				if err := h.client.Create(t.Context(), outsider); err != nil {
+					t.Fatal(err)
+				}
+			}
+			input := planRequest()
+			input.Nodes[0].AssignedTo = tc.assignee
+			args := map[string]any{"action": "plan", "taskId": "main", "nodes": input.Nodes}
+			w, rejected := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": args})
+			if w.Code != tc.wantStatus || rejected["effect"] != "none" || rejected["error"] != "invalid_task_plan_assignee" {
+				t.Fatalf("invalid plan assignee: %d %s", w.Code, w.Body.String())
+			}
+			keys, err := store.ListObjects(t.Context(), "control/task-native/")
+			if err != nil || len(keys) != 0 {
+				t.Fatalf("rejected plan left a canonical fence: %v %v", keys, err)
+			}
+			args["nodes"] = planRequest().Nodes
+			w, corrected := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": args})
+			if w.Code != http.StatusOK || corrected["mode"] != "execute" {
+				t.Fatalf("corrected plan: %d %s", w.Code, w.Body.String())
+			}
+		})
+	}
+}
 func TestNativeOperationUnknownSurvivesNewRequestAndDoesNotAuthorizeReplay(t *testing.T) {
 	h, _, caller := nativeOperationFixture(t)
 	args := map[string]any{"action": "plan", "taskId": "main", "nodes": planRequest().Nodes}
