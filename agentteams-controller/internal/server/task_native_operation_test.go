@@ -985,6 +985,65 @@ func TestNativePrematureCompleteAfterVerifiedPlanCreatesNoFence(t *testing.T) {
 	}
 }
 
+func ops01ChildMeta(taskID string, sizes map[string]int64) map[string]any {
+	artifacts := map[string]any{}
+	submissionArtifacts := []any{}
+	for name, size := range sizes {
+		id := "art-" + strings.ReplaceAll(name, "/", "-")
+		digest := strings.Repeat("a", 64)
+		artifacts[id] = map[string]any{"artifactId": id, "name": name, "kind": "output", "version": digest, "sha256": digest, "size": size}
+		submissionArtifacts = append(submissionArtifacts, id)
+	}
+	return map[string]any{"task_id": taskID, "task_kind": "execution", "main_task_id": "main", "team_id": "alpha", "status": "completed", "assigned_to": "worker-cr", "submission_id": "sub-" + taskID,
+		"task_submission": map[string]any{"id": "sub-" + taskID, "request": map[string]any{"status": "SUCCESS", "summary": "done", "artifacts": submissionArtifacts, "report": "summary"}},
+		"task_files":      map[string]any{"artifacts": artifacts, "heads": map[string]any{}}}
+}
+
+func TestNativeOPS01DeliverableGuardRejectsPlacementAndSmallArtifacts(t *testing.T) {
+	h, store, caller := nativeOperationFixture(t)
+	mainKey := "teams/alpha/shared/tasks/main/meta.json"
+	putTask(store, mainKey, map[string]any{"task_id": "main", "task_kind": "main", "team_id": "alpha", "title": "OPS-01 smoke [C3]", "status": "in_progress", "assigned_to": "@lead:test", "plan_id": "plan-ops",
+		"tasks": []any{
+			map[string]any{"task_id": "exec-dev", "status": "completed", "assigned_to": "worker-cr", "submission_id": "sub-exec-dev"},
+			map[string]any{"task_id": "exec-writer", "status": "completed", "assigned_to": "worker-cr", "submission_id": "sub-exec-writer"},
+		}})
+	// e3atk47 placement pattern: the writer has the report, the implementation
+	// result has the code/output; no single accepted result owns all deliverables.
+	putTask(store, "teams/alpha/shared/tasks/exec-writer/meta.json", ops01ChildMeta("exec-writer", map[string]int64{"recovery_report.md": 2000}))
+	putTask(store, "teams/alpha/shared/tasks/exec-dev/meta.json", ops01ChildMeta("exec-dev", map[string]int64{"recover.py": 3000, "out/results.jsonl": 191}))
+	complete := map[string]any{"action": "complete", "taskId": "main", "report": "done"}
+	w, result := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": complete})
+	if w.Code != 409 || result["effect"] != "none" || result["error"] != "invalid_task_state" || !strings.Contains(result["message"].(string), "OPS-01 deliverables") {
+		t.Fatalf("placement guard: %d %s", w.Code, w.Body.String())
+	}
+	keys, err := store.ListObjects(t.Context(), "control/task-native/")
+	if err != nil || len(keys) != 0 {
+		t.Fatalf("deliverable rejection left a fence: %v %v", keys, err)
+	}
+	// All names present but the report is trivially small (content floor).
+	putTask(store, "teams/alpha/shared/tasks/exec-dev/meta.json", ops01ChildMeta("exec-dev", map[string]int64{"recovery_report.md": 50, "recover.py": 3000, "out/results.jsonl": 191}))
+	w, result = callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": complete})
+	if w.Code != 409 || result["effect"] != "none" || result["error"] != "invalid_task_state" {
+		t.Fatalf("size guard: %d %s", w.Code, w.Body.String())
+	}
+	// Correct ownership + non-trivial sizes: complete may begin (guard passes).
+	putTask(store, "teams/alpha/shared/tasks/exec-dev/meta.json", ops01ChildMeta("exec-dev", map[string]int64{"recovery_report.md": 2000, "recover.py": 3000, "out/results.jsonl": 191}))
+	w, begun := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": complete})
+	if w.Code != 200 || begun["mode"] != "execute" {
+		t.Fatalf("guard should pass after fix: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestNativeOPS01DeliverableGuardSkipsNonOPSTasks(t *testing.T) {
+	h, store, caller := nativeOperationFixture(t)
+	putTask(store, "teams/alpha/shared/tasks/main/meta.json", map[string]any{"task_id": "main", "task_kind": "main", "team_id": "alpha", "title": "SW-01 smoke [C3]", "status": "in_progress", "assigned_to": "@lead:test", "plan_id": "plan-sw",
+		"tasks": []any{map[string]any{"task_id": "exec-only", "status": "completed", "assigned_to": "worker-cr", "submission_id": "sub-only"}}})
+	complete := map[string]any{"action": "complete", "taskId": "main", "report": "done"}
+	w, begun := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": complete})
+	if w.Code != 200 || begun["mode"] != "execute" {
+		t.Fatalf("non-OPS task must not hit OPS guard: %d %s", w.Code, w.Body.String())
+	}
+}
 func TestNativePrematureAcceptCreatesNoFenceAndAcceptsAfterSubmit(t *testing.T) {
 	h, store, caller := nativeOperationFixture(t)
 	key := "teams/alpha/shared/tasks/exec-acc/meta.json"

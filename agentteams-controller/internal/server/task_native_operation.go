@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -337,6 +338,11 @@ func (h *ProjectHandler) nativeOperationScope(w http.ResponseWriter, r *http.Req
 						return "", scope, false
 					}
 				}
+				if message := h.validateOPS01Deliverables(r.Context(), main, key, team); message != "" {
+					httputil.WriteJSON(w, http.StatusConflict, map[string]any{"ok": false, "effect": "none",
+						"error": "invalid_task_state", "message": message})
+					return "", scope, false
+				}
 			}
 		}
 		// Accept requires the exact submitted candidate. A speculative accept
@@ -456,6 +462,76 @@ func (h *ProjectHandler) nativeOperationScope(w http.ResponseWriter, r *http.Req
 		}
 	}
 	return canonicalNativeLedgerKey(actor), scope, true
+}
+
+// ops01RequiredDeliverables is the dev-only OPS-01 report-ownership/content floor
+// enforced by the native complete precheck. Content semantics remain covered by
+// the task rubric/audit; this guard blocks placement/empty-deliverable failures
+// (e.g. a writer report outside the accepted implementation result).
+var ops01RequiredDeliverables = []struct {
+	Name    string
+	MinSize int64
+}{
+	{Name: "recovery_report.md", MinSize: 200},
+	{Name: "recover.py", MinSize: 100},
+	{Name: "out/results.jsonl", MinSize: 50},
+}
+
+// validateOPS01Deliverables checks that an OPS-01 main task has at least one
+// accepted execution result whose artifacts contain the required deliverables
+// at non-trivial sizes. It returns "" when the task is not OPS-01 or the guard
+// passes; otherwise it returns an actionable effect-none message. It reads the
+// same child execution meta records used by the acceptedResults projection.
+func (h *ProjectHandler) validateOPS01Deliverables(ctx context.Context, main map[string]any, key, team string) string {
+	if !strings.HasPrefix(strings.TrimSpace(coordinationString(main, "title")), "OPS-01") {
+		return ""
+	}
+	nodes, _ := main["tasks"].([]any)
+	for _, item := range nodes {
+		node, _ := item.(map[string]any)
+		if coordinationString(node, "status") != "completed" {
+			continue
+		}
+		childID := coordinationString(node, "task_id")
+		if !isSafeTaskID(childID) || childID == coordinationString(main, "task_id") {
+			continue
+		}
+		data, _, err := h.taskState.ReadTask(ctx, path.Join(path.Dir(path.Dir(key)), childID, "meta.json"))
+		if err != nil {
+			continue
+		}
+		var child map[string]any
+		if json.Unmarshal(data, &child) != nil || coordinationString(child, "status") != "completed" || coordinationString(child, "task_kind") != "execution" {
+			continue
+		}
+		var submission taskSubmission
+		encoded, _ := json.Marshal(child["task_submission"])
+		if json.Unmarshal(encoded, &submission) != nil || submission.ID == "" || submission.ID != coordinationString(child, "submission_id") {
+			continue
+		}
+		var index taskFileIndex
+		encoded, _ = json.Marshal(child["task_files"])
+		_ = json.Unmarshal(encoded, &index)
+		files := map[string]publishedTaskFile{}
+		for _, artifactID := range submission.Request.Artifacts {
+			file, ok := index.Artifacts[artifactID]
+			if ok && file.Kind == "output" && validTaskFileName(file.Name) {
+				files[file.Name] = file
+			}
+		}
+		complete := true
+		for _, required := range ops01RequiredDeliverables {
+			file, found := files[required.Name]
+			if !found || file.Size < required.MinSize {
+				complete = false
+				break
+			}
+		}
+		if complete {
+			return ""
+		}
+	}
+	return "OPS-01 deliverables incomplete: one accepted implementation result must contain recovery_report.md (>=200 bytes), recover.py (>=100 bytes) and out/results.jsonl (>=50 bytes); place/copy them in the dev result, then retry complete. Do not force_finish."
 }
 
 // filesPutArtifact checks whether an uncertain files_put already committed its
