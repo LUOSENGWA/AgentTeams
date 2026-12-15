@@ -257,8 +257,19 @@ func (h *ProjectHandler) nativeOperationScope(w http.ResponseWriter, r *http.Req
 			// The ledger actor is scoped to the exact task; compute the same key
 			// the handler will use before deciding whether this begin is fresh.
 			ledgerActor := append(append([]string{}, actor...), "task", team, id)
-			if _, err := h.oss.GetObject(r.Context(), canonicalNativeLedgerKey(ledgerActor)); err == nil {
-				ledgerPending = true
+			if data, err := h.oss.GetObject(r.Context(), canonicalNativeLedgerKey(ledgerActor)); err == nil {
+				var prior canonicalNativeOperation
+				if json.Unmarshal(data, &prior) != nil || prior.ID == "" {
+					ledgerPending = true
+				} else if prior.State != "verified" || prior.Action == scope.Action {
+					// Unverified entries keep the recovery/fence path; same-action
+					// verified entries are replays/recoveries (e.g. duplicate plan or
+					// files_put) that the ledger itself owns. Only a verified entry for
+					// a different action is a fresh begin intent, so state prechecks
+					// must run for it (F-G023-030: premature complete after a verified
+					// plan used to skip the precheck and fence on a CLI 409).
+					ledgerPending = true
+				}
 			}
 		}
 		// A submit before the execution has begun cannot commit: SubmitTask

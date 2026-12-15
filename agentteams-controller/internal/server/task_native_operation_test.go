@@ -937,6 +937,54 @@ func TestNativeCompleteBeforeNodesCompletedCreatesNoFence(t *testing.T) {
 	}
 }
 
+func TestNativePrematureCompleteAfterVerifiedPlanCreatesNoFence(t *testing.T) {
+	h, store, caller := nativeOperationFixture(t)
+	key := "teams/alpha/shared/tasks/main/meta.json"
+	first := map[string]any{"action": "plan", "taskId": "main", "overview": "plan first", "nodes": []any{map[string]any{"id": "n1", "title": "first", "assignedTo": "worker-cr"}}}
+	_, begun := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": first})
+	if begun["mode"] != "execute" {
+		t.Fatalf("plan was not admitted: %v", begun)
+	}
+	// The plan is applied and verified; the actor/task ledger holds the verified
+	// plan. e3atk57 then called complete while one node was still in progress.
+	putTask(store, key, map[string]any{"task_id": "main", "task_kind": "main", "team_id": "alpha", "status": "in_progress", "assigned_to": "@lead:test", "plan_id": "plan-one",
+		"tasks": []any{map[string]any{"task_id": "exec-one", "status": "completed"}, map[string]any{"task_id": "exec-two", "status": "in_progress"}}})
+	keys, err := store.ListObjects(t.Context(), "control/task-native/")
+	if err != nil || len(keys) != 1 {
+		t.Fatalf("ledger fixture unavailable: %v %v", keys, err)
+	}
+	ledgerKey := "control/task-native/" + keys[0]
+	ledgerData, err := store.GetObject(t.Context(), ledgerKey)
+	var verified canonicalNativeOperation
+	if err != nil || json.Unmarshal(ledgerData, &verified) != nil {
+		t.Fatal("ledger fixture unavailable", err)
+	}
+	verified.State, verified.Result = "verified", map[string]any{"task": map[string]any{"id": "main", "planId": "plan-one"}}
+	ledgerData, _ = json.Marshal(verified)
+	if err := store.PutObject(t.Context(), ledgerKey, ledgerData); err != nil {
+		t.Fatal(err)
+	}
+	complete := map[string]any{"action": "complete", "taskId": "main", "report": "premature"}
+	w, result := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": complete})
+	if w.Code != http.StatusConflict || result["effect"] != "none" || result["error"] != "invalid_task_state" {
+		t.Fatalf("premature complete after verified plan bypassed precheck: %d %s", w.Code, w.Body.String())
+	}
+	keys, err = store.ListObjects(t.Context(), "control/task-native/")
+	if err != nil || len(keys) != 1 {
+		t.Fatalf("premature complete after verified plan created a second operation/fence: %v %v", keys, err)
+	}
+	// Once every node is completed the same complete begin must execute.
+	raw, _ := store.GetObject(t.Context(), key)
+	var task map[string]any
+	_ = json.Unmarshal(raw, &task)
+	task["tasks"].([]any)[1].(map[string]any)["status"] = "completed"
+	putTask(store, key, task)
+	w, begun = callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": complete})
+	if w.Code != http.StatusOK || begun["mode"] != "execute" {
+		t.Fatalf("complete after nodes: %d %s", w.Code, w.Body.String())
+	}
+}
+
 func TestNativePrematureAcceptCreatesNoFenceAndAcceptsAfterSubmit(t *testing.T) {
 	h, store, caller := nativeOperationFixture(t)
 	key := "teams/alpha/shared/tasks/exec-acc/meta.json"
