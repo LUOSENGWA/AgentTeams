@@ -33,17 +33,42 @@ def request(payload):
             result = json.load(response)
     except urllib.error.HTTPError as error:
         # Only this Controller's explicit pre-ledger rejection is correctable.
-        # A status code alone says nothing about an earlier durable operation.
-        if payload.get('mode') == 'begin' and error.code in {403, 409}:
+        # A status code alone says nothing about an earlier durable operation; the
+        # mode gate is not needed because the effect/error tuple below is the
+        # authoritative marker that nothing was durably applied (plan included).
+        if error.code in {403, 409}:
             result = json.load(error)
             if (isinstance(result, dict) and result.get('ok') is False
                     and result.get('effect') == 'none'
-                    and result.get('error') in {'invalid_task_handoff', 'invalid_task_plan_assignee', 'invalid_task_target', 'repeated_task_request'}):
+                    and result.get('error') in {'invalid_task_handoff', 'invalid_task_plan_assignee', 'invalid_task_target', 'repeated_task_request', 'invalid_task_state', 'invalid_task_submission', 'invalid_task_execution', 'invalid_native_process'}):
                 return result
         raise
     if not isinstance(result, dict):
         raise ValueError('invalid canonical operation ledger response')
     return result
+
+
+def _diag(event, arguments, **extra):
+    """Emit a compact, non-secret canonical-failure diagnostic to stderr.
+
+    The evidence collector captures worker logs, so this records which action
+    fenced and which safe flags were present without logging report bodies or
+    any credentials (F-G023-015).
+    """
+    import sys
+    record = {'event': event, 'action': arguments.get('action'),
+              'taskId': arguments.get('taskId'),
+              'argKeys': sorted(str(k) for k in arguments)[:20],
+              **extra}
+    if arguments.get('action') == 'files_put':
+        # Safe, non-secret locators needed to diagnose files_put 409s (F-G023-024).
+        record.update({'name': str(arguments.get('name') or '')[:200],
+                       'kind': str(arguments.get('kind') or '')[:40],
+                       'source': str(arguments.get('source') or '')[:200]})
+    try:
+        print('[teamharness-canonical] ' + json.dumps(record, ensure_ascii=False), file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        pass
 
 
 def _failure(authority=None, *, stage=None, http_status=None):
@@ -128,7 +153,7 @@ def run(arguments, call, *, validate=None, rpc=None):
     if admission.get('mode') != 'execute' or not admission.get('operationId'):
         return _failure(admission.get('authority'))
     payload['operationId'] = admission['operationId']
-    stage, http_status = 'cli', None
+    stage, http_status, cli_error = 'cli', None, None
     try:
         result = call(arguments)
         if confirmed(arguments, result):
@@ -138,15 +163,48 @@ def run(arguments, call, *, validate=None, rpc=None):
                 return result
         elif isinstance(result, dict) and result.get('ok') is False:
             http_status = result.get('httpStatus')
+            cli_error = result.get('error') or str(result.get('message') or '')[:160] or None
         else:
             stage = 'receipt'
     except (OSError, ValueError) as error:
         http_status = getattr(error, 'code', None)
+        if isinstance(error, urllib.error.HTTPError):
+            # The CLI maps a controller error body to HTTPError; keep only its
+            # safe error code/message so files_put 409s are diagnosable.
+            try:
+                body = error.read().decode('utf-8', 'replace')
+                parsed = json.loads(body)
+                if isinstance(parsed, dict):
+                    cli_error = parsed.get('error') or str(parsed.get('message') or '')[:160] or None
+            except (OSError, ValueError):
+                pass
     # A failed marker write cannot authorize replay: the earlier start remains.
     try:
         rpc(dict(payload, mode='unknown'))
+        # A CLI may report 409/error after its effect committed (or after a
+        # lost response). Ask the controller's fence to reconcile the exact
+        # same action from the authoritative Task; only an admitted receipt
+        # for this action is treated as committed, never a replay.
+        if arguments.get('action') in {'plan', 'submit', 'accept', 'reject', 'complete', 'cancel', 'force_finish', 'amend', 'rework', 'files_put'} and arguments.get('taskId'):
+            probe = {'action': 'get', 'taskId': arguments['taskId']}
+            if arguments.get('team'):
+                probe['team'] = arguments['team']
+            admitted = rpc({'mode': 'admit', 'arguments': probe})
+            _diag('cli_error_admit_probe', arguments, stage=stage, http_status=http_status,
+                  cliError=cli_error,
+                  admitMode=(admitted or {}).get('mode'), admitAction=(admitted or {}).get('action'),
+                  admitHasResult=bool((admitted or {}).get('result')))
+            if (isinstance(admitted, dict) and admitted.get('mode') == 'admitted'
+                    and admitted.get('action') == arguments.get('action') and admitted.get('result')):
+                return admitted['result']
+        else:
+            _diag('cli_error_no_probe', arguments, stage=stage, http_status=http_status, cliError=cli_error)
     except (OSError, ValueError):
-        pass
+        _diag('cli_error_probe_failed', arguments, stage=stage, http_status=http_status, cliError=cli_error)
+    _diag('canonical_failure', arguments, stage=stage, http_status=http_status, cliError=cli_error,
+          hasReport=bool(str(arguments.get('report') or '').strip()),
+          hasForceFinish=bool(str(arguments.get('forceFinishReason') or '').strip()),
+          artifactCount=len(arguments.get('artifacts') or []))
     return _failure(stage=stage, http_status=http_status)
 
 
@@ -172,6 +230,21 @@ def admit(context, *, rpc=None):
             admission = rpc({'mode': 'admit', 'arguments': arguments})
         except (OSError, ValueError):
             return _failure()
+        if admission.get('mode') == 'verify':
+            # The fence ledger holds a prior operation for this scope that
+            # never reached verified state; the controller refuses a fresh
+            # execute slot until its effect is confirmed. Admitting the
+            # session keeps the conversation alive instead of killing it
+            # (: the fatal path turned one unknown outcome into
+            # an unbounded Matrix redelivery loop). run() re-checks begin
+            # before any CLI call and returns the same authority refusal,
+            # so the unverified mutation cannot be replayed from here.
+            identity = arguments.get('taskId') or (arguments.get('_nativeSource') or {}).get('eventId') or 'unknown'
+            facts.append({'receiptId': f"fence-verify-{arguments.get('action')}-{identity}",
+                          'fact': (f"Task fence: a prior '{arguments.get('action')}' operation for "
+                                   f"'{identity}' is not yet verified; re-execution is blocked until its "
+                                   f"effect is confirmed (controller fence mode='verify').")})
+            continue
         if admission.get('mode') != 'admitted':
             return _failure(admission.get('authority'))
         facts.extend(admission_receipts(admission, arguments.get('taskId')))

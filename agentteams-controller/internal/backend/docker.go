@@ -43,6 +43,7 @@ type DockerConfig struct {
 	CodexWorkerImage           string
 	OpenCodeWorkerImage        string
 	ClaudeCodeWorkerImage      string
+	PIWorkerImage              string // default Pi worker image (AGENTTEAMS_PI_WORKER_IMAGE)
 	DefaultNetwork             string // default Docker network (default "agentteams-net")
 	EventRecorder              record.EventRecorder
 }
@@ -137,6 +138,8 @@ func (d *DockerBackend) Create(ctx context.Context, req CreateRequest) (*WorkerR
 			image = d.config.QwenPawWorkerImage
 		case req.Runtime == RuntimeDeepSeekHarness:
 			image = d.config.DeepSeekHarnessWorkerImage
+		case req.Runtime == RuntimePI:
+			image = d.config.PIWorkerImage
 		case req.Runtime == RuntimeOpenCode:
 			image = d.config.OpenCodeWorkerImage
 			if image == "" {
@@ -1029,6 +1032,64 @@ func (d *DockerBackend) inspectImage(ctx context.Context, image string) (*docker
 	return &info, nil
 }
 
+// localImageFallback reports whether a locally present tag of the same
+// repository can stand in for image, and returns that tag. It never pulls.
+// Used for operator-configured default worker images whose pinned tag is
+// missing locally (issue #1802); an explicit spec.image never reaches here.
+func (d *DockerBackend) localImageFallback(ctx context.Context, image string) (string, bool) {
+	if info, err := d.inspectImage(ctx, image); err == nil && info != nil {
+		return image, false // already present locally: nothing to fall back to
+	}
+	repo := image
+	if i := strings.LastIndex(image, ":"); i > strings.LastIndex(image, "/") {
+		repo = image[:i]
+	}
+	list, err := d.listLocalImages(ctx)
+	if err != nil {
+		return "", false
+	}
+	best := ""
+	var bestCreated int64 = -1
+	for _, entry := range list {
+		for _, tag := range entry.RepoTags {
+			if !strings.HasPrefix(tag, repo+":") {
+				continue
+			}
+			if entry.Created > bestCreated {
+				best, bestCreated = tag, entry.Created
+			}
+		}
+	}
+	return best, best != ""
+}
+
+// dockerImageListEntry is the subset of GET /images/json this package reads.
+type dockerImageListEntry struct {
+	RepoTags []string `json:"RepoTags"`
+	Created  int64    `json:"Created"`
+}
+
+// listLocalImages returns the local image list without pulling anything.
+func (d *DockerBackend) listLocalImages(ctx context.Context) ([]dockerImageListEntry, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://localhost/images/json", nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := d.client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("docker image list: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("docker image list failed (status %d)", resp.StatusCode)
+	}
+	var entries []dockerImageListEntry
+	if err := json.NewDecoder(resp.Body).Decode(&entries); err != nil {
+		return nil, fmt.Errorf("decode docker image list: %w", err)
+	}
+	return entries, nil
+}
+
 // ensureImage returns local image metadata, pulling a missing image first.
 func (d *DockerBackend) ensureImage(ctx context.Context, image string) (*dockerImageInfo, error) {
 	info, err := d.inspectImage(ctx, image)
@@ -1084,7 +1145,17 @@ func (d *DockerBackend) startContainer(ctx context.Context, nameOrID string) err
 		return nil // already running
 	}
 	if resp.StatusCode == http.StatusNotFound {
-		return fmt.Errorf("docker start failed (status 404): container not found")
+		// The daemon answers 404 for both a missing container and a
+		// start that fails before network setup (body: "failed to set
+		// up container networking: network <name> not found"). Surface
+		// the daemon message so the real cause is not masked by the
+		// status code.
+		body, _ := io.ReadAll(resp.Body)
+		msg := strings.TrimSpace(string(body))
+		if msg == "" {
+			return fmt.Errorf("docker start failed (status 404): container not found")
+		}
+		return fmt.Errorf("docker start failed (status 404): %s", msg)
 	}
 	if resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
@@ -1097,7 +1168,7 @@ func (d *DockerBackend) startContainer(ctx context.Context, nameOrID string) err
 type dockerCreatePayload struct {
 	Image            string                  `json:"Image"`
 	Entrypoint       []string                `json:"Entrypoint,omitempty"`
-	Healthcheck      *dockerHealthcheck     `json:"Healthcheck,omitempty"`
+	Healthcheck      *dockerHealthcheck      `json:"Healthcheck,omitempty"`
 	Env              []string                `json:"Env,omitempty"`
 	WorkingDir       string                  `json:"WorkingDir,omitempty"`
 	ExposedPorts     map[string]struct{}     `json:"ExposedPorts,omitempty"`

@@ -13,7 +13,7 @@ import (
 
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
-	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskforge"
 )
 
 type taskInputContext struct {
@@ -95,7 +95,7 @@ func (h *ProjectHandler) taskBeginInputs(r *http.Request, key string, task map[s
 		return nil, nil, errors.New("invalid main task identity")
 	}
 	mainKey := path.Join(path.Dir(path.Dir(key)), mainID, "meta.json")
-	body, err := h.oss.GetObject(r.Context(), mainKey)
+	body, _, err := h.taskState.ReadTask(r.Context(), mainKey)
 	var main struct {
 		ID       string            `json:"task_id"`
 		Kind     string            `json:"task_kind"`
@@ -139,7 +139,7 @@ func (h *ProjectHandler) taskBeginInputs(r *http.Request, key string, task map[s
 			return nil, nil, fmt.Errorf("prerequisite %s is not accepted in the main task", dependency)
 		}
 		upstreamKey := path.Join(path.Dir(path.Dir(key)), dependency, "meta.json")
-		body, err := h.oss.GetObject(r.Context(), upstreamKey)
+		body, _, err := h.taskState.ReadTask(r.Context(), upstreamKey)
 		var upstream map[string]any
 		var raw map[string]json.RawMessage
 		if err != nil || json.Unmarshal(body, &upstream) != nil || json.Unmarshal(body, &raw) != nil {
@@ -188,7 +188,7 @@ func (h *ProjectHandler) BeginTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for attempt := 0; attempt < 3; attempt++ {
-		current, err := h.oss.GetObject(r.Context(), key)
+		current, currentVersion, err := h.taskState.ReadTask(r.Context(), key)
 		var task map[string]any
 		var raw map[string]json.RawMessage
 		if err != nil || json.Unmarshal(current, &task) != nil || json.Unmarshal(current, &raw) != nil {
@@ -199,6 +199,41 @@ func (h *ProjectHandler) BeginTask(w http.ResponseWriter, r *http.Request) {
 		if coordinationString(task, "task_id") != id || coordinationString(task, "task_kind") == "main" || (status != "assigned" && status != "in_progress") {
 			writeError(w, 409, "task is not an assigned execution")
 			return
+		}
+		// Controller-planned executions that acknowledged through the shared-meta
+		// path may reach begin without an execution block. Establish the block
+		// from the caller's native process/instance so submit can prove ownership.
+		var existingExecution taskExecution
+		if len(raw["execution"]) > 0 {
+			_ = json.Unmarshal(raw["execution"], &existingExecution)
+		}
+		if existingExecution.Generation == 0 {
+			caller := authpkg.CallerFromContext(r.Context())
+			process := r.Header.Get("X-AgentTeams-Process-ID")
+			if process != "" && h.recovery != nil && recoveryCaller(caller) {
+				instance, runtime, ierr := h.recovery.resolveInstance(r.Context(), caller, nil)
+				if ierr != nil || instance == "" {
+					writeError(w, 503, "execution identity unavailable")
+					return
+				}
+				execution := taskExecution{Generation: 1, InstanceID: instance, ProcessID: process, Runtime: runtime, State: "active"}
+				task["execution"] = execution
+				raw["execution"], _ = json.Marshal(execution)
+				next, jerr := json.Marshal(task)
+				if jerr != nil {
+					writeError(w, 503, "execution block unavailable")
+					return
+				}
+				newVersion, cerr := h.taskState.CommitTaskMeta(r.Context(), key, next, currentVersion)
+				if cerr != nil {
+					if errors.Is(cerr, ErrTaskVersionConflict) {
+						continue
+					}
+					writeError(w, 503, "execution block commit needs retry")
+					return
+				}
+				current, currentVersion = next, newVersion
+			}
 		}
 		if !h.taskExecutionAdmission(w, r, key, task) {
 			return
@@ -213,7 +248,7 @@ func (h *ProjectHandler) BeginTask(w http.ResponseWriter, r *http.Request) {
 		}
 		spec := coordinationString(task, "spec")
 		if strings.TrimSpace(spec) == "" {
-			body, err := h.oss.GetObject(r.Context(), path.Dir(key)+"/spec.md")
+			body, err := h.taskState.ReadBlob(r.Context(), path.Dir(key)+"/spec.md")
 			if err != nil || strings.TrimSpace(string(body)) == "" {
 				writeError(w, 503, "task specification unavailable")
 				return
@@ -229,13 +264,11 @@ func (h *ProjectHandler) BeginTask(w http.ResponseWriter, r *http.Request) {
 			task["status"] = "in_progress"
 			appendTaskOperationHistory(task, "assigned", "in_progress", "ack_task", authzActor(authpkg.CallerFromContext(r.Context())))
 			next, err := json.Marshal(task)
-			strict, supported := h.oss.(conditionalWriter)
-			if err != nil || !supported {
-				writeError(w, 503, "conditional task storage required")
-				return
+			if err == nil {
+				_, err = h.taskState.CommitTaskMeta(r.Context(), key, next, currentVersion)
 			}
-			if err := strict.PutObjectIfMatchStrict(r.Context(), key, next, contentETag(current)); err != nil {
-				if errors.Is(err, oss.ErrPreconditionFailed) {
+			if err != nil {
+				if errors.Is(err, ErrTaskVersionConflict) {
 					continue
 				}
 				writeError(w, 503, "task acknowledgement unavailable")
@@ -341,6 +374,30 @@ func appendTaskOperationHistory(task map[string]any, from, to, action, actor str
 	task["history_seq"], task["history"] = seq, history
 }
 
+// readProjectMetaDocument reads a project meta document through the active
+// state backend. On R1 stacks the task seam only serves task keys, so the
+// project document comes from the service project API with a system claim; the
+// file backend keeps reading the same object.
+func (h *ProjectHandler) readProjectMetaDocument(ctx context.Context, projectID, projectKey string) ([]byte, error) {
+	if h.taskState != nil {
+		if data, _, err := h.taskState.ReadTask(ctx, projectKey); err == nil {
+			return data, nil
+		}
+	}
+	if h.taskForgeReader != nil {
+		claims := taskforge.Claims{
+			ActorType: taskforge.ActorSystem,
+			ActorID:   "controller-task-state",
+			Audience:  h.taskForgeClaimsAudience,
+			IssuedAt:  time.Now().Unix(),
+		}
+		if data, err := h.taskForgeReader.GetProjectMeta(taskforge.WithClaims(ctx, claims), projectID); err == nil {
+			return data, nil
+		}
+	}
+	return h.oss.GetObject(ctx, projectKey)
+}
+
 // taskExecutionAdmission shares decision and Project gates across public execution actions.
 func (h *ProjectHandler) taskExecutionAdmission(w http.ResponseWriter, r *http.Request, key string, task map[string]any) bool {
 	if status, message := h.taskExecutionAdmissionFailure(r.Context(), key, task); status != 0 {
@@ -359,12 +416,18 @@ func (h *ProjectHandler) taskExecutionAdmissionFailure(ctx context.Context, key 
 			return 409, "invalid project membership"
 		}
 		projectKey := path.Join(path.Dir(path.Dir(path.Dir(key))), "projects", projectID, "meta.json")
-		body, err := h.oss.GetObject(ctx, projectKey)
+		body, err := h.readProjectMetaDocument(ctx, projectID, projectKey)
 		var project map[string]any
 		if err != nil || json.Unmarshal(body, &project) != nil {
 			return 503, "project membership unavailable"
 		}
-		if coordinationString(project, "project_id") != projectID || coordinationString(project, "status") != "active" {
+		// Service project rows carry project_uid; legacy documents carry
+		// project_id. Accept either identity so both backends agree.
+		projectIdentity := coordinationString(project, "project_id")
+		if projectIdentity == "" {
+			projectIdentity = coordinationString(project, "project_uid")
+		}
+		if projectIdentity != projectID || coordinationString(project, "status") != "active" {
 			return 409, "project membership is not active"
 		}
 	}

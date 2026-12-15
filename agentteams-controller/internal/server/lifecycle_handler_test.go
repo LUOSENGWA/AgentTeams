@@ -635,6 +635,7 @@ type stubWorkerBackend struct {
 	statusErr   error
 	stopErr     error
 	startErr    error
+	startSeq    []error
 	message     string
 	createCalls int
 	startCalls  int
@@ -654,6 +655,11 @@ func (s *stubWorkerBackend) Create(context.Context, backend.CreateRequest) (*bac
 func (s *stubWorkerBackend) Delete(context.Context, string) error { return nil }
 func (s *stubWorkerBackend) Start(context.Context, string) error {
 	s.startCalls++
+	if len(s.startSeq) > 0 {
+		err := s.startSeq[0]
+		s.startSeq = s.startSeq[1:]
+		return err
+	}
 	return s.startErr
 }
 func (s *stubWorkerBackend) Stop(_ context.Context, _ string) error {

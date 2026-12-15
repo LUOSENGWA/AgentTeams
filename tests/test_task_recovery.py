@@ -34,6 +34,16 @@ class RecoveryTests(unittest.TestCase):
             self.recovery.tools_current(identity)
         self.assertEqual(self.recovery.tools_current(identity, verification=True)['status'], 'completed')
 
+    def test_assigned_execution_can_admit_tools_before_worker_begin(self):
+        self.task['status'] = 'assigned'
+        self.task['execution']['state'] = 'active'
+        identity = {'task_id': 'stable-task', 'team_id': 'team', 'instance_id': 'container/started-at',
+                    'process_id': 'actual-start', 'generation': 2}
+        self.assertEqual(self.recovery.tools_current(identity)['status'], 'assigned')
+        self.task['status'] = 'submitted'
+        with self.assertRaises(RecoveryConflict):
+            self.recovery.tools_current(identity)
+
     def test_managed_standalone_boot_still_discovers_later_team_assignments(self):
         with patch.dict(os.environ, {"AGENTTEAMS_CONTROLLER_URL": "http://controller", "AGENTTEAMS_AGENT_ROLE": "standalone"}):
             self.assertTrue(enabled())

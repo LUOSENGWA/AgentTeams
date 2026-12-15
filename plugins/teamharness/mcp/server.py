@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-# W1-a3 (issue #1451 P6): the fragment groups are imported as the `mcp.*`
+# -a3 (issue #1451 P6): the fragment groups are imported as the `mcp.*`
 # package below, so the package root (the directory containing mcp/) must be
 # on sys.path. plugin.yaml starts this file as a script (`python mcp/server.py`,
 # whose sys.path[0] is mcp/ itself, not its parent) and the test harnesses
@@ -21,7 +21,7 @@ _PKG_ROOT = Path(__file__).resolve().parents[1]  # the directory containing mcp/
 if str(_PKG_ROOT) not in sys.path:
     sys.path.insert(0, str(_PKG_ROOT))
 
-# W1-a2 (issue #1451 P6): every tool-implementation group is now a real
+# -a2 (issue #1451 P6): every tool-implementation group is now a real
 # module; this file is assembly only. The real modules are registered with
 # the refs layer so call-time lookups (and the PEP 562 __getattr__ below)
 # can fall back to the historical flat namespace, and refs.bind keeps this
@@ -31,7 +31,7 @@ from mcp.artifact import filesync, publish, sync
 
 from mcp.common import config, constants, errors, identity, io, payload, paths, refs, tool_schemas
 
-from mcp.lifecycle import review, review_context, signal_events, taskflow, transitions
+from mcp.lifecycle import approval, policy_effects, review, review_context, signal_events, taskflow, transitions
 
 from mcp.project import flow, state
 
@@ -149,7 +149,10 @@ def list_tools() -> list[dict[str, Any]]:
 def call_tool(name: str, arguments: dict[str, Any] | None = None, *,
               room_reply: tuple[str, str] | None = None, outbox: Path | None = None) -> dict[str, Any]:
     args = arguments or {}
-    if name not in TOOL_NAMES:
+    fault = _fault_fired(name, args)
+    if fault is not None:
+        payload = fault
+    elif name not in TOOL_NAMES:
         payload = {"ok": False, "error": "unknown_tool", "tool": name}
     elif _runtime_role() == "manager" and name not in _visible_tool_names():
         payload = {
@@ -169,7 +172,16 @@ def call_tool(name: str, arguments: dict[str, Any] | None = None, *,
             "message": "message tool is not available to worker roles",
         }
     elif name == "health":
-        payload = {"ok": True, "tool": name, "status": "ok"}
+        payload = {
+            "ok": True,
+            "tool": name,
+            "status": "ok",
+            "version": _plugin_version(),
+            "role": _runtime_role(),
+            "protocol": {"enforce": _protocol_enforce_enabled()},
+            "kernel": {"backend": _kernel_backend()},
+            "fault": _fault_summary(),
+        }
     elif name == "message":
         payload = _message(args, room_reply=room_reply) if room_reply else _message(args)
     elif name == "roomflow":
@@ -185,6 +197,9 @@ def call_tool(name: str, arguments: dict[str, Any] | None = None, *,
     elif name == "taskflow":
         payload = _taskflow(args)
     elif name == "task":
+        source = _native_source_from_environment()
+        if source and not any(key in args for key in ("_nativeSource", "_nativeRunId")):
+            args = dict(args, _nativeSource=source)
         payload = model_get(args, _task) if args.get("action") == "get" else _task(args)
     elif name == "build_review_context":
         payload = build_review_context(args)
@@ -208,6 +223,20 @@ def call_tool(name: str, arguments: dict[str, Any] | None = None, *,
         result["isError"] = True
     return result
 
+
+def _native_source_from_environment():
+    """Bind a managed runtime turn to its authenticated Matrix input.
+
+    Harness adapters that cannot inject the native source into model arguments
+    publish the trusted event identity through the environment instead. A
+    partial binding is ignored so the canonical receipt still fails closed.
+    """
+    event = os.getenv("TEAMHARNESS_MATRIX_EVENT_ID", "").strip()
+    room = os.getenv("TEAMHARNESS_MATRIX_ROOM_ID", "").strip()
+    user = os.getenv("TEAMHARNESS_MATRIX_SENDER", "").strip()
+    if not event.startswith("$") or not room.startswith("!") or not user.startswith("@"):
+        return None
+    return {"eventId": event, "roomId": room, "userId": user}
 def _normalize_role(role: str) -> str:
     value = (role or "").strip().replace("_", "-").lower()
     return {
@@ -260,6 +289,124 @@ def _visible_tool_names() -> list[str]:
         return [name for name in TOOL_NAMES if name != "message"]
     return list(TOOL_NAMES)
 
+def _plugin_version() -> str:
+    """Version advertised in MCP initialize, read from the installed manifest.
+
+    The bundle root carries plugin.yaml; the QwenPaw adapter zip root carries
+    plugin.json. Keep this in sync with the bump checklist instead of
+    hard-coding the version in the server entry point.
+    """
+    root = Path(__file__).resolve().parents[1]
+    plugin_json = root / "plugin.json"
+    try:
+        data = json.loads(plugin_json.read_text(encoding="utf-8"))
+        version = str(data.get("version") or "").strip()
+        if version:
+            return version
+    except (OSError, ValueError, TypeError):
+        pass
+    plugin_yaml = root / "plugin.yaml"
+    try:
+        for line in plugin_yaml.read_text(encoding="utf-8").splitlines():
+            stripped = line.strip()
+            if stripped.startswith("version:"):
+                version = stripped.split(":", 1)[1].strip()
+                if version:
+                    return version
+    except OSError:
+        pass
+    return "0.1.0"
+
+
+def _kernel_backend() -> str:
+    """Report which TaskForge backend is active for this TeamHarness process.
+
+    ``controller`` means the kernel adapter (AGENTTEAMS_KERNEL_TASKFORGE=1)
+    routes taskflow/projectflow to the AgentTeams controller; ``file`` is the
+    local shared-storage path. This is observability for protocol-enforced
+    experiment conditions (e.g. Millforge AT C3), not a health verdict.
+    """
+    flag = str(os.getenv("AGENTTEAMS_KERNEL_TASKFORGE", "")).strip().lower()
+    return "controller" if flag in {"1", "true", "yes", "on"} else "file"
+
+
+# E22 / protocol-fault experiment hook. TeamHarness is the AT kernel, so tool
+# faults for the E22 fault matrix must be injectable at the TeamHarness MCP
+# surface (the old mf-kernel MCP shim is not attached to the new C3-AT).
+# Configuration:
+#   TEAMHARNESS_FAULT_TOOL    tool name to fail (e.g. taskflow, task, health)
+#   TEAMHARNESS_FAULT_ACTION  optional action match; '*' or empty = any action
+#   TEAMHARNESS_FAULT_COUNT   optional number of matching calls to fail; empty = fail every match
+# Matching calls return {"ok": false, "error": "INJECTED_FAULT", ...} before any
+# handler runs; no task/meta/room/controller write is attempted.
+_FAULT_COUNTS: dict[str, int] = {}
+
+
+def _fault_config() -> dict[str, Any]:
+    tool = str(os.getenv("TEAMHARNESS_FAULT_TOOL", "")).strip()
+    if not tool:
+        return {}
+    action = str(os.getenv("TEAMHARNESS_FAULT_ACTION", "")).strip()
+    raw_count = str(os.getenv("TEAMHARNESS_FAULT_COUNT", "")).strip()
+    count: int | None = None
+    if raw_count:
+        try:
+            count = int(raw_count)
+        except ValueError:
+            count = None
+    return {"tool": tool, "action": action, "count": count}
+
+
+def _fault_action(arguments: dict[str, Any]) -> str:
+    action = str(arguments.get("action") or "").strip()
+    if action:
+        return action
+    payload = arguments.get("payload")
+    if isinstance(payload, dict):
+        return str(payload.get("action") or "").strip()
+    return ""
+
+
+def _fault_key(config: dict[str, Any]) -> str:
+    return str(config.get("tool") or "") + ":" + (str(config.get("action") or "") or "*")
+
+
+def _fault_fired(name: str, arguments: dict[str, Any]) -> dict[str, Any] | None:
+    config = _fault_config()
+    if not config or name != config["tool"]:
+        return None
+    configured_action = str(config.get("action") or "")
+    action = _fault_action(arguments)
+    if configured_action and configured_action != "*" and action != configured_action:
+        return None
+    key = _fault_key(config)
+    seen = _FAULT_COUNTS.get(key, 0)
+    limit = config.get("count")
+    if limit is not None and seen >= limit:
+        return None
+    _FAULT_COUNTS[key] = seen + 1
+    return {
+        "ok": False,
+        "error": "INJECTED_FAULT",
+        "tool": name,
+        "action": action or None,
+        "message": "injected fault: tool %s is unavailable" % name,
+    }
+
+
+def _fault_summary() -> dict[str, Any]:
+    config = _fault_config()
+    if not config:
+        return {"configured": False}
+    return {
+        "configured": True,
+        "tool": config["tool"],
+        "action": config["action"] or "*",
+        "count": config["count"],
+        "fired": _FAULT_COUNTS.get(_fault_key(config), 0),
+    }
+
+
 def _message_tool_blocked_for_runtime_role() -> bool:
     return _runtime_role() in MESSAGE_TOOL_BLOCKED_ROLES
 
@@ -280,7 +427,7 @@ def handle_request(request: dict[str, Any], *, room_reply: tuple[str, str] | Non
     if method == "initialize":
         result = {
             "protocolVersion": "2024-11-05",
-            "serverInfo": {"name": "teamharness", "version": "0.1.0"},
+            "serverInfo": {"name": "teamharness", "version": _plugin_version()},
             "capabilities": {"tools": {}},
         }
     elif method == "tools/list":

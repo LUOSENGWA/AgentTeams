@@ -160,7 +160,14 @@ class Recovery:
         if (not task or execution.get('process_id') != self.process
                 or any(execution.get(key) != identity.get(key) for key in ('generation', 'instance_id', 'process_id'))):
             raise RecoveryConflict('Native tool execution ownership was replaced')
-        if not verification and task.get('status') != 'in_progress':
+        # A native execution can be admitted while the task is still assigned:
+        # TeamHarness leader plan/delegate creates assigned nodes, and the
+        # worker's startup recovery may verify/admit tools before its own
+        # begin/ack transition lands. The task_execution.verify contract
+        # already accepts assigned/in_progress/submitted; keep the shared
+        # recovery admission aligned so startup recovery cannot deadlock on
+        # assigned. Completed/submitted tasks still require an owned return.
+        if not verification and task.get('status') not in ('assigned', 'in_progress'):
             raise RecoveryConflict('Task execution is already submitted or completed; only its owned tool return may settle')
         if execution.get('state') not in ({'active', 'needs_verification'} if verification else {'active'}):
             raise RecoveryConflict('Native unconfirmed operation requires verification before normal admission')

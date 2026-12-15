@@ -55,6 +55,43 @@ def test_timeout_and_new_native_instance_never_replay_even_when_task_still_activ
     assert ledger.saved['state'] == 'unknown'
 
 
+def test_committed_cli_error_reconciles_through_admit_without_replay(monkeypatch):
+    monkeypatch.setenv('AGENTTEAMS_CONTROLLER_URL', 'http://own-fixture')
+    result = {'ok': True, 'task': {'id': 'exec-1', 'kind': 'execution', 'status': 'submitted', 'submissionId': 'sub-1'}, 'notification': {'status': 'ready', 'recipient': 'lead', 'eventId': 'evt-1'}}
+    calls = []
+    def rpc(payload):
+        calls.append(payload['mode'])
+        if payload['mode'] == 'begin':
+            return {'mode': 'execute', 'operationId': 'canonical-id'}
+        if payload['mode'] == 'unknown':
+            return {'mode': 'unknown'}
+        if payload['mode'] == 'admit':
+            return {'mode': 'admitted', 'action': 'submit', 'result': result}
+        return {'mode': 'verify'}
+    args = {'action': 'submit', 'taskId': 'exec-1', 'files': []}
+    call = Mock(side_effect=TimeoutError('lost submit response after commit'))
+    assert guard.run(args, call, rpc=rpc) == result
+    assert calls == ['begin', 'unknown', 'admit']
+    call.assert_called_once()
+
+
+def test_uncommitted_cli_error_stays_unknown_after_admit_probe(monkeypatch):
+    monkeypatch.setenv('AGENTTEAMS_CONTROLLER_URL', 'http://own-fixture')
+    calls = []
+    def rpc(payload):
+        calls.append(payload['mode'])
+        if payload['mode'] == 'begin':
+            return {'mode': 'execute', 'operationId': 'canonical-id'}
+        if payload['mode'] == 'admit':
+            return {'mode': 'admitted', 'action': None, 'result': None}
+        return {'mode': 'unknown'}
+    args = {'action': 'submit', 'taskId': 'exec-1', 'files': []}
+    call = Mock(side_effect=TimeoutError('submit never reached the service'))
+    out = guard.run(args, call, rpc=rpc)
+    assert out['effect'] == 'unknown' and out['failureStage'] == 'cli'
+    assert calls == ['begin', 'unknown', 'admit']
+
+
 def test_known_prevalidation_rejection_creates_no_ledger_or_cli_call(monkeypatch):
     monkeypatch.setenv('AGENTTEAMS_CONTROLLER_URL', 'http://own-fixture')
     rpc, call = Mock(), Mock()
@@ -129,6 +166,23 @@ def test_durably_cached_receipt_survives_lost_finish_response_without_second_cli
     call.assert_called_once()
 
 
+def test_submit_handoff_without_assignment_facts_is_a_verified_receipt(monkeypatch):
+    monkeypatch.setenv('AGENTTEAMS_CONTROLLER_URL', 'http://own-fixture')
+    result = {
+        'ok': True,
+        'task': {
+            'id': 'task-1', 'status': 'completed', 'submissionId': 'sub-1',
+            'handoff': {'submissionId': 'sub-1', 'actorRole': 'worker', 'actorName': 'worker-a'},
+        },
+        'mainProjection': 'pending',
+        'dispatchStatus': 'pending',
+        'assignments': None,
+    }
+    ledger = Ledger()
+    call = Mock(return_value=result)
+    assert guard.run({'action': 'submit', 'taskId': 'task-1'}, call, rpc=ledger) == result
+    assert [item['mode'] for item in ledger.calls] == ['begin', 'finish']
+
 def test_readonly_authority_lookup_is_not_recorded_as_a_mutation(monkeypatch):
     monkeypatch.setenv('AGENTTEAMS_CONTROLLER_URL', 'http://own-fixture')
     call, rpc = Mock(return_value={'task': {'id': 'main'}}), Mock()
@@ -137,10 +191,18 @@ def test_readonly_authority_lookup_is_not_recorded_as_a_mutation(monkeypatch):
 
 
 def test_admission_checks_every_trusted_task_and_never_treats_active_as_no_effect(monkeypatch):
+    # contract (commit 989188572): the controller's mode='verify'
+    # answer means the fence ledger holds a prior unverified operation for
+    # this scope. admit() records the fence fact and keeps the session alive
+    # (the old fatal path turned one unknown outcome into an unbounded Matrix
+    # redelivery loop); run() re-checks begin and returns the same authority
+    # refusal, so the unverified mutation is never replayed.
     monkeypatch.setenv('AGENTTEAMS_CONTROLLER_URL', 'http://own-fixture')
     rpc = Mock(side_effect=[{'mode': 'admitted'}, {'mode': 'verify', 'authority': {'task': {'status': 'in_progress'}}}])
     result = guard.admit({'role': 'leader', 'planning': ['first', 'second'], 'team': 'own-team'}, rpc=rpc)
-    assert result['effect'] == 'unknown'
+    assert result['ok'] is True
+    assert [fact['receiptId'] for fact in result['receipts']] == ['fence-verify-get-second']
+    assert 're-execution is blocked' in result['receipts'][0]['fact']
     assert rpc.call_args_list[1].args[0]['arguments'] == {'action': 'get', 'taskId': 'second', 'team': 'own-team'}
 
 
@@ -252,6 +314,24 @@ def test_controller_preledger_handoff_rejection_is_correctable_and_never_runs_cl
     assert rpc.call_count == 1
 
 
+def test_controller_execution_and_process_prechecks_are_correctable(monkeypatch):
+    import io
+    import urllib.error
+    monkeypatch.setenv('AGENTTEAMS_CONTROLLER_URL', 'http://own-fixture')
+    monkeypatch.setenv('AGENTTEAMS_AUTH_TOKEN', 'own-fixture-token')
+    bodies = [
+        {'ok': False, 'effect': 'none', 'error': 'invalid_task_execution', 'message': 'Execution is not ready for submission'},
+        {'ok': False, 'effect': 'none', 'error': 'invalid_task_state', 'message': 'Task execution has not begun'},
+        {'ok': False, 'effect': 'none', 'error': 'invalid_task_submission', 'message': 'Accept requires exact submission'},
+        {'ok': False, 'effect': 'none', 'error': 'invalid_native_process', 'message': 'Native process was replaced'},
+    ]
+    def response(body):
+        return urllib.error.HTTPError('http://own-fixture', 409, 'Request rejected', {}, io.BytesIO(json.dumps(body).encode()))
+    for body in bodies:
+        with patch.object(guard.urllib.request, 'urlopen', side_effect=response(body)):
+            assert guard.request({'mode': 'begin'}) == body
+
+
 def test_http_preledger_contract_is_required_and_never_trusted_after_execution(monkeypatch):
     import io
     import urllib.error
@@ -268,11 +348,15 @@ def test_http_preledger_contract_is_required_and_never_trusted_after_execution(m
                          'message': 'Use a distinct inputId for independent work.'}
     target_rejected = {'ok': False, 'effect': 'none', 'error': 'invalid_task_target',
                        'message': 'Amend an execution node.'}
-    for mode, body, correctable in [('begin', rejected, True), ('finish', rejected, False),
-                                    ('begin', plan_rejected, True), ('finish', plan_rejected, False),
-                                    ('begin', relation_rejected, True), ('finish', relation_rejected, False),
-                                    ('begin', target_rejected, True), ('finish', target_rejected, False),
-                                    ('begin', {'message': 'Forbidden'}, False)]:
+    # Commit 989188572 removed the begin-only mode gate: the effect='none' +
+    # trusted-error tuple is the authoritative pre-ledger marker in both
+    # begin and finish mode; only bodies lacking that marker still raise.
+    for mode, body, correctable in [('begin', rejected, True), ('finish', rejected, True),
+                                    ('begin', plan_rejected, True), ('finish', plan_rejected, True),
+                                    ('begin', relation_rejected, True), ('finish', relation_rejected, True),
+                                    ('begin', target_rejected, True), ('finish', target_rejected, True),
+                                    ('begin', {'message': 'Forbidden'}, False),
+                                    ('finish', {'message': 'Forbidden'}, False)]:
         with patch.object(guard.urllib.request, 'urlopen', side_effect=response(body)):
             if correctable:
                 assert guard.request({'mode': mode}) == body
@@ -309,6 +393,83 @@ def test_main_amend_accepts_a_correction_receipt_with_the_original_spec(monkeypa
     assert [row['mode'] for row in ledger.calls] == ['begin', 'finish']
     assert not guard.confirmed(args, {key: value for key, value in result.items() if key != 'correctionId'})
 
+
+
+
+def _files_put_args(tmp_path, monkeypatch):
+    monkeypatch.setenv('TEAMHARNESS_SHARED_DIR', str(tmp_path))
+    (tmp_path / 'tasks/T/workspace/out').mkdir(parents=True)
+    (tmp_path / 'tasks/T/workspace/out/a.txt').write_text('abc')
+    return {'action': 'files_put', 'taskId': 'T', 'source': 'out/a.txt', 'name': 'a.txt', 'kind': 'output'}
+
+
+def test_files_put_cli_error_reconciles_via_admit_receipt(monkeypatch, tmp_path):
+    monkeypatch.setenv('AGENTTEAMS_CONTROLLER_URL', 'http://own-fixture')
+    args = _files_put_args(tmp_path, monkeypatch)
+    receipt = {'artifactId': 'art-1', 'name': 'a.txt', 'kind': 'output', 'version': 'v1', 'sha256': 'v1', 'size': 3}
+    calls = []
+    def rpc(payload):
+        calls.append(payload['mode'])
+        if payload['mode'] == 'begin':
+            return {'mode': 'execute', 'operationId': 'op-fp'}
+        if payload['mode'] == 'unknown':
+            return {'mode': 'unknown'}
+        if payload['mode'] == 'admit':
+            return {'mode': 'admitted', 'action': 'files_put', 'result': receipt}
+        return {'mode': 'verify'}
+    call = Mock(side_effect=TimeoutError('lost files_put finish response'))
+    assert guard.run(args, call, rpc=rpc) == receipt
+    assert calls == ['begin', 'unknown', 'admit']
+    call.assert_called_once()
+
+
+def test_files_put_cli_error_absent_returns_effect_none(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv('AGENTTEAMS_CONTROLLER_URL', 'http://own-fixture')
+    args = _files_put_args(tmp_path, monkeypatch)
+    not_applied = {'ok': False, 'effect': 'none', 'error': 'files_put_not_applied', 'message': 'retry or correct'}
+    calls = []
+    def rpc(payload):
+        calls.append(payload['mode'])
+        if payload['mode'] == 'begin':
+            return {'mode': 'execute', 'operationId': 'op-fp2'}
+        if payload['mode'] == 'unknown':
+            return {'mode': 'unknown'}
+        if payload['mode'] == 'admit':
+            return {'mode': 'admitted', 'action': 'files_put', 'result': not_applied}
+        return {'mode': 'verify'}
+    call = Mock(return_value={'ok': False, 'error': 'task execution changed', 'httpStatus': 409})
+    assert guard.run(args, call, rpc=rpc) == not_applied
+    assert calls == ['begin', 'unknown', 'admit']
+    err = capsys.readouterr().err
+    assert 'cli_error_no_probe' not in err
+    assert '"action": "files_put"' in err and '"name": "a.txt"' in err
+    assert '"kind": "output"' in err and '"source": "out/a.txt"' in err
+    assert '"cliError": "task execution changed"' in err
+
+
+def test_files_put_http_error_probes_admit_and_logs_safe_fields(monkeypatch, tmp_path, capsys):
+    import io
+    import urllib.error
+    monkeypatch.setenv('AGENTTEAMS_CONTROLLER_URL', 'http://own-fixture')
+    args = _files_put_args(tmp_path, monkeypatch)
+    calls = []
+    def rpc(payload):
+        calls.append(payload['mode'])
+        if payload['mode'] == 'begin':
+            return {'mode': 'execute', 'operationId': 'op-fp3'}
+        if payload['mode'] == 'unknown':
+            return {'mode': 'unknown'}
+        if payload['mode'] == 'admit':
+            return {'mode': 'admitted', 'action': None, 'result': None}
+        return {'mode': 'verify'}
+    error = urllib.error.HTTPError('http://own', 409, 'Conflict', {}, io.BytesIO(b'{"error":"task execution changed","message":"secretless"}'))
+    out = guard.run(args, Mock(side_effect=error), rpc=rpc)
+    assert out['effect'] == 'unknown' and out['failureStage'] == 'cli' and out['httpStatus'] == 409
+    assert calls == ['begin', 'unknown', 'admit']
+    err = capsys.readouterr().err
+    assert '"event": "cli_error_admit_probe"' in err
+    assert '"cliError": "task execution changed"' in err
+    assert '"name": "a.txt"' in err and '"source": "out/a.txt"' in err
 
 def test_ambiguous_amend_is_never_blindly_replayed(monkeypatch):
     monkeypatch.setenv('AGENTTEAMS_CONTROLLER_URL', 'http://own-fixture')

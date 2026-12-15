@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -72,13 +73,29 @@ func (h *CoordinationHandler) state(ctx context.Context, e coordinationEvent) (m
 	if e.Kind == "handoff" {
 		return map[string]any{}, map[string]any{}, nil
 	}
-	p, err := h.read(ctx, coordinationPlanPath(e, "meta.json"))
+	if e.ProjectTasks != nil && e.MainTaskID == "" {
+		return map[string]any{
+			"project_id":            e.ProjectID,
+			"team_id":               e.Team,
+			"room_id":               e.ProjectRoomID,
+			"status":                "active",
+			"tasks":                 e.ProjectTasks,
+			"requester_reply_route": e.RequesterRoute,
+		}, map[string]any{}, nil
+	}
+	var p map[string]any
+	var err error
+	if e.MainTaskID != "" {
+		p, err = h.readTaskDocument(ctx, e.StorageTeam, e.MainTaskID)
+	} else {
+		p, err = h.read(ctx, coordinationPlanPath(e, "meta.json"))
+	}
 	if err != nil {
 		return nil, nil, err
 	}
 	t := map[string]any{}
 	if e.TaskID != "" {
-		t, err = h.read(ctx, path.Join("teams", e.StorageTeam, "shared/tasks", e.TaskID, "meta.json"))
+		t, err = h.readTaskDocument(ctx, e.StorageTeam, e.TaskID)
 	}
 	return p, t, err
 }
@@ -365,6 +382,15 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 			return
 		}
 		if d.Transport == "matrix" {
+			if h.deps.TaskDispatchRequireMatrixReady && coordinationDispatchGatedKind(e.Kind) {
+				recipient, lookupErr := h.worker(ctx, e.RecipientName)
+				if lookupErr != nil || !matrixSyncReadyForWorker(ctx, h.deps.OSS, recipient) {
+					// Keep the delivery queued until the recipient Harness reports
+					// Matrix sync readiness for its current runtime start.
+					d.Error = ""
+					return
+				}
+			}
 			pending, err := h.taskResultPublicationPending(ctx, e, p, t, d.Created)
 			if err != nil {
 				d.Error = "upstream stage publication state unavailable"
@@ -414,6 +440,7 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 				d.Error = "Matrix coordination notification unavailable"
 				return
 			}
+			d.SentAt = time.Now().UTC()
 			d.NativeID, d.MatrixEventID = "matrix:"+id, id
 			if e.Kind == "handoff" && e.Protocol == "task/v1" {
 				d.HandoffCheckAt = time.Now().UTC().Add(handoffReceiptTimeout)
@@ -457,6 +484,9 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 				if status != "in_progress" {
 					d.Status = "completed"
 				}
+			}
+			if !matrixAssignmentAcknowledged(t) && d.requeueUnackedMatrix(time.Now().UTC()) {
+				return
 			}
 		case "handoff":
 			d.Status, d.Error = "completed", ""
@@ -592,8 +622,9 @@ func (h *CoordinationHandler) queueClosure(ctx context.Context, e coordinationEv
 	if e.MainTaskID != "" {
 		kind = "main_task_ready"
 	}
-	ready, err := h.resolve(ctx, coordinationEvent{Kind: kind, ProjectID: e.ProjectID, MainTaskID: e.MainTaskID}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: e.RecipientName, Team: e.Team})
+	ready, err := h.resolve(ctx, coordinationEvent{Kind: kind, ProjectID: e.ProjectID, MainTaskID: e.MainTaskID, ProjectTasks: e.ProjectTasks, ProjectRoomID: e.ProjectRoomID}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: e.RecipientName, Team: e.Team})
 	if err != nil {
+		log.Printf("closure resolve %s project=%s leader=%s: %v", kind, e.ProjectID, e.RecipientName, err)
 		return fmt.Errorf("closure recipient unavailable")
 	}
 	if _, err = h.deps.OSS.GetObject(ctx, coordinationDone+ready.ID+".json"); err == nil {
@@ -660,6 +691,9 @@ func coordinationMatrixNotification(e coordinationEvent, p map[string]any) map[s
 	if e.Kind == "handoff" && e.Protocol == "task/v1" && e.Actor == e.Recipient {
 		content["msgtype"] = "m.notice"
 		content["body"] = "任务房间已创建，请在这里规划并执行已受理的需求。"
+		if len(e.Tasks) > 0 && e.Tasks[0].TaskID != "" {
+			content["body"] = "任务房间已创建（taskId: " + e.Tasks[0].TaskID + "），请在这里规划并执行已受理的需求。"
+		}
 		content["m.mentions"] = map[string]any{"user_ids": []string{}}
 		delete(content, "formatted_body")
 		return content
@@ -670,6 +704,13 @@ func coordinationMatrixNotification(e coordinationEvent, p map[string]any) map[s
 		caption = "请整理关注信息，并通过公共助手接口提交本期提醒。"
 	case "handoff":
 		caption = "请接收这项需求，创建主任务并安排执行。"
+		if len(e.Tasks) > 0 && e.Tasks[0].TaskID != "" {
+			title := e.Tasks[0].Title
+			if title == "" {
+				title = "未命名需求"
+			}
+			caption = "请接收需求「" + title + "」（taskId: " + e.Tasks[0].TaskID + "），创建主任务并安排执行。"
+		}
 	case "task_submitted":
 		caption = "「" + coordinationTaskTitle(e, p) + "」已提交结果，请检查本次提交并验收。"
 	case "project_ready", "main_task_ready":
@@ -767,7 +808,8 @@ func (h *CoordinationHandler) sendMatrixEvent(ctx context.Context, kind, name, r
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return "", fmt.Errorf("Matrix projection rejected")
+		body, _ := io.ReadAll(io.LimitReader(response.Body, 1024))
+		return "", fmt.Errorf("Matrix projection rejected: status=%d body=%s", response.StatusCode, string(body))
 	}
 	var result map[string]any
 	if err = json.NewDecoder(io.LimitReader(response.Body, 64<<10)).Decode(&result); err != nil {
@@ -870,13 +912,68 @@ func (h *CoordinationHandler) taskResultPublicationPending(ctx context.Context, 
 		if !isSafeTaskID(id) {
 			return true, fmt.Errorf("invalid stage identity")
 		}
-		stage, err := h.read(ctx, path.Join("teams", e.StorageTeam, "shared/tasks", id, "meta.json"))
+		stage, err := h.readTaskDocument(ctx, e.StorageTeam, id)
 		if err != nil {
 			return true, err
 		}
 		if !taskStageReplyPublished(stage) {
+			checkpoint := coordinationMap(coordinationMap(stage, "execution"), "checkpoint")
+			if len(checkpoint) == 0 {
+				// The ordering contract ("the stage result must precede its files")
+				// only applies to a stage that recorded a result checkpoint. A
+				// runtime that never writes execution.checkpoint (or an R1 task
+				// document, which the service backend reconstructs without the
+				// residual) can never satisfy it; waiting on that stage used to hold
+				// the pending notification silently forever (no error, no native id,
+				// no Matrix post — the live pi-squad4 handoff was lost this way).
+				continue
+			}
 			return true, nil
 		}
 	}
 	return false, nil
+}
+
+// matrixTaskAssignmentAckTimeout bounds how long a Matrix task assignment
+// notification may stay "running" without the runtime claiming the task.
+// Without it a send API success would be treated as delivery forever.
+const matrixTaskAssignmentAckTimeout = 2 * time.Minute
+
+// matrixAssignmentAcknowledged reports the runtime-side claim of an assigned
+// task. The execution claim is written by POST /api/v1/tasks/{id}/execution
+// before the runtime starts its model turn, so it is a stronger signal than
+// the task status (which stays assigned until the first result).
+func matrixAssignmentAcknowledged(task map[string]any) bool {
+	if execution := coordinationMap(task, "execution"); len(execution) > 0 && coordinationString(execution, "process_id") != "" {
+		return true
+	}
+	switch coordinationString(task, "status") {
+	case "in_progress", "submitted", "completed", "revision", "cancelled", "blocked":
+		return true
+	}
+	return false
+}
+
+// requeueUnackedMatrix resets a matrix delivery whose notification was sent
+// but never acknowledged by the runtime, so the outbox re-sends it with a
+// bounded attempt budget. It returns false while the delivery is still fresh.
+func (d *coordinationDelivery) requeueUnackedMatrix(now time.Time) bool {
+	if d.Status != "running" || d.NativeID == "" || d.SentAt.IsZero() || now.Sub(d.SentAt) < matrixTaskAssignmentAckTimeout {
+		return false
+	}
+	if d.Attempts >= maxMatrixExecutionRetries {
+		d.Status = "failed"
+		d.Error = "task assignment was never acknowledged after repeated sends; operator recovery required"
+		d.NativeStart = nil
+		d.NextAttempt = time.Time{}
+		return true
+	}
+	d.Attempts++
+	d.Status = "queued"
+	d.NativeID = ""
+	d.MatrixEventID = ""
+	d.SentAt = time.Time{}
+	d.Error = ""
+	d.NextAttempt = now.Add(time.Duration(d.Attempts) * 15 * time.Second)
+	return true
 }

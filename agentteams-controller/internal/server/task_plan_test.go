@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/matrix"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss/ossfake"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskforge"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -188,7 +190,7 @@ func TestTaskPlanStoresWholeDAGAndDispatchesOnlyReadyNodes(t *testing.T) {
 		t.Fatalf("retry duplicated room or plan: %d %s rooms=%d", retry.Code, retry.Body.String(), mx.creates)
 	}
 	for _, room := range mx.rooms {
-		if room.Name != "TASK：main" {
+		if room.Name != "任务：Original title · main" {
 			t.Fatalf("task room lost its visible task identity: %s", room.Name)
 		}
 	}
@@ -818,11 +820,109 @@ func TestLeaderCanAmendPlannedDependencyBeforeDispatch(t *testing.T) {
 	}
 }
 
+// failingReadTaskBackend injects a ReadTask failure for one key while
+// otherwise delegating to the real backend (the seam tests mirroring on a
+// transient read error).
+type failingReadTaskBackend struct {
+	TaskStateBackend
+	failKey string
+}
+
+func (b failingReadTaskBackend) ReadTask(ctx context.Context, key string) ([]byte, string, error) {
+	if key == b.failKey {
+		return nil, "", errors.New("injected read failure")
+	}
+	return b.TaskStateBackend.ReadTask(ctx, key)
+}
+
+func TestMirrorAuthoritativeTaskMetaSkipsOnReadFailure(t *testing.T) {
+	h, store, _, _ := taskPlanFixture(t)
+	key := "teams/alpha/shared/tasks/child/meta.json"
+	h.taskState = failingReadTaskBackend{TaskStateBackend: h.taskState, failKey: key}
+	h.mirrorAuthoritativeTaskMeta(t.Context(), key, []byte(`{"task_id":"child","spec":"stale snapshot"}`))
+	if _, err := store.GetObject(t.Context(), key); err == nil {
+		t.Fatalf("read failure fell back to the stale snapshot mirror")
+	}
+}
+
+func TestMirrorAuthoritativeTaskMetaPrefersStoredRecord(t *testing.T) {
+	h, store, _, _ := taskPlanFixture(t)
+	key := "teams/alpha/shared/tasks/child/meta.json"
+	putTask(store, key, map[string]any{"task_id": "child", "spec": "Leader amendment"})
+	h.mirrorAuthoritativeTaskMeta(t.Context(), key, []byte(`{"task_id":"child","spec":"plan snapshot"}`))
+	raw, err := store.GetObject(t.Context(), key)
+	if err != nil {
+		t.Fatalf("read mirrored record: %v", err)
+	}
+	if !strings.Contains(string(raw), "Leader amendment") {
+		t.Fatalf("mirror preferred the snapshot over the stored record: %s", raw)
+	}
+}
+
 func assertPlannedTaskWaiting(t *testing.T, store *ossfake.Memory, key string) {
 	t.Helper()
 	data, err := store.GetObject(t.Context(), key)
 	var child map[string]any
 	if err != nil || json.Unmarshal(data, &child) != nil || child["status"] != "planned" || child["task_notifications"] != nil || child["execution"] != nil || child["assignment_id"] != nil {
 		t.Fatalf("future task missing or activated before prerequisites: %s %v", data, err)
+	}
+}
+
+// A stage that never recorded an execution.checkpoint cannot satisfy the
+// "stage result before its files" ordering contract. Holding its notification
+// used to be unbounded and silent: status stayed queued, native_id empty and no
+// error or Matrix post was produced (the live pi-squad4 qa handoff was lost
+// this way). Only a stage that actually publishes a result checkpoint may hold
+// the chain.
+func TestTaskPublicationGateDoesNotWaitOnStagesWithoutAResultCheckpoint(t *testing.T) {
+	h, store, _, _ := taskPlanFixture(t)
+	main := map[string]any{"task_plan": map[string]any{"request": map[string]any{"overview": "verified plan"}}, "tasks": []any{
+		map[string]any{"task_id": "dev", "status": "completed"},
+		map[string]any{"task_id": "qa", "depends_on": []string{"dev"}, "status": "assigned"},
+	}}
+	// R1-shaped dependency document: the service row reconstruction carries no
+	// execution.checkpoint residual and the runtime never wrote one.
+	putTask(store, "teams/alpha/shared/tasks/dev/meta.json", map[string]any{"task_id": "dev", "status": "completed", "main_task_id": "main"})
+	for _, e := range []coordinationEvent{
+		{Kind: "task_assigned", MainTaskID: "main", StorageTeam: "alpha", TaskID: "qa"},
+		{Kind: "task_submitted", MainTaskID: "main", StorageTeam: "alpha", TaskID: "dev"},
+	} {
+		pending, err := h.coordination.taskResultPublicationPending(t.Context(), e, main, nil, time.Time{})
+		if err != nil || pending {
+			t.Fatalf("%s held on a stage without a result checkpoint: pending=%v err=%v", e.Kind, pending, err)
+		}
+	}
+}
+
+func TestEnsureTaskPlanRoomRegistersProjectBinding(t *testing.T) {
+	h, store, _, _ := taskPlanFixture(t)
+	body, _ := store.GetObject(t.Context(), "teams/alpha/shared/tasks/main/meta.json")
+	var main map[string]any
+	_ = json.Unmarshal(body, &main)
+	main["project_id"] = "proj-1"
+	var gotPath, gotBody string
+	svc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		buf, _ := io.ReadAll(r.Body)
+		gotBody = string(buf)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"project_uid":"proj-1","room_id":"!x:test","role":"task"}`))
+	}))
+	defer svc.Close()
+	client, err := taskforge.NewClient(svc.URL, "0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.coordination.deps.TaskForgeClient = client
+	h.coordination.deps.TaskForgeClaimsAudience = "agentteams-service"
+	if _, err := h.coordination.ensureTaskPlanRoom(t.Context(), main, taskPlan{ActorName: "lead-cr"}); err != nil {
+		t.Fatal(err)
+	}
+	if gotPath != "/internal/v1/projects/proj-1/rooms" {
+		t.Fatalf("binding path = %q", gotPath)
+	}
+	if !strings.Contains(gotBody, `"role":"task"`) || !strings.Contains(gotBody, `"room_kind":"task_room"`) {
+		t.Fatalf("binding body = %s", gotBody)
 	}
 }
