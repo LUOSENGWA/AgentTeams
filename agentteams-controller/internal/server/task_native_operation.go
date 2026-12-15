@@ -346,8 +346,11 @@ func (h *ProjectHandler) nativeOperationScope(w http.ResponseWriter, r *http.Req
 		}
 		// A main task can be planned only once. A duplicate plan (for example a
 		// retry after the first plan already dispatched nodes) cannot commit and
-		// must not occupy the actor slot or fence the later complete.
-		if !ledgerPending && input.Mode == "begin" && scope.Action == "plan" && task.Kind == "main" {
+		// must not occupy the actor slot or fence the later complete. This check
+		// must also run when an actor-scoped ledger already exists: a re-plan
+		// with a different intent would otherwise skip the earlier state check,
+		// reach the CLI, and surface a canonical 409 (e3atk45, F-G023-022).
+		if input.Mode == "begin" && scope.Action == "plan" && task.Kind == "main" {
 			var main map[string]any
 			if err := json.Unmarshal(raw, &main); err == nil {
 				var nodes []any

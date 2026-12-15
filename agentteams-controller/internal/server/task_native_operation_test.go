@@ -847,6 +847,28 @@ func TestNativeDuplicatePlanCreatesNoFence(t *testing.T) {
 	}
 }
 
+func TestNativeDuplicatePlanWithExistingLedgerReturnsEffectNone(t *testing.T) {
+	h, store, caller := nativeOperationFixture(t)
+	key := "teams/alpha/shared/tasks/main/meta.json"
+	first := map[string]any{"action": "plan", "taskId": "main", "overview": "first plan", "nodes": []any{map[string]any{"id": "n1", "title": "first", "assignedTo": "worker-cr"}}}
+	_, begun := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": first})
+	if begun["mode"] != "execute" {
+		t.Fatalf("first plan was not admitted: %v", begun)
+	}
+	// Simulate the first plan having been applied: the main task is now
+	// assigned and carries nodes, while the actor-scoped ledger entry exists.
+	putTask(store, key, map[string]any{"task_id": "main", "task_kind": "main", "team_id": "alpha", "status": "assigned", "assigned_to": "@lead:test", "plan_id": "plan-one", "tasks": []any{map[string]any{"task_id": "exec-one", "status": "assigned"}}})
+	second := map[string]any{"action": "plan", "taskId": "main", "overview": "replanned differ", "nodes": []any{map[string]any{"id": "n2", "title": "second", "assignedTo": "worker-cr"}}}
+	w, result := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": second})
+	if w.Code != http.StatusConflict || result["effect"] != "none" || result["error"] != "invalid_task_state" {
+		t.Fatalf("duplicate plan bypassed precheck: %d %s", w.Code, w.Body.String())
+	}
+	keys, err := store.ListObjects(t.Context(), "control/task-native/")
+	if err != nil || len(keys) != 1 {
+		t.Fatalf("duplicate plan created a second operation/fence: %v %v", keys, err)
+	}
+}
+
 func TestNativeRejectRequiresSubmittedCandidate(t *testing.T) {
 	h, store, caller := nativeOperationFixture(t)
 	key := "teams/alpha/shared/tasks/exec-rej/meta.json"
