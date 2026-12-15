@@ -753,7 +753,27 @@ func (h *ProjectHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Requ
 			// close the fence instead of answering mode=verify forever. The R1
 			// gateway writes through the service row, so the authoritative receipt
 			// is the service task view; the canonical Harness confirms that view.
+			// A first plan whose CLI returned an ambiguous error may still have
+			// committed. When the authoritative main Task shows a plan, close the
+			// unknown plan fence for later begins (accept/complete/etc.) instead of
+			// blocking the Leader forever; an actual plan replay stays verify so a
+			// committed plan is never dispatched twice (e3atk32).
+			planApplied := !retryBegin && !retryAccept && !retrySubmit && saved.Action == "plan" &&
+				(saved.State == "unknown" || saved.State == "started") &&
+				saved.TaskKey == scope.TaskKey && saved.TaskID == scope.TaskID &&
+				authoritativeTask.Kind == "main" && authoritativeTask.PlanID != ""
 			fenceClosed := false
+			if planApplied && !(input.Mode == "begin" && scope.Action == "plan") {
+				receipt := map[string]any{"task": authority["task"], "effect": "committed", "planId": authoritativeTask.PlanID, "dispatchStatus": "unknown"}
+				saved.State, saved.Result = "verified", receipt
+				encoded, _ := json.Marshal(saved)
+				if err := store.PutObjectIfMatchStrict(r.Context(), key, encoded, contentETag(data)); err != nil {
+					writeError(w, http.StatusServiceUnavailable, "native operation ledger unavailable")
+					return
+				}
+				data = encoded
+				fenceClosed = true
+			}
 			if !retryBegin && !retryAccept && !retrySubmit && (saved.State == "unknown" || saved.State == "started") &&
 				saved.TaskKey == scope.TaskKey && saved.TaskID == scope.TaskID {
 				receipt := canonicalAppliedReceipt(saved.Action, saved.SubmissionID, authoritativeTask)

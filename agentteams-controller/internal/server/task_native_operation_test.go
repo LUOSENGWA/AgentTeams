@@ -685,6 +685,37 @@ func TestNativeSubmitWhileExecutionNotReadyCreatesNoFence(t *testing.T) {
 	}
 }
 
+func TestNativeUnknownPlanAppliedClosesFenceForComplete(t *testing.T) {
+	h, store, caller := nativeOperationFixture(t)
+	key := "teams/alpha/shared/tasks/main/meta.json"
+	putTask(store, key, map[string]any{"task_id": "main", "task_kind": "main", "team_id": "alpha", "status": "planned", "assigned_to": "lead-cr", "tasks": []any{}})
+	args := map[string]any{"action": "plan", "taskId": "main", "overview": "x", "nodes": []any{map[string]any{"id": "n1", "title": "x", "assignedTo": "second-cr"}}}
+	w, begun := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": args})
+	if w.Code != http.StatusOK || begun["mode"] != "execute" {
+		t.Fatalf("plan begin: %d %s", w.Code, w.Body.String())
+	}
+	if _, marked := callNativeOperation(h, caller, map[string]any{"mode": "unknown", "operationId": begun["operationId"], "arguments": args}); marked["mode"] != "unknown" {
+		t.Fatalf("mark plan unknown: %v", marked)
+	}
+	raw, _ := store.GetObject(t.Context(), key)
+	var task map[string]any
+	_ = json.Unmarshal(raw, &task)
+	task["status"] = "in_progress"
+	task["task_plan"] = map[string]any{"id": "plan-1"}
+	task["tasks"] = []any{map[string]any{"step_id": "n1", "task_id": "exec-one", "title": "x", "assigned_to": "second-cr", "status": "completed"}}
+	putTask(store, key, task)
+	// Replaying the plan stays verify; a committed plan is never dispatched twice.
+	if _, replay := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": args}); replay["mode"] != "verify" {
+		t.Fatalf("plan replay should stay verify: %v", replay)
+	}
+	// Other begins close the applied-plan fence and execute instead of deadlocking.
+	complete := map[string]any{"action": "complete", "taskId": "main", "report": "done"}
+	w, next := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": complete})
+	if w.Code != http.StatusOK || next["mode"] != "execute" {
+		t.Fatalf("complete after applied plan was fenced: %d %s", w.Code, w.Body.String())
+	}
+}
+
 func TestNativeFilesPutUnknownAbsentReopensForSubmit(t *testing.T) {
 	h, store, caller := nativeOperationFixture(t)
 	key := "teams/alpha/shared/tasks/exec-fp/meta.json"
