@@ -17,6 +17,7 @@ import (
 
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskforge"
 )
 
 type taskPlanNode struct {
@@ -25,6 +26,10 @@ type taskPlanNode struct {
 	AssignedTo string   `json:"assignedTo"`
 	Spec       string   `json:"spec"`
 	DependsOn  []string `json:"dependsOn"`
+	// AssigneeType is resolved by the server ("worker" or "external"). It is
+	// never trusted from the request body: validatePlanAssignees stamps the
+	// type after resolving the registered identity.
+	AssigneeType string `json:"assigneeType,omitempty"`
 }
 
 type taskPlanRequest struct {
@@ -230,8 +235,12 @@ func (h *ProjectHandler) PlanTask(w http.ResponseWriter, r *http.Request) {
 			for _, dependency := range node.DependsOn {
 				dependencies = append(dependencies, taskPlanExecutionID(team, id, dependency))
 			}
-			nodes = append(nodes, map[string]any{"task_id": taskPlanExecutionID(team, id, node.ID), "step_id": node.ID, "title": node.Title, "assigned_to": node.AssignedTo, "depends_on": dependencies, "status": "planned", "task_kind": "execution", "parent_task_id": id,
-				"spec": "# Original request\n" + coordinationString(main, "spec") + "\n\n# Your assignment\n" + node.Spec})
+			plannedNode := map[string]any{"task_id": taskPlanExecutionID(team, id, node.ID), "step_id": node.ID, "title": node.Title, "assigned_to": node.AssignedTo, "depends_on": dependencies, "status": "planned", "task_kind": "execution", "parent_task_id": id,
+				"spec": "# Original request\n" + coordinationString(main, "spec") + "\n\n# Your assignment\n" + node.Spec}
+			if node.AssigneeType != "" {
+				plannedNode["assignee_type"] = node.AssigneeType
+			}
+			nodes = append(nodes, plannedNode)
 		}
 		main["task_plan"], main["tasks"], main["plan_type"], main["dispatch_mode"] = plan, nodes, "dag", "automatic"
 		next, _ := json.Marshal(main)
@@ -321,20 +330,40 @@ func (h *ProjectHandler) validatePlanAssignees(w http.ResponseWriter, r *http.Re
 	caller := authpkg.CallerFromContext(r.Context())
 	for i := range nodes {
 		worker, err := h.coordination.worker(r.Context(), nodes[i].AssignedTo)
-		if err != nil || worker.Name == leader {
+		if err == nil {
+			if worker.Name == leader {
+				writeError(w, 403, "execution must target an independent registered Worker")
+				return false
+			}
+			if _, err := h.coordination.memberTeam(r.Context(), worker.Name, "worker", caller.Team); err != nil {
+				writeError(w, 403, "execution assignee is outside your Team")
+				return false
+			}
+			var target coordinationEvent
+			if err := h.coordination.targetWorker(&target, worker); err != nil {
+				writeError(w, 409, "execution assignee is not ready for task coordination")
+				return false
+			}
+			nodes[i].AssignedTo = worker.Name
+			continue
+		}
+		// Not a managed Worker: resolve a registered ExternalAgent. The
+		// external worker identity (assistant/secretary or worker slot) is
+		// assignable only by the owner Human or a Leader of one of the
+		// owner's teams, within the delegated scope. No Team CR membership
+		// is required; room membership is handled by the plan room flow.
+		reader := externalAgentReader(h.coordination.deps)
+		agent, aerr := externalAgentByRef(r.Context(), reader, h.coordination.deps.Namespace, nodes[i].AssignedTo)
+		if aerr != nil || agent == nil || agent.Name == leader {
 			writeError(w, 403, "execution must target an independent registered Worker")
 			return false
 		}
-		if _, err := h.coordination.memberTeam(r.Context(), worker.Name, "worker", caller.Team); err != nil {
+		if !externalAgentAssignableBy(r.Context(), reader, h.coordination.deps.Namespace, caller, caller.Team, agent) {
 			writeError(w, 403, "execution assignee is outside your Team")
 			return false
 		}
-		var target coordinationEvent
-		if err := h.coordination.targetWorker(&target, worker); err != nil {
-			writeError(w, 409, "execution assignee is not ready for task coordination")
-			return false
-		}
-		nodes[i].AssignedTo = worker.Name
+		nodes[i].AssignedTo = agent.Name
+		nodes[i].AssigneeType = string(taskforge.ActorExternal)
 	}
 	return true
 }
