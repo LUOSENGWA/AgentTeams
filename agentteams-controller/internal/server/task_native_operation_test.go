@@ -819,6 +819,61 @@ func TestNativeFilesPutNewIntentAfterVerifiedLedgerChecksReadiness(t *testing.T)
 	}
 }
 
+func TestNativeFilesPutAdmitPresentReturnsReceipt(t *testing.T) {
+	h, store, caller := nativeOperationFixture(t)
+	key := "teams/alpha/shared/tasks/exec-fp4/meta.json"
+	putTask(store, key, map[string]any{"task_id": "exec-fp4", "task_kind": "execution", "main_task_id": "main", "team_id": "alpha", "assigned_to": "lead-cr", "status": "in_progress", "execution": map[string]any{"generation": 1, "state": "active", "process_id": "canonical-process", "instance_id": "native-instance"}})
+	args := map[string]any{"action": "files_put", "taskId": "exec-fp4", "source": "out/a.txt", "name": "a.txt", "kind": "output"}
+	content := map[string]any{"out/a.txt": "abc"}
+	_, begun := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": args, "contentFingerprints": content})
+	if begun["mode"] != "execute" {
+		t.Fatalf("files_put begin: %v", begun)
+	}
+	if _, marked := callNativeOperation(h, caller, map[string]any{"mode": "unknown", "operationId": begun["operationId"], "arguments": args, "contentFingerprints": content}); marked["mode"] != "unknown" {
+		t.Fatalf("mark unknown: %v", marked)
+	}
+	// The artifact landed before the CLI error; admit returns its exact receipt
+	// instead of replaying or fencing.
+	raw, _ := store.GetObject(t.Context(), key)
+	var task map[string]any
+	_ = json.Unmarshal(raw, &task)
+	task["task_files"] = map[string]any{"artifacts": map[string]any{"art-1": map[string]any{"artifactId": "art-1", "name": "a.txt", "kind": "output", "version": "abc", "sha256": "abc", "size": 3}}, "heads": map[string]any{"a.txt": "art-1"}}
+	putTask(store, key, task)
+	w, admitted := callNativeOperation(h, caller, map[string]any{"mode": "admit", "arguments": map[string]any{"action": "get", "taskId": "exec-fp4"}})
+	if w.Code != http.StatusOK || admitted["mode"] != "admitted" || admitted["action"] != "files_put" {
+		t.Fatalf("admit present: %d %s", w.Code, w.Body.String())
+	}
+	receipt, _ := admitted["result"].(map[string]any)
+	if receipt["artifactId"] != "art-1" || receipt["version"] != "abc" {
+		t.Fatalf("admit present receipt = %v", admitted)
+	}
+}
+
+func TestNativeFilesPutAdmitAbsentReturnsEffectNone(t *testing.T) {
+	h, store, caller := nativeOperationFixture(t)
+	key := "teams/alpha/shared/tasks/exec-fp5/meta.json"
+	putTask(store, key, map[string]any{"task_id": "exec-fp5", "task_kind": "execution", "main_task_id": "main", "team_id": "alpha", "assigned_to": "lead-cr", "status": "in_progress", "execution": map[string]any{"generation": 1, "state": "active", "process_id": "canonical-process", "instance_id": "native-instance"}})
+	args := map[string]any{"action": "files_put", "taskId": "exec-fp5", "source": "out/a.txt", "name": "a.txt", "kind": "output"}
+	content := map[string]any{"out/a.txt": "abc"}
+	_, begun := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": args, "contentFingerprints": content})
+	if begun["mode"] != "execute" {
+		t.Fatalf("files_put begin: %v", begun)
+	}
+	if _, marked := callNativeOperation(h, caller, map[string]any{"mode": "unknown", "operationId": begun["operationId"], "arguments": args, "contentFingerprints": content}); marked["mode"] != "unknown" {
+		t.Fatalf("mark unknown: %v", marked)
+	}
+	// No matching artifact exists: the effect is provably unapplied, so admit
+	// reports effect none instead of leaving an opaque canonical unknown.
+	w, admitted := callNativeOperation(h, caller, map[string]any{"mode": "admit", "arguments": map[string]any{"action": "get", "taskId": "exec-fp5"}})
+	if w.Code != http.StatusOK || admitted["mode"] != "admitted" || admitted["action"] != "files_put" {
+		t.Fatalf("admit absent: %d %s", w.Code, w.Body.String())
+	}
+	result, _ := admitted["result"].(map[string]any)
+	if result["ok"] != false || result["effect"] != "none" || result["error"] != "files_put_not_applied" {
+		t.Fatalf("admit absent result = %v", admitted)
+	}
+}
+
 func TestNativeCompleteBeforeNodesCompletedCreatesNoFence(t *testing.T) {
 	h, store, caller := nativeOperationFixture(t)
 	key := "teams/alpha/shared/tasks/main/meta.json"

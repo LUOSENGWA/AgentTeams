@@ -797,6 +797,23 @@ func (h *ProjectHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Requ
 			}
 		}
 		if input.Mode == "admit" {
+			// files_put is content-addressed, so an admit probe can reconcile a
+			// CLI 409 without replaying: the exact artifact present proves the
+			// publication committed (return its receipt); absent proves it did
+			// not apply (return effect none so the agent can retry/correct instead
+			// of holding an opaque canonical fence). Only when the exact name,
+			// kind and digest were recorded at begin (F-G023-024).
+			if saved.Action == "files_put" && saved.FilesPut != nil && saved.FilesPut.Name != "" &&
+				saved.FilesPut.SHA256 != "" && saved.TaskKey != "" && saved.State != "verified" {
+				if receipt, present := h.filesPutArtifact(r, saved.TaskKey, saved.FilesPut); present {
+					httputil.WriteJSON(w, 200, map[string]any{"mode": "admitted", "action": "files_put", "result": receipt})
+					return
+				}
+				httputil.WriteJSON(w, 200, map[string]any{"mode": "admitted", "action": "files_put",
+					"result": map[string]any{"ok": false, "effect": "none", "error": "files_put_not_applied",
+						"message": "File publication did not commit; no artifact matches the requested name/kind/content. Retry or correct the request."}})
+				return
+			}
 			if saved.Generation != scope.Generation || (saved.Action == "complete" && saved.CompletionRound != scope.CompletionRound) {
 				saved.Result = nil
 			}
