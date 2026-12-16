@@ -3,7 +3,6 @@ package knowledge
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -405,21 +404,15 @@ func (s *DBSource) fetchContent(ctx context.Context, info ScopeInfo, node *Node)
 	if err != nil {
 		return fmt.Errorf("knowledge/db: fetch pc artifact %s/%s: %w", ref.Family, ref.ArtifactID, err)
 	}
-	if len(item.Content) == 0 {
-		return nil // the artifact carries no content object; empty body is honest
-	}
-	var str string
-	if json.Unmarshal(item.Content, &str) == nil {
-		node.Content = str
-		node.ContentType = "text/plain"
-		return nil
-	}
-	compact, err := json.Marshal(item.Content)
+	content, contentType, ok, err := renderPCContent(item.Content)
 	if err != nil {
 		return fmt.Errorf("knowledge/db: render pc artifact content: %w", err)
 	}
-	node.Content = string(compact)
-	node.ContentType = "application/json"
+	if !ok {
+		return nil // the artifact carries no content object; empty body is honest
+	}
+	node.Content = content
+	node.ContentType = contentType
 	return nil
 }
 

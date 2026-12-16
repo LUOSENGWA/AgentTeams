@@ -162,6 +162,12 @@ configured. This is the single agent-graph authority; the old S3
 - Node id = `<family>/<artifact_id>`; `content_ref.kind = "pc"` with
   scope/family/artifact/revision. JSON-object artifacts are served
   compacted as `application/json`; JSON-string artifacts as `text/plain`.
+- `meta.snippet` is the bounded (160-rune) text of the artifact content,
+  using the same rendering as the content route. The artifact collection
+  listing omits `content` by PowerContext contract, so projection fetches
+  each artifact's detail route; a detail fetch failure aborts the
+  projection (fail-closed, previous rows preserved). Keyword search scores
+  this snippet ×0.5 exactly like ReMe agent snippets.
 - `artifacts[]` cross-references become `EdgeReference` edges only when the
   target artifact exists in the same scope; PC `sources[]` are deliberately
   not projected (see gaps).

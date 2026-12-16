@@ -98,6 +98,8 @@ type fakePCProbe struct {
 	pages    map[string][][]pcArtifactItem
 	items    map[string]*pcArtifactItem
 	pageErrs map[string]error
+	// itemErrs fails Artifact() for one family/artifact key.
+	itemErrs map[string]error
 	// activeMemoryPages feeds ListActiveMemories (same cursor "1"
 	// convention as pages); pageErrs["atomic-memory"] applies to it too.
 	activeMemoryPages map[string][][]pcAtomicMemoryRecord
@@ -125,7 +127,15 @@ func (f *fakePCProbe) ArtifactPage(_ context.Context, _, family, cursor string) 
 }
 
 func (f *fakePCProbe) Artifact(_ context.Context, _, family, artifactID string) (*pcArtifactItem, error) {
-	return f.items[family+"/"+artifactID], nil
+	key := family + "/" + artifactID
+	if err := f.itemErrs[key]; err != nil {
+		return nil, err
+	}
+	item, ok := f.items[key]
+	if !ok {
+		return nil, fmt.Errorf("no such artifact %s", key)
+	}
+	return item, nil
 }
 
 // ListActiveMemories implements PCProbe. The fake mirrors the real PC
@@ -435,7 +445,16 @@ func TestPCProjection(t *testing.T) {
 			"handoff": {{itemH1}},
 			"prompt":  {{itemD1}},
 		},
-		items: map[string]*pcArtifactItem{"profile/p-1": &itemP1},
+		items: map[string]*pcArtifactItem{
+			"profile/p-1": {
+				ScopeID: "pc-p1", Family: "profile", ArtifactID: "p-1", Revision: 3,
+				Title: strPtr("Profile One"), Content: json.RawMessage(`"Profile One body for pcbodyterm"`),
+			},
+			"profile/p-2": {ScopeID: "pc-p1", Family: "profile", ArtifactID: "p-2", Revision: 1},
+			"profile/p-3": {ScopeID: "pc-p1", Family: "profile", ArtifactID: "p-3", Revision: 1},
+			"handoff/h-1": {ScopeID: "pc-p1", Family: "handoff", ArtifactID: "h-1", Revision: 1},
+			"prompt/d-1":  {ScopeID: "pc-p1", Family: "prompt", ArtifactID: "d-1", Revision: 2},
+		},
 	}
 	x := &Indexer{DB: db, PC: probe, Log: testLog(), Now: func() time.Time { return testNow }}
 
@@ -471,6 +490,9 @@ func TestPCProjection(t *testing.T) {
 	if meta.PcScopeID != "pc-p1" || meta.Family != "profile" || meta.ArtifactID != "p-1" ||
 		meta.Revision != 3 || meta.NodeScope != "project:p1" || meta.Group != "profile" {
 		t.Errorf("meta fields wrong: %+v", meta)
+	}
+	if meta.Snippet != "Profile One body for pcbodyterm" {
+		t.Errorf("meta.Snippet = %q, want the artifact content snippet", meta.Snippet)
 	}
 
 	if byID["profile/p-2"].node.Label != "p-2" {
@@ -526,6 +548,15 @@ func TestPCProjectionAtomicMemoryStateFilter(t *testing.T) {
 			"atomic-memory": {rawListPage}, // unused by the fixed code path
 			"profile":       {{pcArtifactItem{ScopeID: "pc-h1", Family: "profile", ArtifactID: "prof-1", Revision: 1}}},
 		},
+		items: map[string]*pcArtifactItem{
+			"atomic-memory/art-live": {
+				ScopeID: "pc-h1", Family: "atomic-memory", ArtifactID: "art-live", Revision: 2,
+				Content: json.RawMessage(`"live entry"`),
+			},
+			"profile/prof-1": {
+				ScopeID: "pc-h1", Family: "profile", ArtifactID: "prof-1", Revision: 1,
+			},
+		},
 		activeMemoryPages: map[string][][]pcAtomicMemoryRecord{
 			"atomic-memory": {{live, sneaky}},
 		},
@@ -546,6 +577,172 @@ func TestPCProjectionAtomicMemoryStateFilter(t *testing.T) {
 		default:
 			t.Fatalf("unexpected node %q projected (tombstone leak?): %v", id, ids)
 		}
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("expectations: %v", err)
+	}
+}
+
+// TestPCProjectionContentOnlyKeywordSearch pins D1: a PC-backed
+// human/team/project artifact whose matching term appears only in its body
+// must be findable through keyword search after projection. The collection
+// page intentionally omits content (the PowerContext wire contract), so the
+// projection has to fetch the artifact detail and index a bounded snippet.
+func TestPCProjectionContentOnlyKeywordSearch(t *testing.T) {
+	ctx := context.Background()
+	const term = "deepteam"
+	cases := []struct {
+		kind    ScopeKind
+		owner   string
+		scopeID string
+	}{
+		{ScopeHuman, "l2-tester", "human:l2-tester"},
+		{ScopeTeam, "deepteam", "team:deepteam"},
+		{ScopeProject, "p1", "project:p1"},
+	}
+	for _, tc := range cases {
+		t.Run(string(tc.kind), func(t *testing.T) {
+			projDB, projMock := newMockDB(t)
+			projMock.ExpectQuery(selPCAnchors).WithArgs(string(tc.kind), tc.owner).
+				WillReturnRows(sqlmock.NewRows([]string{"pc_scope_id"}).AddRow("pc-" + tc.owner))
+
+			pageItem := pcArtifactItem{
+				ScopeID: "pc-" + tc.owner, Family: "handoff", ArtifactID: "h-1",
+				Revision: 1, Title: strPtr("Handoff H"),
+			}
+			detail := pageItem
+			detail.Content = json.RawMessage(`"W4 member derivation: L2 member write to deepteam"`)
+			probe := &fakePCProbe{
+				pages: map[string][][]pcArtifactItem{"handoff": {{pageItem}}},
+				items: map[string]*pcArtifactItem{"handoff/h-1": &detail},
+			}
+			ix := &Indexer{DB: projDB, PC: probe, Log: testLog(), Now: func() time.Time { return testNow }}
+			built, _, err := ix.pcProjection(ctx, tc.kind, tc.owner)
+			if err != nil {
+				t.Fatalf("pcProjection: %v", err)
+			}
+			if len(built) != 1 {
+				t.Fatalf("nodes = %v, want exactly handoff/h-1", idsOfBuilt(built))
+			}
+			var meta nodeMeta
+			if err := json.Unmarshal([]byte(built[0].meta), &meta); err != nil {
+				t.Fatalf("unmarshal meta: %v", err)
+			}
+			if !strings.Contains(meta.Snippet, term) {
+				t.Fatalf("meta.Snippet = %q, want indexed content containing %q", meta.Snippet, term)
+			}
+			if strings.Contains(built[0].node.Label, term) || strings.Contains(built[0].node.Path, term) {
+				t.Fatalf("test precondition broken: term %q appears in label/path", term)
+			}
+			if err := projMock.ExpectationsWereMet(); err != nil {
+				t.Fatalf("projection expectations: %v", err)
+			}
+
+			// Serve the projected row through DBSource and exercise the
+			// actual keyword search query for a content-only term.
+			searchDB, searchMock := newMockDB(t)
+			src := NewDBSource(searchDB, nil, testLog())
+			src.recordIndexed(tc.scopeID)
+			seedRows := func() {
+				scopeExists(searchMock, string(tc.kind), tc.owner, len(built))
+				rows := sqlmock.NewRows(nodeCols)
+				for _, bn := range built {
+					rows.AddRow(bn.node.ID, bn.node.Kind, bn.node.Path, bn.node.Label,
+						bn.version, bn.meta, bn.node.UpdatedAt)
+				}
+				searchMock.ExpectQuery(selNodesDB).WithArgs(string(tc.kind), tc.owner).WillReturnRows(rows)
+			}
+
+			seedRows()
+			res, err := src.Search(ctx, tc.scopeID, term, "keyword")
+			if err != nil {
+				t.Fatalf("Search(%s): %v", term, err)
+			}
+			if len(res.Hits) != 1 || res.Hits[0].Node.Path != "handoff/h-1" {
+				t.Fatalf("content search hits = %+v, want handoff/h-1", res.Hits)
+			}
+			if res.Hits[0].Score != 0.5 || res.Hits[0].Snippet != meta.Snippet {
+				t.Errorf("content hit = score %v snippet %q, want score 0.5 and meta snippet",
+					res.Hits[0].Score, res.Hits[0].Snippet)
+			}
+
+			// Path search must still work unchanged.
+			seedRows()
+			pathRes, err := src.Search(ctx, tc.scopeID, "h-1", "keyword")
+			if err != nil {
+				t.Fatalf("Search(h-1): %v", err)
+			}
+			if len(pathRes.Hits) != 1 || pathRes.Hits[0].Node.Path != "handoff/h-1" || pathRes.Hits[0].Score != 1 {
+				t.Fatalf("path search hits = %+v, want handoff/h-1 score 1", pathRes.Hits)
+			}
+			if err := searchMock.ExpectationsWereMet(); err != nil {
+				t.Fatalf("search expectations: %v", err)
+			}
+		})
+	}
+}
+
+// TestPCProjectionArtifactDetailFailure pins the fail-closed contract for
+// the content-detail fetch: a failing detail read aborts the projection
+// (no partial result) so Reindex preserves the previous rows.
+func TestPCProjectionArtifactDetailFailure(t *testing.T) {
+	ctx := context.Background()
+	db, mock := newMockDB(t)
+	mock.ExpectQuery(selPCAnchors).WithArgs("human", "h1").
+		WillReturnRows(sqlmock.NewRows([]string{"pc_scope_id"}).AddRow("pc-h1"))
+	item := pcArtifactItem{ScopeID: "pc-h1", Family: "handoff", ArtifactID: "h-1", Revision: 1}
+	probe := &fakePCProbe{
+		pages:    map[string][][]pcArtifactItem{"handoff": {{item}}},
+		itemErrs: map[string]error{"handoff/h-1": errors.New("detail endpoint down")},
+	}
+	x := &Indexer{DB: db, PC: probe, Log: testLog(), Now: func() time.Time { return testNow }}
+	built, edges, err := x.pcProjection(ctx, ScopeHuman, "h1")
+	if err == nil || !strings.Contains(err.Error(), "fetch powercontext artifact handoff/h-1") {
+		t.Fatalf("pcProjection with failing artifact detail = %v, want wrapped fetch error", err)
+	}
+	if len(built) != 0 || len(edges) != 0 {
+		t.Fatalf("failed projection must return no partial nodes: nodes=%d edges=%d", len(built), len(edges))
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("expectations: %v", err)
+	}
+}
+
+// TestPCProjectionSnippetIsBounded pins that the index stores a bounded
+// display/search snippet rather than the complete artifact body.
+func TestPCProjectionSnippetIsBounded(t *testing.T) {
+	ctx := context.Background()
+	db, mock := newMockDB(t)
+	mock.ExpectQuery(selPCAnchors).WithArgs("human", "h1").
+		WillReturnRows(sqlmock.NewRows([]string{"pc_scope_id"}).AddRow("pc-h1"))
+	item := pcArtifactItem{ScopeID: "pc-h1", Family: "prompt", ArtifactID: "d-1", Revision: 1}
+	body := strings.Repeat("a", 200) + " tailterm"
+	detail := item
+	detail.Content = json.RawMessage(`"` + body + `"`)
+	probe := &fakePCProbe{
+		pages: map[string][][]pcArtifactItem{"prompt": {{item}}},
+		items: map[string]*pcArtifactItem{"prompt/d-1": &detail},
+	}
+	x := &Indexer{DB: db, PC: probe, Log: testLog(), Now: func() time.Time { return testNow }}
+	built, _, err := x.pcProjection(ctx, ScopeHuman, "h1")
+	if err != nil {
+		t.Fatalf("pcProjection: %v", err)
+	}
+	if len(built) != 1 {
+		t.Fatalf("nodes = %v, want one", idsOfBuilt(built))
+	}
+	var meta nodeMeta
+	if err := json.Unmarshal([]byte(built[0].meta), &meta); err != nil {
+		t.Fatalf("unmarshal meta: %v", err)
+	}
+	if n := len([]rune(meta.Snippet)); n != 161 {
+		t.Errorf("snippet runes = %d, want 161 (160 + ellipsis)", n)
+	}
+	if !strings.HasSuffix(meta.Snippet, "…") {
+		t.Errorf("snippet = %q, want ellipsis suffix", meta.Snippet)
+	}
+	if strings.Contains(meta.Snippet, "tailterm") {
+		t.Errorf("snippet leaked the unbounded tail of the artifact body")
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("expectations: %v", err)

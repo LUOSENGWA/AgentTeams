@@ -630,7 +630,41 @@ func (ix *Indexer) pcProjection(ctx context.Context, kind ScopeKind, owner strin
 		if item.PublishedAt != nil {
 			updatedAt = item.PublishedAt.UTC()
 		}
-		m := nodeMeta{PcScopeID: pcScopeID, Family: si.family, ArtifactID: item.ArtifactID, Revision: item.Revision, Group: si.family, NodeScope: scopeID}
+		// The artifact collection listing omits content by contract. Fetch
+		// the current artifact detail so keyword search can match a bounded
+		// content snippet, the same way the ReMe projection indexes agent
+		// markdown snippets. A detail failure aborts the projection before
+		// the rewrite, preserving the previously indexed rows.
+		content := item.Content
+		if len(content) == 0 {
+			detail, err := ix.PC.Artifact(ctx, pcScopeID, si.family, item.ArtifactID)
+			if err != nil {
+				ix.logf("powercontext artifact detail failed; aborting projection",
+					"scope", scopeID, "family", si.family, "artifact", item.ArtifactID, "err", err)
+				return nil, nil, fmt.Errorf("knowledge/indexer: fetch powercontext artifact %s/%s: %w",
+					si.family, item.ArtifactID, err)
+			}
+			if detail == nil {
+				return nil, nil, fmt.Errorf("knowledge/indexer: fetch powercontext artifact %s/%s: empty response",
+					si.family, item.ArtifactID)
+			}
+			content = detail.Content
+		}
+		snippet := ""
+		if len(content) > 0 {
+			text, _, ok, err := renderPCContent(content)
+			if err != nil {
+				return nil, nil, fmt.Errorf("knowledge/indexer: render powercontext artifact %s/%s content: %w",
+					si.family, item.ArtifactID, err)
+			}
+			if ok {
+				snippet = snippetOf(Node{Content: text, Label: title})
+			}
+		}
+		m := nodeMeta{
+			PcScopeID: pcScopeID, Family: si.family, ArtifactID: item.ArtifactID,
+			Revision: item.Revision, Group: si.family, NodeScope: scopeID, Snippet: snippet,
+		}
 		metaJSON, _ := json.Marshal(m)
 		ref := &ContentRef{Kind: "pc", ScopeID: pcScopeID, Family: si.family, ArtifactID: item.ArtifactID}
 		if item.Revision > 0 {

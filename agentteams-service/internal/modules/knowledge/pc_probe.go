@@ -77,6 +77,26 @@ type pcArtifactPage struct {
 	NextCursor *string          `json:"next_cursor"`
 }
 
+// renderPCContent converts one artifact content object into the text form
+// used both by the content route and by the indexed search snippet. A JSON
+// string is served as its raw value; any other JSON value is served as
+// compact JSON. ok is false when the artifact carries no content object,
+// which is an honest empty body, not an error.
+func renderPCContent(raw json.RawMessage) (text, contentType string, ok bool, err error) {
+	if len(raw) == 0 {
+		return "", "", false, nil
+	}
+	var str string
+	if json.Unmarshal(raw, &str) == nil {
+		return str, "text/plain", true, nil
+	}
+	compact, err := json.Marshal(raw)
+	if err != nil {
+		return "", "", false, err
+	}
+	return string(compact), "application/json", true, nil
+}
+
 // pcAtomicMemoryRecord mirrors the powercontext AtomicMemoryRecord wire
 // shape of POST /v1/atomic-memory/list (fields the indexer consumes).
 type pcAtomicMemoryRecord struct {
