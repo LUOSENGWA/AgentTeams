@@ -94,11 +94,14 @@ fallback store exists.
 
 Known PowerContext limitations, kept as documented behavior:
 
-- No create-idempotency replay and no provenance persistence. The gateway
-  rejects a non-empty `Idempotency-Key` and any non-empty `provenance` with
-  `400 invalid_request` before touching the backend or outbox, instead of
-  accepting and dropping them. Platform-level idempotency/provenance storage
-  is a follow-up.
+- No provenance persistence. The gateway rejects a non-empty `provenance`
+  with `400 invalid_request` before touching the backend or outbox, instead
+  of accepting and dropping it. `Idempotency-Key` is honored on create:
+  PowerContext 1.5.2 has no entry-level create idempotency, so
+  `PCProxyBackend` keeps the (anchor, key) record in the service
+  `memory_idempotency` table (design 1412-02 §4.1). Same key + same payload
+  replays the first entry; same key + different payload is `409
+  idempotency_conflict`.
 - Forget keeps the PowerContext content revision (no platform +1 tombstone);
   restore targets the current content revision and returns the next one.
 - Export is sorted by artifact id (the PC list has no creation order) and caps
@@ -140,5 +143,5 @@ consumer owns its cursor.
   integration.
 - Outbox publisher/consumer delivery loop, export job runner, storage GC,
   promotion/grants business logic (their tables are reserved).
-- Platform-level create idempotency and provenance persistence.
+- Platform-level provenance persistence.
 - Live end-to-end verification against a running PowerContext stack.

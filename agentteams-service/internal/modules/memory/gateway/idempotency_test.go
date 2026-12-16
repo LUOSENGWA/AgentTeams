@@ -3,11 +3,14 @@ package gateway
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/httputil"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/memory"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/memory/meta"
 )
@@ -243,6 +246,76 @@ func TestPCProxyBackendIdempotencySemantics(t *testing.T) {
 	rec3, ok := st.record(in.ScopedKey())
 	if !ok || rec3.EntryID != e3.ID {
 		t.Fatalf("re-record = %+v ok=%v, want entry %s", rec3, ok, e3.ID)
+	}
+}
+
+// TestCreateIdempotencyReplayThroughGateway is the W1 HTTP gate for the PC
+// memory path: the gateway must forward Idempotency-Key to PCProxyBackend so
+// a retried create replays the first entry (no second artifact) and a
+// different payload under the same key is a 409 idempotency_conflict. Before
+// the gateway wiring fix this returned 400 invalid_request on the first call.
+func TestCreateIdempotencyReplayThroughGateway(t *testing.T) {
+	b, pc, st := newIdemSeamBackend(t)
+	out := &fakeOutbox{}
+	gw := newTestServerWithOutbox(t, b, allowedRegistry(), out)
+	headers := map[string]string{"Idempotency-Key": "w1-gateway-replay"}
+	path := Prefix + "/anchors/" + agentAnchor + "/entries"
+	body := `{"content_type":"fact","text":"payload A"}`
+
+	rec := serveRejectWithHeaders(t, gw, http.MethodPost, path, body, managerActor(), headers)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("first create status = %d, want 201 (%s)", rec.Code, rec.Body.String())
+	}
+	var e1 memory.Entry
+	if err := json.Unmarshal(rec.Body.Bytes(), &e1); err != nil {
+		t.Fatalf("decode first entry %q: %v", rec.Body.String(), err)
+	}
+	if e1.ID == "" {
+		t.Fatalf("first create returned an empty entry id: %s", rec.Body.String())
+	}
+
+	rec = serveRejectWithHeaders(t, gw, http.MethodPost, path, body, managerActor(), headers)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("replay status = %d, want 201 (%s)", rec.Code, rec.Body.String())
+	}
+	var e2 memory.Entry
+	if err := json.Unmarshal(rec.Body.Bytes(), &e2); err != nil {
+		t.Fatalf("decode replay entry %q: %v", rec.Body.String(), err)
+	}
+	if e2.ID != e1.ID {
+		t.Fatalf("replay entry = %s, want the first entry %s", e2.ID, e1.ID)
+	}
+	pc.mu.Lock()
+	artifacts := len(pc.artifacts)
+	pc.mu.Unlock()
+	if artifacts != 1 {
+		t.Fatalf("artifacts = %d after replay, want 1", artifacts)
+	}
+	key, err := memory.ParseIdempotencyKey("w1-gateway-replay")
+	if err != nil {
+		t.Fatalf("parse key: %v", err)
+	}
+	scopedKey := memory.NewEntry{
+		Anchor: memory.Anchor{Kind: memory.KindAgent, ID: "worker-1"}, IdempotencyKey: key,
+	}.ScopedKey()
+	if rec, ok := st.record(scopedKey); !ok || rec.EntryID != e1.ID {
+		t.Fatalf("idempotency record = %+v ok=%v, want entry %s", rec, ok, e1.ID)
+	}
+
+	rec = serveRejectWithHeaders(t, gw, http.MethodPost, path,
+		`{"content_type":"fact","text":"payload B"}`, managerActor(), headers)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("conflict status = %d, want 409 (%s)", rec.Code, rec.Body.String())
+	}
+	env := decodeEnvelope(t, rec)
+	if env["code"] != httputil.CodeIdempotencyConflict {
+		t.Fatalf("conflict code = %v, want %s", env["code"], httputil.CodeIdempotencyConflict)
+	}
+	pc.mu.Lock()
+	artifacts = len(pc.artifacts)
+	pc.mu.Unlock()
+	if artifacts != 1 {
+		t.Fatalf("artifacts = %d after conflict, want 1", artifacts)
 	}
 }
 

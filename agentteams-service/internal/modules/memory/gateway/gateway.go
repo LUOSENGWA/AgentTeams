@@ -353,12 +353,6 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 		writeBadRequest(w, "invalid Idempotency-Key")
 		return
 	}
-	// The PowerContext content backend has no create-idempotency replay.
-	// Reject a non-empty key instead of creating duplicates on retry.
-	if key.IsSet() {
-		writeBadRequest(w, "Idempotency-Key is not supported by the content backend")
-		return
-	}
 	if provenanceRequested(body.Provenance) {
 		writeBadRequest(w, "provenance is not supported by the content backend")
 		return
@@ -372,6 +366,7 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 		var createErr error
 		entry, createErr = s.cfg.Backend.Create(r.Context(), memory.NewEntry{
 			Anchor: anchor, ContentType: body.ContentType, Text: body.Text,
+			IdempotencyKey: key,
 		})
 		return createErr
 	}, func() entryFact {

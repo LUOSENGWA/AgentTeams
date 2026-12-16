@@ -37,35 +37,6 @@ func serveRejectWithHeaders(t *testing.T, gw *Server, method, path, body string,
 	return rec
 }
 
-// TestCreateRejectsIdempotencyKey pins the fail-closed contract: the
-// PowerContext content backend has no create-idempotency replay, so a
-// non-empty Idempotency-Key is rejected before any anchor registration,
-// backend call or outbox event instead of creating duplicates on retry.
-func TestCreateRejectsIdempotencyKey(t *testing.T) {
-	backend := &stubBackend{}
-	reg := newStubRegistry(nil)
-	out := &fakeOutbox{}
-	gw := newTestServerWithOutbox(t, backend, reg, out)
-
-	rec := serveRejectWithHeaders(t, gw, http.MethodPost, Prefix+"/anchors/agent:worker-1/entries",
-		`{"content_type":"fact","text":"hello"}`, managerActor(), map[string]string{"Idempotency-Key": "retry-1"})
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400 (%s)", rec.Code, rec.Body.String())
-	}
-	if env := decodeEnvelope(t, rec); env["code"] != httputil.CodeInvalidRequest {
-		t.Fatalf("code = %v, want %s", env["code"], httputil.CodeInvalidRequest)
-	}
-	if len(backend.calls) != 0 || backend.ensureCalls != 0 {
-		t.Fatalf("rejected create reached the backend: calls=%v ensureCalls=%d", backend.calls, backend.ensureCalls)
-	}
-	if len(out.events) != 0 {
-		t.Fatalf("rejected create emitted outbox events: %v", out.events)
-	}
-	if len(reg.rows) != 0 {
-		t.Fatalf("rejected create registered the anchor: %v", reg.rows)
-	}
-}
-
 // TestCreateRejectsProvenance pins the fail-closed contract for provenance:
 // the PowerContext backend does not persist it, so a non-empty provenance is
 // rejected before any write instead of being silently dropped.

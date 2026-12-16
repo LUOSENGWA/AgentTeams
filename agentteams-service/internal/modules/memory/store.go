@@ -46,9 +46,10 @@ import "context"
 //
 // Backends: the current production backend is gateway.PCProxyBackend, mapped
 // onto the PowerContext module proxy. There is no local SQLite content
-// profile in the service placement. The PowerContext backend does not
-// implement create-idempotency replay, and the HTTP gateway rejects non-empty
-// Idempotency-Key values with 400 instead of accepting them.
+// profile in the service placement. PowerContext itself has no entry-level
+// create idempotency, so PCProxyBackend keeps the (anchor, key) record in the
+// service meta store and the HTTP gateway forwards non-empty
+// Idempotency-Key values on create.
 type Store interface {
 	// Create stores a new entry under in.Anchor and returns it at
 	// revision 1.
