@@ -9,10 +9,11 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/memory/meta"
 )
 
-// Memory outbox event types (0006-memory-outbox.sql). The gateway emits one
+// Memory outbox event types (0035-memory-outbox.sql). The gateway emits one
 // event per successful content write; restore is an update of the tombstoned
-// entry, so it uses memory.entry.updated. Promotion is the 1412 §5.3
-// explicit act, so it gets its own event type (design event list).
+// entry, so it uses memory.entry.updated. An idempotent create replay is not
+// a new write and emits nothing. Promotion is the 1412 §5.3 explicit act, so
+// it gets its own event type (design event list).
 const (
 	EventEntryCreated     = "memory.entry.created"
 	EventEntryUpdated     = "memory.entry.updated"
@@ -51,6 +52,12 @@ type OutboxStore interface {
 	// every anchor (privileged caller); a non-nil allowed restricts the
 	// result to those anchors (an empty list yields no rows).
 	EventsSince(ctx context.Context, since int64, limit int, allowed []memory.Anchor) ([]meta.Event, error)
+	// EventsRetentionBoundary returns the seq of the (window+1)-th newest
+	// retained row visible to allowed, or 0 when at most window rows are
+	// retained. A cursor since < boundary would skip more than window
+	// retained events. Row-based, so sparse seq gaps never inflate the
+	// window.
+	EventsRetentionBoundary(ctx context.Context, window int64, allowed []memory.Anchor) (int64, error)
 	// MaxSeq returns the highest outbox seq (0 when the outbox is empty).
 	MaxSeq(ctx context.Context) (int64, error)
 	// MarkPublished stamps published_at on a still-pending row only.
@@ -79,6 +86,10 @@ func (ad *outboxAdapter) PendingEvents(ctx context.Context, limit int) ([]meta.E
 
 func (ad *outboxAdapter) EventsSince(ctx context.Context, since int64, limit int, allowed []memory.Anchor) ([]meta.Event, error) {
 	return ad.store.EventsSince(ctx, since, limit, allowed)
+}
+
+func (ad *outboxAdapter) EventsRetentionBoundary(ctx context.Context, window int64, allowed []memory.Anchor) (int64, error) {
+	return ad.store.EventsRetentionBoundary(ctx, window, allowed)
 }
 
 func (ad *outboxAdapter) MaxSeq(ctx context.Context) (int64, error) {
@@ -132,10 +143,23 @@ type entryFact struct {
 // Tx callback, so a PC failure rolls the transaction back and appends
 // nothing. Only committed facts are emitted.
 func (s *Server) writeWithEvent(ctx context.Context, a memory.Anchor, scope, eventType string, op func() error, fact func() entryFact) error {
+	return s.writeWithEventIf(ctx, a, scope, eventType, op, fact, nil)
+}
+
+// writeWithEventIf is writeWithEvent with an event gate evaluated after a
+// successful op. A false gate means the op did not produce a new fact (the
+// create path passes false for an idempotent replay): nothing is appended and
+// the on-write hook does not fire. A nil gate always emits.
+func (s *Server) writeWithEventIf(ctx context.Context, a memory.Anchor, scope, eventType string, op func() error, fact func() entryFact, emit func() bool) error {
+	emitted := false
 	err := s.cfg.Meta.Tx(ctx, func(tx OutboxTx) error {
 		if err := op(); err != nil {
 			return err
 		}
+		if emit != nil && !emit() {
+			return nil
+		}
+		emitted = true
 		f := fact()
 		now := time.Now().UTC()
 		payload, err := json.Marshal(entryEventPayload{
@@ -159,7 +183,7 @@ func (s *Server) writeWithEvent(ctx context.Context, a memory.Anchor, scope, eve
 		})
 		return err
 	})
-	if err == nil {
+	if err == nil && emitted {
 		s.noteWrite(a)
 	}
 	return err

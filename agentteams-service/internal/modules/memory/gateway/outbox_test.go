@@ -93,6 +93,35 @@ func (f *fakeOutbox) MaxSeq(_ context.Context) (int64, error) {
 	return f.events[len(f.events)-1].Seq, nil
 }
 
+// EventsRetentionBoundary mirrors the SQL implementation: filter to the
+// allowed anchors, then return the (window+1)-th newest row's seq (0 when
+// at most window rows are visible).
+func (f *fakeOutbox) EventsRetentionBoundary(_ context.Context, window int64, allowed []memory.Anchor) (int64, error) {
+	if f.err != nil {
+		return 0, f.err
+	}
+	visible := make([]meta.Event, 0, len(f.events))
+	for _, e := range f.events {
+		if allowed != nil {
+			match := false
+			for _, a := range allowed {
+				if e.Anchor == a {
+					match = true
+					break
+				}
+			}
+			if !match {
+				continue
+			}
+		}
+		visible = append(visible, e)
+	}
+	if window < 0 || int64(len(visible)) <= window {
+		return 0, nil
+	}
+	return visible[len(visible)-int(window)-1].Seq, nil
+}
+
 // PendingEvents returns unpublished rows in stored (seq) order.
 func (f *fakeOutbox) PendingEvents(_ context.Context, limit int) ([]meta.Event, error) {
 	if f.err != nil {

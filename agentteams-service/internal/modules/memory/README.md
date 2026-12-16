@@ -118,14 +118,23 @@ failure rolls the transaction back and appends nothing. Event:
 memory.entry.created, memory.entry.updated, memory.entry.deleted }` (restore
 is an update of the tombstoned entry), payload = compact JSON change fact
 (event type, entry id, resulting revision/etag, timestamp, scope id) — no
-content, no secrets.
+content, no secrets. An idempotent create replay (same `Idempotency-Key` and
+payload returning the first entry) or an idempotency conflict is not a new
+write and appends no event; the backend reports the replay through
+`CreateWithResult`.
 
 `GET /internal/v1/modules/memory/events?after_seq=N&limit=M` (internal mux,
 same shared-bearer + claims gating as the mfgraph events endpoint) is a
 read-only cursor over `memory_outbox.seq` ascending: default limit 20, cap 200,
 `next_after_seq` = last returned seq (unchanged cursor on an empty page). It is
 mounted only when the ops pool is wired. The handler never mutates state — the
-consumer owns its cursor.
+consumer owns its cursor. The retention window (`EventsRetentionWindow`,
+default 10000) is a count of retained event rows, not a numeric seq span: a
+cursor that would skip more than the window of events visible to the caller
+answers 410 with the seq to re-list from. This keeps sparse auto_increment
+seq jumps (for example OceanBase's `auto_increment_cache_size`) from
+misclassifying retained rows as pruned; the boundary is scoped to an L2
+caller's authorized anchors.
 
 ## Configuration
 

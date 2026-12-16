@@ -267,6 +267,15 @@ type Store interface {
 	// anchor (privileged caller); a non-nil allowed restricts the result to
 	// those anchors (an empty list yields no rows).
 	EventsSince(ctx context.Context, since int64, limit int, allowed []memory.Anchor) ([]Event, error)
+	// EventsRetentionBoundary returns the retained-window boundary for the
+	// rows visible to allowed (nil = every anchor; a non-nil allowed list
+	// restricts the count to those anchors): the seq of the (window+1)-th
+	// newest retained row, or 0 when fewer than window+1 rows exist. A cursor
+	// older than this boundary (since < boundary) would skip more than window
+	// retained events. The boundary is computed from event rows, never from
+	// max_seq arithmetic, so sparse auto_increment gaps (for example
+	// OceanBase's auto_increment_cache_size) do not consume the window.
+	EventsRetentionBoundary(ctx context.Context, window int64, allowed []memory.Anchor) (int64, error)
 	// MaxSeq returns the highest outbox seq (0 when the outbox is empty).
 	MaxSeq(ctx context.Context) (int64, error)
 	// MarkPublished stamps published_at on a still-pending row only

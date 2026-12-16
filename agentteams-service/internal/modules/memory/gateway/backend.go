@@ -106,6 +106,16 @@ type pcModuleManifest struct {
 	DBSchema        string `json:"db_schema"`
 }
 
+// CreateResult is the outcome of CreateWithResult: the entry plus whether
+// this call replayed an entry created earlier (an idempotency-key hit with
+// the same payload, including the concurrent-create race loser resolving to
+// the winner's entry) instead of creating a new one. A replay must not emit
+// a second per-create outbox event.
+type CreateResult struct {
+	Entry    memory.Entry
+	Replayed bool
+}
+
 // Backend is the content seam of the gateway. Content authority is the
 // PowerContext module; implementations report their honest state through
 // Status, register the anchor's PC scope on first write (EnsureScope) and
@@ -113,6 +123,12 @@ type pcModuleManifest struct {
 // source-read primitives used by the promotion flow.
 type Backend interface {
 	memory.Store
+	// CreateWithResult performs Create and reports whether the returned
+	// entry was an idempotent replay of an earlier create (Replayed)
+	// rather than a new entry created by this call. It keeps the
+	// memory.Store Create contract intact: Create is equivalent to
+	// ignoring the flag.
+	CreateWithResult(ctx context.Context, in memory.NewEntry) (CreateResult, error)
 	Status(ctx context.Context) BackendStatus
 	EnsureScope(ctx context.Context, a memory.Anchor) (string, error)
 	// Contribute captures one immutable content source in the named PC
@@ -152,6 +168,10 @@ func (b *UnwiredBackend) EnsureScope(context.Context, memory.Anchor) (string, er
 
 func (b *UnwiredBackend) Create(context.Context, memory.NewEntry) (memory.Entry, error) {
 	return memory.Entry{}, ErrBackendUnwired
+}
+
+func (b *UnwiredBackend) CreateWithResult(context.Context, memory.NewEntry) (CreateResult, error) {
+	return CreateResult{}, ErrBackendUnwired
 }
 
 func (b *UnwiredBackend) Replace(context.Context, memory.Anchor, string, uint64, memory.Patch) (memory.Entry, error) {
@@ -732,10 +752,17 @@ func (b *PCProxyBackend) mapSourceStatus(status int, op string) error {
 	}
 }
 
+// Create keeps the memory.Store contract; CreateWithResult adds the
+// idempotency replay signal the gateway needs to suppress duplicate events.
 func (b *PCProxyBackend) Create(ctx context.Context, in memory.NewEntry) (memory.Entry, error) {
+	res, err := b.CreateWithResult(ctx, in)
+	return res.Entry, err
+}
+
+func (b *PCProxyBackend) CreateWithResult(ctx context.Context, in memory.NewEntry) (CreateResult, error) {
 	scope, err := b.scope(ctx, in.Anchor)
 	if err != nil {
-		return memory.Entry{}, err
+		return CreateResult{}, err
 	}
 	// W1 idempotency (Store contract): the (anchor, key) record lives in
 	// the service mem schema, not in PC (PC has no entry-level idempotency
@@ -747,7 +774,7 @@ func (b *PCProxyBackend) Create(ctx context.Context, in memory.NewEntry) (memory
 		rec, ok, lerr := b.cfg.Idem.LookupIdempotency(ctx, scopedKey)
 		switch {
 		case lerr != nil:
-			return memory.Entry{}, fmt.Errorf("%w: idempotency lookup: %v", ErrUpstreamUnavailable, lerr)
+			return CreateResult{}, fmt.Errorf("%w: idempotency lookup: %v", ErrUpstreamUnavailable, lerr)
 		case ok && rec.PayloadHash == memory.PayloadHash(in):
 			rev, _, gerr := b.getArtifact(ctx, scope, rec.EntryID)
 			if gerr != nil {
@@ -758,15 +785,15 @@ func (b *PCProxyBackend) Create(ctx context.Context, in memory.NewEntry) (memory
 					_ = b.cfg.Idem.DeleteIdempotency(ctx, in.Anchor, rec.EntryID)
 					break
 				}
-				return memory.Entry{}, gerr
+				return CreateResult{}, gerr
 			}
-			return entryOf(in.Anchor, rev), nil
+			return CreateResult{Entry: entryOf(in.Anchor, rev), Replayed: true}, nil
 		case ok:
 			rev, _, gerr := b.getArtifact(ctx, scope, rec.EntryID)
 			if gerr != nil && !errors.Is(gerr, memory.ErrNotFound) {
-				return memory.Entry{}, gerr
+				return CreateResult{}, gerr
 			}
-			return memory.Entry{}, &memory.ErrIdempotencyConflict{Existing: entryOf(in.Anchor, rev)}
+			return CreateResult{}, &memory.ErrIdempotencyConflict{Existing: entryOf(in.Anchor, rev)}
 		}
 	}
 	payload := map[string]any{
@@ -775,14 +802,14 @@ func (b *PCProxyBackend) Create(ctx context.Context, in memory.NewEntry) (memory
 	}
 	status, _, raw, err := b.do(ctx, http.MethodPost, b.artifactsPath(scope), payload, nil)
 	if err != nil {
-		return memory.Entry{}, err
+		return CreateResult{}, err
 	}
 	if status < 200 || status >= 300 {
-		return memory.Entry{}, b.statusError(ctx, in.Anchor, scope, "", status, "artifact create")
+		return CreateResult{}, b.statusError(ctx, in.Anchor, scope, "", status, "artifact create")
 	}
 	var created artifactCreated
 	if err := json.Unmarshal(raw, &created); err != nil || created.ArtifactID == "" {
-		return memory.Entry{}, fmt.Errorf("%w: artifact create body", ErrUpstreamUnavailable)
+		return CreateResult{}, fmt.Errorf("%w: artifact create body", ErrUpstreamUnavailable)
 	}
 	if scopedKey != "" && b.cfg.Idem != nil {
 		if rerr := b.cfg.Idem.RecordIdempotency(ctx, scopedKey, in.Anchor, created.ArtifactID, memory.PayloadHash(in)); rerr != nil {
@@ -794,24 +821,24 @@ func (b *PCProxyBackend) Create(ctx context.Context, in memory.NewEntry) (memory
 				_ = b.Forget(ctx, in.Anchor, created.ArtifactID, 1)
 				if wok && wrec.PayloadHash == memory.PayloadHash(in) {
 					if rev, _, gerr := b.getArtifact(ctx, scope, wrec.EntryID); gerr == nil {
-						return entryOf(in.Anchor, rev), nil
+						return CreateResult{Entry: entryOf(in.Anchor, rev), Replayed: true}, nil
 					}
 				}
 				if wok {
 					if rev, _, gerr := b.getArtifact(ctx, scope, wrec.EntryID); gerr == nil {
-						return memory.Entry{}, &memory.ErrIdempotencyConflict{Existing: entryOf(in.Anchor, rev)}
+						return CreateResult{}, &memory.ErrIdempotencyConflict{Existing: entryOf(in.Anchor, rev)}
 					}
 				}
-				return memory.Entry{}, fmt.Errorf("%w: idempotency race: %v", ErrUpstreamUnavailable, rerr)
+				return CreateResult{}, fmt.Errorf("%w: idempotency race: %v", ErrUpstreamUnavailable, rerr)
 			}
-			return memory.Entry{}, fmt.Errorf("%w: idempotency record: %v", ErrUpstreamUnavailable, rerr)
+			return CreateResult{}, fmt.Errorf("%w: idempotency record: %v", ErrUpstreamUnavailable, rerr)
 		}
 	}
 	rev, _, err := b.getArtifact(ctx, scope, created.ArtifactID)
 	if err != nil {
-		return memory.Entry{}, err
+		return CreateResult{}, err
 	}
-	return entryOf(in.Anchor, rev), nil
+	return CreateResult{Entry: entryOf(in.Anchor, rev)}, nil
 }
 
 func (b *PCProxyBackend) Replace(ctx context.Context, a memory.Anchor, id string, ifRevision uint64, patch memory.Patch) (memory.Entry, error) {

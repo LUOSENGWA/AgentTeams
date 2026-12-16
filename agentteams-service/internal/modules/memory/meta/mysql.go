@@ -160,6 +160,42 @@ func (s *MySQL) EventsSince(ctx context.Context, since int64, limit int, allowed
 	return scanEvents(rows)
 }
 
+// EventsRetentionBoundary returns the seq of the (window+1)-th newest
+// retained row visible to allowed, or 0 when the scope has at most window
+// rows. Counting rows (not subtracting seq numbers) keeps sparse
+// auto_increment gaps from misclassifying cursors as beyond retention.
+func (s *MySQL) EventsRetentionBoundary(ctx context.Context, window int64, allowed []memory.Anchor) (int64, error) {
+	if window < 0 {
+		window = 0
+	}
+	if allowed != nil && len(allowed) == 0 {
+		return 0, nil
+	}
+	q := `SELECT seq FROM memory_outbox`
+	var args []any
+	if len(allowed) > 0 {
+		q += ` WHERE `
+		for i, a := range allowed {
+			if i > 0 {
+				q += ` OR `
+			}
+			q += `(anchor_type = ? AND anchor_id = ?)`
+			args = append(args, string(a.Kind), a.ID)
+		}
+	}
+	q += ` ORDER BY seq DESC LIMIT 1 OFFSET ?`
+	args = append(args, window)
+	var seq int64
+	err := s.DB.QueryRowContext(ctx, q, args...).Scan(&seq)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("memory/meta: events retention boundary: %w", err)
+	}
+	return seq, nil
+}
+
 // MaxSeq returns the highest outbox seq (0 when the outbox is empty).
 func (s *MySQL) MaxSeq(ctx context.Context) (int64, error) {
 	var n int64

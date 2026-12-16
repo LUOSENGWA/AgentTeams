@@ -49,9 +49,11 @@ type Config struct {
 	ClaimsSecret         string
 	ClaimsSecretPrevious string
 	Now                  func() time.Time
-	// EventsRetentionWindow is the number of outbox seqs kept readable by
-	// the events cursor (design §4.4: beyond the window -> 410, re-list).
-	// <= 0 means DefaultEventsRetentionWindow.
+	// EventsRetentionWindow is the number of most recent outbox events kept
+	// readable by the events cursor (design §4.4: beyond the window -> 410,
+	// re-list). It is a count of retained rows, not a numeric seq span, so
+	// sparse auto_increment gaps do not consume the window. <= 0 means
+	// DefaultEventsRetentionWindow.
 	EventsRetentionWindow int64
 	// ExportJobs is the async export-job store seam (design §4.1 L196 +
 	// §4.4 L227). Nil disables the export face: POST export answers an
@@ -361,23 +363,23 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var entry memory.Entry
-	err = s.writeWithEvent(r.Context(), anchor, scope, EventEntryCreated, func() error {
+	var created CreateResult
+	err = s.writeWithEventIf(r.Context(), anchor, scope, EventEntryCreated, func() error {
 		var createErr error
-		entry, createErr = s.cfg.Backend.Create(r.Context(), memory.NewEntry{
+		created, createErr = s.cfg.Backend.CreateWithResult(r.Context(), memory.NewEntry{
 			Anchor: anchor, ContentType: body.ContentType, Text: body.Text,
 			IdempotencyKey: key,
 		})
 		return createErr
 	}, func() entryFact {
-		return entryFact{id: entry.ID, revision: entry.Revision, etag: entry.ETag}
-	})
+		return entryFact{id: created.Entry.ID, revision: created.Entry.Revision, etag: created.Entry.ETag}
+	}, func() bool { return !created.Replayed })
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
-	w.Header().Set("ETag", entry.ETag)
-	httputil.WriteJSON(w, http.StatusCreated, entry)
+	w.Header().Set("ETag", created.Entry.ETag)
+	httputil.WriteJSON(w, http.StatusCreated, created.Entry)
 }
 
 func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
@@ -780,9 +782,12 @@ func (s *Server) handlePromote(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// DefaultEventsRetentionWindow is the v1 outbox cursor retention: seqs more
-// than this many below max_seq answer 410 (design §4.4 "超出保留窗口返回
-// 410，重列"). The design fixes no value.
+// DefaultEventsRetentionWindow is the v1 outbox cursor retention: a cursor
+// that would skip more than this many retained events answers 410 (design
+// §4.4 "超出保留窗口返回 410，重列"). The boundary is computed from event
+// rows, not max_seq arithmetic, so sparse seq jumps (OceanBase
+// auto_increment cache) never misclassify a cursor. The design fixes no
+// value.
 const DefaultEventsRetentionWindow = 10000
 
 // handleEvents serves the design §4.4 outbox cursor face (SSE/轮询共用):
@@ -793,8 +798,10 @@ const DefaultEventsRetentionWindow = 10000
 // L1 callers read every row; L2 callers read only rows whose anchor their
 // claims authorize (W1 isolation: rows carry anchor_type/anchor_id, so an
 // unscoped stream would leak who wrote what). Payloads stay change facts —
-// ids/versions/summaries, never full text or credentials. A cursor that has
-// fallen out of the retention window returns 410 with a re-list hint.
+// ids/versions/summaries, never full text or credentials. A cursor that would
+// skip more than the retention window's retained events (judged from event
+// rows, scoped to the caller's authorized anchors, never from sparse seq
+// arithmetic) returns 410 with a re-list hint.
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	since, ok := parseEventsInt(r.URL.Query().Get("since"), 0)
@@ -814,22 +821,22 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	if window <= 0 {
 		window = DefaultEventsRetentionWindow
 	}
-	maxSeq, err := s.cfg.Meta.MaxSeq(ctx)
+	actor := ActorFromContext(ctx)
+	visible, all := actor.AuthorizedAnchors()
+	var filter []memory.Anchor
+	if !all {
+		filter = visible
+	}
+	boundary, err := s.cfg.Meta.EventsRetentionBoundary(ctx, window, filter)
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
-	if maxSeq-since > window {
+	if since < boundary {
 		httputil.WriteError(w, http.StatusGone, httputil.CodeGone,
-			fmt.Sprintf("since=%d is beyond the retention window (max_seq=%d, window=%d); re-list from seq=%d",
-				since, maxSeq, window, maxSeq-window))
+			fmt.Sprintf("since=%d is beyond the retention window (retained boundary seq=%d, window=%d events); re-list from seq=%d",
+				since, boundary, window, boundary))
 		return
-	}
-	actor := ActorFromContext(ctx)
-	_, all := actor.AuthorizedAnchors()
-	var filter []memory.Anchor
-	if !all {
-		filter, _ = actor.AuthorizedAnchors()
 	}
 	// limit is capped at MaxEventsLimit (200), so the int narrowing is exact.
 	events, err := s.cfg.Meta.EventsSince(ctx, since, int(limit), filter)

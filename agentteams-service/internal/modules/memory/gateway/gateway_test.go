@@ -55,6 +55,9 @@ type stubBackend struct {
 	getErr        error
 	gotEntry      memory.Entry
 	searchQueries []memory.SearchQuery
+
+	// CreateWithResult replay signal (idempotent replay emits no outbox event).
+	createReplay bool
 }
 
 func (b *stubBackend) Create(_ context.Context, in memory.NewEntry) (memory.Entry, error) {
@@ -67,6 +70,14 @@ func (b *stubBackend) Create(_ context.Context, in memory.NewEntry) (memory.Entr
 		e = memory.Entry{ID: "e1", Anchor: in.Anchor, ContentType: in.ContentType, Text: in.Text, Revision: 1, ETag: "etag-1"}
 	}
 	return e, nil
+}
+
+func (b *stubBackend) CreateWithResult(ctx context.Context, in memory.NewEntry) (CreateResult, error) {
+	e, err := b.Create(ctx, in)
+	if err != nil {
+		return CreateResult{}, err
+	}
+	return CreateResult{Entry: e, Replayed: b.createReplay}, nil
 }
 
 func (b *stubBackend) Replace(_ context.Context, a memory.Anchor, id string, _ uint64, _ memory.Patch) (memory.Entry, error) {

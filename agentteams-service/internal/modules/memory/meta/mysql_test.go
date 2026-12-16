@@ -521,6 +521,68 @@ func TestEventsSinceEmptyAllowListNoRows(t *testing.T) {
 	}
 }
 
+func TestEventsRetentionBoundaryGlobal(t *testing.T) {
+	store, mock := testStore(t)
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT seq FROM memory_outbox ORDER BY seq DESC LIMIT 1 OFFSET ?")).
+		WithArgs(int64(5)).
+		WillReturnRows(sqlmock.NewRows([]string{"seq"}).AddRow(int64(1000001)))
+	boundary, err := store.EventsRetentionBoundary(context.Background(), 5, nil)
+	if err != nil {
+		t.Fatalf("retention boundary: %v", err)
+	}
+	if boundary != 1000001 {
+		t.Fatalf("boundary = %d, want 1000001", boundary)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEventsRetentionBoundaryAnchorFilter(t *testing.T) {
+	store, mock := testStore(t)
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT seq FROM memory_outbox WHERE (anchor_type = ? AND anchor_id = ?) OR (anchor_type = ? AND anchor_id = ?) ORDER BY seq DESC LIMIT 1 OFFSET ?")).
+		WithArgs("team", "t-1", "project", "p-1", int64(10)).
+		WillReturnRows(sqlmock.NewRows([]string{"seq"}).AddRow(int64(7)))
+	boundary, err := store.EventsRetentionBoundary(context.Background(), 10, []memory.Anchor{
+		{Kind: memory.KindTeam, ID: "t-1"},
+		{Kind: memory.KindProject, ID: "p-1"},
+	})
+	if err != nil {
+		t.Fatalf("retention boundary: %v", err)
+	}
+	if boundary != 7 {
+		t.Fatalf("boundary = %d, want 7", boundary)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEventsRetentionBoundaryNoRowsIsZero(t *testing.T) {
+	store, mock := testStore(t)
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT seq FROM memory_outbox ORDER BY seq DESC LIMIT 1 OFFSET ?")).
+		WithArgs(int64(10)).
+		WillReturnError(sql.ErrNoRows)
+	boundary, err := store.EventsRetentionBoundary(context.Background(), 10, nil)
+	if err != nil {
+		t.Fatalf("retention boundary: %v", err)
+	}
+	if boundary != 0 {
+		t.Fatalf("boundary = %d, want 0", boundary)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEventsRetentionBoundaryEmptyAllowListNoQuery(t *testing.T) {
+	store, _ := testStore(t)
+	boundary, err := store.EventsRetentionBoundary(context.Background(), 10, []memory.Anchor{})
+	if err != nil || boundary != 0 {
+		t.Fatalf("boundary = %d, err = %v, want 0 and no query", boundary, err)
+	}
+}
+
 func TestMaxSeq(t *testing.T) {
 	store, mock := testStore(t)
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT COALESCE(MAX(seq), 0) FROM memory_outbox")).

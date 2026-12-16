@@ -99,6 +99,10 @@ func (s *fakeIdemStore) EventsSince(context.Context, int64, int, []memory.Anchor
 
 func (s *fakeIdemStore) MaxSeq(context.Context) (int64, error) { return 0, nil }
 
+func (s *fakeIdemStore) EventsRetentionBoundary(context.Context, int64, []memory.Anchor) (int64, error) {
+	return 0, nil
+}
+
 func (s *fakeIdemStore) MarkPublished(context.Context, int64, time.Time) error {
 	return nil
 }
@@ -319,6 +323,168 @@ func TestCreateIdempotencyReplayThroughGateway(t *testing.T) {
 	}
 }
 
+// TestCreateIdempotencyReplayEmitsOneEvent pins the outbox side of the
+// create-idempotency contract: a genuine first create emits exactly one
+// memory.entry.created, an idempotent replay and an idempotency conflict emit
+// none, and a later real create/replace still emits its own event.
+func TestCreateIdempotencyReplayEmitsOneEvent(t *testing.T) {
+	b, _, _ := newIdemSeamBackend(t)
+	out := &fakeOutbox{}
+	gw := newTestServerWithOutbox(t, b, allowedRegistry(), out)
+	headers := map[string]string{"Idempotency-Key": "w1-gateway-event-once"}
+	path := Prefix + "/anchors/" + agentAnchor + "/entries"
+	body := `{"content_type":"fact","text":"payload A"}`
+
+	rec := serveRejectWithHeaders(t, gw, http.MethodPost, path, body, managerActor(), headers)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("first create status = %d, want 201 (%s)", rec.Code, rec.Body.String())
+	}
+	var e1 memory.Entry
+	if err := json.Unmarshal(rec.Body.Bytes(), &e1); err != nil {
+		t.Fatalf("decode first entry: %v", err)
+	}
+	if len(out.events) != 1 || out.events[0].EventType != EventEntryCreated || out.events[0].AggregateID != e1.ID {
+		t.Fatalf("events after first create = %+v, want exactly one create for %s", out.events, e1.ID)
+	}
+
+	rec = serveRejectWithHeaders(t, gw, http.MethodPost, path, body, managerActor(), headers)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("replay status = %d, want 201 (%s)", rec.Code, rec.Body.String())
+	}
+	var e2 memory.Entry
+	if err := json.Unmarshal(rec.Body.Bytes(), &e2); err != nil {
+		t.Fatalf("decode replay entry: %v", err)
+	}
+	if e2.ID != e1.ID {
+		t.Fatalf("replay entry = %s, want %s", e2.ID, e1.ID)
+	}
+	if len(out.events) != 1 {
+		t.Fatalf("events after replay = %d, want still 1: %+v", len(out.events), out.events)
+	}
+
+	rec = serveRejectWithHeaders(t, gw, http.MethodPost, path,
+		`{"content_type":"fact","text":"payload B"}`, managerActor(), headers)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("conflict status = %d, want 409 (%s)", rec.Code, rec.Body.String())
+	}
+	if len(out.events) != 1 {
+		t.Fatalf("events after conflict = %d, want still 1: %+v", len(out.events), out.events)
+	}
+
+	// A genuine create under a new key still emits exactly one event.
+	headers2 := map[string]string{"Idempotency-Key": "w1-gateway-event-once-2"}
+	rec = serveRejectWithHeaders(t, gw, http.MethodPost, path,
+		`{"content_type":"fact","text":"payload C"}`, managerActor(), headers2)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("second create status = %d, want 201 (%s)", rec.Code, rec.Body.String())
+	}
+	var e3 memory.Entry
+	if err := json.Unmarshal(rec.Body.Bytes(), &e3); err != nil {
+		t.Fatalf("decode second entry: %v", err)
+	}
+	if len(out.events) != 2 || out.events[1].EventType != EventEntryCreated || out.events[1].AggregateID != e3.ID {
+		t.Fatalf("events after second create = %+v, want a second create for %s", out.events, e3.ID)
+	}
+
+	// Replace remains one memory.entry.updated event.
+	rec = serveRejectWithHeaders(t, gw, http.MethodPut, path+"/"+e1.ID, `{"text":"payload A v2"}`, managerActor(),
+		map[string]string{"If-Match": memory.ETagForRevision(1)})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("replace status = %d, want 200 (%s)", rec.Code, rec.Body.String())
+	}
+	if len(out.events) != 3 || out.events[2].EventType != EventEntryUpdated || out.events[2].AggregateID != e1.ID {
+		t.Fatalf("events after replace = %+v, want one update for %s", out.events, e1.ID)
+	}
+}
+
+// TestPCProxyBackendCreateWithResultReplaySignal is the backend-level gate
+// for the replay signal: a first create reports Replayed=false, an
+// idempotent replay reports true (and returns the first entry), an
+// idempotency conflict is an error, and a recreate after the key was
+// forgotten (or the entry forgotten) is a fresh, non-replayed create.
+func TestPCProxyBackendCreateWithResultReplaySignal(t *testing.T) {
+	b, _, st := newIdemSeamBackend(t)
+	ctx := context.Background()
+	anchor := memory.Anchor{Kind: memory.KindAgent, ID: "worker-1"}
+	key, err := memory.ParseIdempotencyKey("w1-replay-signal")
+	if err != nil {
+		t.Fatalf("parse key: %v", err)
+	}
+	in := memory.NewEntry{Anchor: anchor, ContentType: "fact", Text: "payload A", IdempotencyKey: key}
+
+	first, err := b.CreateWithResult(ctx, in)
+	if err != nil {
+		t.Fatalf("first create: %v", err)
+	}
+	if first.Replayed {
+		t.Fatalf("first create reported Replayed=true (entry %s)", first.Entry.ID)
+	}
+	replay, err := b.CreateWithResult(ctx, in)
+	if err != nil {
+		t.Fatalf("replay: %v", err)
+	}
+	if !replay.Replayed {
+		t.Fatalf("replay reported Replayed=false (entry %s)", replay.Entry.ID)
+	}
+	if replay.Entry.ID != first.Entry.ID {
+		t.Fatalf("replay entry = %s, want %s", replay.Entry.ID, first.Entry.ID)
+	}
+
+	inB := in
+	inB.Text = "payload B"
+	if _, err := b.CreateWithResult(ctx, inB); !memory.IsIdempotencyConflict(err) {
+		t.Fatalf("conflict err = %v, want idempotency conflict", err)
+	}
+
+	if err := b.Forget(ctx, anchor, first.Entry.ID, first.Entry.Revision); err != nil {
+		t.Fatalf("forget: %v", err)
+	}
+	if _, ok := st.record(in.ScopedKey()); ok {
+		t.Fatalf("idempotency record survived forget; the key must be unknown again")
+	}
+	recreated, err := b.CreateWithResult(ctx, in)
+	if err != nil {
+		t.Fatalf("recreate after forget: %v", err)
+	}
+	if recreated.Replayed {
+		t.Fatalf("recreate after forget reported Replayed=true (entry %s)", recreated.Entry.ID)
+	}
+	if recreated.Entry.ID == first.Entry.ID {
+		t.Fatalf("recreate after forget reused entry %s", first.Entry.ID)
+	}
+}
+
+// TestCreateWithResultReplaySkipsEventAndHook isolates the gateway's use of
+// the replay signal: a backend create that reports Replayed=true still
+// answers 201 with the existing entry, but appends no outbox event and does
+// not fire the on-write (KB dirty) hook.
+func TestCreateWithResultReplaySkipsEventAndHook(t *testing.T) {
+	out := &fakeOutbox{}
+	var writes int
+	gw, err := New(Config{
+		Backend: &stubBackend{createReplay: true}, Registry: allowedRegistry(), Meta: out,
+		BearerToken: testBearer, ClaimsSecret: testSecret,
+		Now:     func() time.Time { return testNow },
+		OnWrite: func(memory.Anchor) { writes++ },
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	rec := serveRejectWithHeaders(t, gw, http.MethodPost,
+		Prefix+"/anchors/"+agentAnchor+"/entries",
+		`{"content_type":"fact","text":"hello"}`, managerActor(),
+		map[string]string{"Idempotency-Key": "stub-replay"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("replay status = %d, want 201 (%s)", rec.Code, rec.Body.String())
+	}
+	if len(out.events) != 0 {
+		t.Fatalf("replay emitted events: %+v", out.events)
+	}
+	if writes != 0 {
+		t.Fatalf("replay fired OnWrite %d times", writes)
+	}
+}
+
 // TestPCProxyBackendIdempotencyRaceLoser covers the concurrent-create race:
 // our pre-create lookup misses (the winner's row is not visible yet), our
 // artifact create lands in PC, and the record insert then loses. Same
@@ -346,9 +512,13 @@ func TestPCProxyBackendIdempotencyRaceLoser(t *testing.T) {
 	st.hideLookups = 1 // pre-create lookup misses; the recovery lookup sees the winner
 	st.mu.Unlock()
 
-	e, err := b.Create(ctx, in)
+	res, err := b.CreateWithResult(ctx, in)
 	if err != nil {
 		t.Fatalf("race-lose same payload: %v", err)
+	}
+	e := res.Entry
+	if !res.Replayed {
+		t.Fatalf("race-lose same payload reported Replayed=false (entry %s)", e.ID)
 	}
 	if e.ID != "art_winner" {
 		t.Fatalf("race-lose returned entry %s, want the winner", e.ID)

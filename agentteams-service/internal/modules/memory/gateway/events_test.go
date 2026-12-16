@@ -199,6 +199,167 @@ func TestEventsFace410BeyondWindow(t *testing.T) {
 	}
 }
 
+// TestEventsFaceSparseSeqJumpKeepsRetainedCursor reproduces the live
+// OceanBase auto_increment jump (all rows retained, seq 1..69 then
+// 1000001/1000002): retention is a window of events, not a numeric seq span,
+// so a cursor at 0 must still read every retained row instead of 410.
+func TestEventsFaceSparseSeqJumpKeepsRetainedCursor(t *testing.T) {
+	events := make([]meta.Event, 0, 71)
+	add := func(seq int64) {
+		events = append(events, meta.Event{
+			Seq: seq, AggregateType: "entry", AggregateID: "e",
+			Anchor:    memory.Anchor{Kind: memory.KindAgent, ID: "worker-1"},
+			EventType: EventEntryCreated, Payload: `{}`, CreatedAt: testNow,
+		})
+	}
+	for seq := int64(1); seq <= 69; seq++ {
+		add(seq)
+	}
+	add(1000001)
+	add(1000002)
+
+	out := &fakeOutbox{events: events}
+	gw := newEventsTestServer(t, out, 0)
+	rec := serveEvents(t, gw, managerActor(), "since=0&limit=200")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("since=0 status = %d, want 200 (%s)", rec.Code, rec.Body.String())
+	}
+	var body EventsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(body.Events) != len(events) {
+		t.Fatalf("events = %d, want all %d retained rows", len(body.Events), len(events))
+	}
+	if body.Events[0].Seq != 1 || body.Events[len(body.Events)-1].Seq != 1000002 {
+		t.Fatalf("seq range = %d..%d, want 1..1000002", body.Events[0].Seq, body.Events[len(body.Events)-1].Seq)
+	}
+	if body.NextAfterSeq != 1000002 {
+		t.Fatalf("next_after_seq = %d, want 1000002", body.NextAfterSeq)
+	}
+
+	// Cursor semantics are unchanged across the jump: after_seq=69 resumes
+	// at the two newer rows and the limit still pages.
+	rec = serveEvents(t, gw, managerActor(), "since=69&limit=5")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("since=69 status = %d, want 200 (%s)", rec.Code, rec.Body.String())
+	}
+	var resume EventsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resume); err != nil {
+		t.Fatalf("decode resume: %v", err)
+	}
+	if len(resume.Events) != 2 || resume.Events[0].Seq != 1000001 || resume.Events[1].Seq != 1000002 {
+		t.Fatalf("resume events = %+v, want seqs 1000001,1000002", resume.Events)
+	}
+}
+
+// TestEventsFaceRetentionCountIgnoresSeqGap pins the retained boundary as the
+// (window+1)-th newest retained row: with window 5 and seqs containing a
+// 1,000,000 jump, since=0 is still 410 and re-list points at seq 1, while
+// since=1 (exactly five retained events remain) is 200.
+func TestEventsFaceRetentionCountIgnoresSeqGap(t *testing.T) {
+	seqs := []int64{1, 2, 3, 1000000, 1000001, 1000002}
+	events := make([]meta.Event, 0, len(seqs))
+	for _, seq := range seqs {
+		events = append(events, meta.Event{
+			Seq: seq, AggregateType: "entry", AggregateID: "e",
+			Anchor:    memory.Anchor{Kind: memory.KindAgent, ID: "worker-1"},
+			EventType: EventEntryCreated, Payload: `{}`, CreatedAt: testNow,
+		})
+	}
+	out := &fakeOutbox{events: events}
+	gw := newEventsTestServer(t, out, 5)
+
+	rec := serveEvents(t, gw, managerActor(), "since=0")
+	if rec.Code != http.StatusGone {
+		t.Fatalf("status = %d, want 410 (%s)", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "re-list from seq=1") {
+		t.Fatalf("410 body must point at the retained boundary seq 1: %s", rec.Body.String())
+	}
+
+	rec = serveEvents(t, gw, managerActor(), "since=1&limit=200")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("since=1 status = %d, want 200 (%s)", rec.Code, rec.Body.String())
+	}
+	var body EventsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(body.Events) != 5 || body.Events[0].Seq != 2 || body.Events[4].Seq != 1000002 {
+		t.Fatalf("events = %+v, want seqs 2,3,1000000,1000001,1000002", body.Events)
+	}
+}
+
+// TestEventsFacePrunedSparseHistoryStill410: when only the newest window+1
+// rows remain (older events really are gone), a sparse-seq table must still
+// answer 410 to a cursor that would skip them.
+func TestEventsFacePrunedSparseHistoryStill410(t *testing.T) {
+	events := []meta.Event{
+		{Seq: 1000001, AggregateType: "entry", AggregateID: "e", Anchor: memory.Anchor{Kind: memory.KindAgent, ID: "worker-1"}, EventType: EventEntryCreated, Payload: `{}`, CreatedAt: testNow},
+		{Seq: 1000002, AggregateType: "entry", AggregateID: "e", Anchor: memory.Anchor{Kind: memory.KindAgent, ID: "worker-1"}, EventType: EventEntryCreated, Payload: `{}`, CreatedAt: testNow},
+		{Seq: 1000003, AggregateType: "entry", AggregateID: "e", Anchor: memory.Anchor{Kind: memory.KindAgent, ID: "worker-1"}, EventType: EventEntryCreated, Payload: `{}`, CreatedAt: testNow},
+	}
+	out := &fakeOutbox{events: events}
+	gw := newEventsTestServer(t, out, 2)
+
+	rec := serveEvents(t, gw, managerActor(), "since=0")
+	if rec.Code != http.StatusGone {
+		t.Fatalf("status = %d, want 410 (%s)", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "re-list from seq=1000001") {
+		t.Fatalf("410 body must point at the retained boundary seq 1000001: %s", rec.Body.String())
+	}
+	rec = serveEvents(t, gw, managerActor(), "since=1000001&limit=200")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("since=1000001 status = %d, want 200 (%s)", rec.Code, rec.Body.String())
+	}
+	var body EventsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(body.Events) != 2 {
+		t.Fatalf("events = %d, want 2", len(body.Events))
+	}
+}
+
+// TestEventsFaceRetentionScopedToAuthorizedAnchors: the retention boundary of
+// an L2 caller counts only its authorized rows. Another anchor's volume must
+// not 410 a worker whose own visible stream fits the window; the privileged
+// L1 view of the same rows still sees its own (global) boundary.
+func TestEventsFaceRetentionScopedToAuthorizedAnchors(t *testing.T) {
+	events := []meta.Event{
+		{Seq: 1, AggregateType: "entry", AggregateID: "w1", Anchor: memory.Anchor{Kind: memory.KindAgent, ID: "worker-1"}, EventType: EventEntryCreated, Payload: `{}`, CreatedAt: testNow},
+		{Seq: 2, AggregateType: "entry", AggregateID: "w2", Anchor: memory.Anchor{Kind: memory.KindAgent, ID: "worker-1"}, EventType: EventEntryCreated, Payload: `{}`, CreatedAt: testNow},
+		{Seq: 3, AggregateType: "entry", AggregateID: "h1", Anchor: memory.Anchor{Kind: memory.KindHuman, ID: "alice"}, EventType: EventEntryCreated, Payload: `{}`, CreatedAt: testNow},
+		{Seq: 4, AggregateType: "entry", AggregateID: "h2", Anchor: memory.Anchor{Kind: memory.KindHuman, ID: "alice"}, EventType: EventEntryCreated, Payload: `{}`, CreatedAt: testNow},
+		{Seq: 5, AggregateType: "entry", AggregateID: "h3", Anchor: memory.Anchor{Kind: memory.KindHuman, ID: "alice"}, EventType: EventEntryCreated, Payload: `{}`, CreatedAt: testNow},
+		{Seq: 6, AggregateType: "entry", AggregateID: "h4", Anchor: memory.Anchor{Kind: memory.KindHuman, ID: "alice"}, EventType: EventEntryCreated, Payload: `{}`, CreatedAt: testNow},
+	}
+	out := &fakeOutbox{events: events}
+	gw := newEventsTestServer(t, out, 2)
+
+	rec := serveEvents(t, gw, workerActor(), "since=0")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("worker status = %d, want 200 (%s)", rec.Code, rec.Body.String())
+	}
+	var workerBody EventsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &workerBody); err != nil {
+		t.Fatalf("decode worker: %v", err)
+	}
+	if len(workerBody.Events) != 2 || workerBody.Events[0].Seq != 1 {
+		t.Fatalf("worker events = %+v, want only its two rows", workerBody.Events)
+	}
+
+	rec = serveEvents(t, gw, managerActor(), "since=0")
+	if rec.Code != http.StatusGone {
+		t.Fatalf("manager status = %d, want 410 (%s)", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "re-list from seq=4") {
+		t.Fatalf("manager 410 must point at global boundary seq 4: %s", rec.Body.String())
+	}
+}
+
 // TestEventsFaceBadCursor: malformed since/limit values are rejected with
 // 400 before any store access.
 func TestEventsFaceBadCursor(t *testing.T) {
