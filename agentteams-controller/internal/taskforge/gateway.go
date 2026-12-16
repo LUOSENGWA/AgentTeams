@@ -57,6 +57,8 @@ var queryWhitelist = map[string]bool{
 	// 1412 §4.4 outbox cursor face: since resumes the memory
 	// event stream at the caller's last consumed seq.
 	"since": true,
+	// ATHP-MODEL model-catalog read filters (service-side exact matches).
+	"provider": true, "model": true, "templateId": true,
 }
 
 func (g *Gateway) Handler() http.Handler {
@@ -139,6 +141,7 @@ func (g *Gateway) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/knowledge/{scope}/content", g.forwardKnowledge("GET", "/internal/v1/knowledge/%s/content"))
 	mux.HandleFunc("GET /api/v1/knowledge/{scope}/search", g.forwardKnowledge("GET", "/internal/v1/knowledge/%s/search"))
 	mux.HandleFunc("POST /api/v1/knowledge/{scope}/reindex", g.forwardKnowledge("POST", "/internal/v1/knowledge/%s/reindex"))
+	mux.HandleFunc("GET /api/v1/model-catalog", g.forward("GET", "/internal/v1/model-catalog"))
 	// Memory API (W1 public face over the service's internal memory gateway).
 	// The anchor id is a unified scope id (human:/team:/agent:/project:), so it
 	// needs the same colon-tolerant validation as knowledge scopes.
