@@ -71,6 +71,22 @@ def _diag(event, arguments, **extra):
         pass
 
 
+def _safe_cli_message(result):
+    """First non-empty CLI error line for diagnostics only (bounded, redacted)."""
+    if not isinstance(result, dict):
+        return None
+    message = result.get('message')
+    if not isinstance(message, str):
+        return None
+    line = next((part.strip() for part in message.splitlines() if part.strip()), '')
+    if not line:
+        return None
+    lower = line.lower()
+    if any(marker in lower for marker in ('authorization:', 'bearer ', 'access_token=', 'token=', 'password=')):
+        return '[redacted]'
+    return line[:200]
+
+
 def _failure(authority=None, *, stage=None, http_status=None):
     result = {'ok': False, 'effect': 'unknown', 'error': 'canonical_operation_requires_verification',
               'message': 'Canonical Task outcome requires authoritative verification; do not replay the call.'}
@@ -153,7 +169,7 @@ def run(arguments, call, *, validate=None, rpc=None):
     if admission.get('mode') != 'execute' or not admission.get('operationId'):
         return _failure(admission.get('authority'))
     payload['operationId'] = admission['operationId']
-    stage, http_status, cli_error = 'cli', None, None
+    stage, http_status, cli_error, cli_message = 'cli', None, None, None
     try:
         result = call(arguments)
         if confirmed(arguments, result):
@@ -164,6 +180,7 @@ def run(arguments, call, *, validate=None, rpc=None):
         elif isinstance(result, dict) and result.get('ok') is False:
             http_status = result.get('httpStatus')
             cli_error = result.get('error') or str(result.get('message') or '')[:160] or None
+            cli_message = _safe_cli_message(result)
         else:
             stage = 'receipt'
     except (OSError, ValueError) as error:
@@ -191,17 +208,17 @@ def run(arguments, call, *, validate=None, rpc=None):
                 probe['team'] = arguments['team']
             admitted = rpc({'mode': 'admit', 'arguments': probe})
             _diag('cli_error_admit_probe', arguments, stage=stage, http_status=http_status,
-                  cliError=cli_error,
+                  cliError=cli_error, cliMessage=cli_message,
                   admitMode=(admitted or {}).get('mode'), admitAction=(admitted or {}).get('action'),
                   admitHasResult=bool((admitted or {}).get('result')))
             if (isinstance(admitted, dict) and admitted.get('mode') == 'admitted'
                     and admitted.get('action') == arguments.get('action') and admitted.get('result')):
                 return admitted['result']
         else:
-            _diag('cli_error_no_probe', arguments, stage=stage, http_status=http_status, cliError=cli_error)
+            _diag('cli_error_no_probe', arguments, stage=stage, http_status=http_status, cliError=cli_error, cliMessage=cli_message)
     except (OSError, ValueError):
-        _diag('cli_error_probe_failed', arguments, stage=stage, http_status=http_status, cliError=cli_error)
-    _diag('canonical_failure', arguments, stage=stage, http_status=http_status, cliError=cli_error,
+        _diag('cli_error_probe_failed', arguments, stage=stage, http_status=http_status, cliError=cli_error, cliMessage=cli_message)
+    _diag('canonical_failure', arguments, stage=stage, http_status=http_status, cliError=cli_error, cliMessage=cli_message,
           hasReport=bool(str(arguments.get('report') or '').strip()),
           hasForceFinish=bool(str(arguments.get('forceFinishReason') or '').strip()),
           artifactCount=len(arguments.get('artifacts') or []))

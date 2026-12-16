@@ -155,6 +155,31 @@ def test_unknown_complete_retains_cli_status_without_exposing_stderr(monkeypatch
     call.assert_called_once()
 
 
+def test_cli_failure_message_is_diagnosed_but_never_returned(monkeypatch, capsys):
+    monkeypatch.setenv('AGENTTEAMS_CONTROLLER_URL', 'http://own-fixture')
+    ledger = Ledger()
+    call = Mock(return_value={'ok': False, 'effect': 'unknown', 'error': 'task_operation_failed',
+                              'message': 'Error: unknown command "rework" for "agt task"\nUsage: agt task [command]'})
+    args = {'action': 'rework', 'taskId': 'exec-a', 'submissionId': 'sub-a', 'spec': 'fix', 'note': 'retry'}
+    failed = guard.run(args, call, rpc=ledger)
+    assert failed['effect'] == 'unknown' and failed['failureStage'] == 'cli'
+    assert 'unknown command' not in str(failed)
+    diag = capsys.readouterr().err
+    assert '"cliError": "task_operation_failed"' in diag
+    assert 'unknown command' in diag and 'cliMessage' in diag
+
+
+def test_cli_failure_diagnostic_redacts_credential_like_lines(monkeypatch, capsys):
+    monkeypatch.setenv('AGENTTEAMS_CONTROLLER_URL', 'http://own-fixture')
+    ledger = Ledger()
+    call = Mock(return_value={'ok': False, 'effect': 'unknown', 'error': 'task_operation_failed',
+                              'message': 'Error: Authorization: Bearer secret-token-value'})
+    guard.run({'action': 'complete', 'taskId': 'main'}, call, rpc=ledger)
+    diag = capsys.readouterr().err
+    assert 'secret-token-value' not in diag
+    assert '"cliMessage": "[redacted]"' in diag
+
+
 def test_durably_cached_receipt_survives_lost_finish_response_without_second_cli(monkeypatch):
     monkeypatch.setenv('AGENTTEAMS_CONTROLLER_URL', 'http://own-fixture')
     ledger = Ledger()

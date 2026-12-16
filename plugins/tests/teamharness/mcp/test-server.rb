@@ -73,7 +73,30 @@ python_test = <<~PY
       if payload.get("error") != "forbidden_tool":
           raise AssertionError(f"Manager bypassed role tools via role argument: {payload!r}")
 
-  print(json.dumps({"ok": True, "tools": names}, ensure_ascii=False))
+  # F-G023-033: controller-kernel dev pilot hides legacy taskflow/projectflow
+  # (runtime approval gate) by default; explicit override restores them.
+  os.environ.pop("AGENTTEAMS_AGENT_ROLE", None)
+  os.environ.pop("AGENTTEAMS_WORKER_ROLE", None)
+  os.environ["AGENTTEAMS_KERNEL_TASKFORGE"] = "1"
+  kernel_tools = handle_request({"id": 7, "method": "tools/list"})["result"]["tools"]
+  kernel_names = [tool["name"] for tool in kernel_tools]
+  if "taskflow" in kernel_names or "projectflow" in kernel_names:
+      raise AssertionError(f"controller kernel must hide legacy workflow tools: {kernel_names!r}")
+  denied = handle_request({"id": 8, "method": "tools/call", "params": {
+      "name": "taskflow", "arguments": {"action": "list"},
+  }})
+  payload = json.loads(denied["result"]["content"][0]["text"])
+  if payload.get("error") != "forbidden_tool":
+      raise AssertionError(f"controller kernel must reject direct taskflow call: {payload!r}")
+  os.environ["TEAMHARNESS_ALLOW_LEGACY_TASKFLOW"] = "1"
+  allowed_tools = handle_request({"id": 9, "method": "tools/list"})["result"]["tools"]
+  allowed_names = [tool["name"] for tool in allowed_tools]
+  if "taskflow" not in allowed_names or "projectflow" not in allowed_names:
+      raise AssertionError(f"explicit legacy override must restore tools: {allowed_names!r}")
+  os.environ.pop("TEAMHARNESS_ALLOW_LEGACY_TASKFLOW")
+  os.environ.pop("AGENTTEAMS_KERNEL_TASKFORGE")
+
+  print(json.dumps({"ok": True, "tools": names, "kernel_tools": kernel_names}, ensure_ascii=False))
 PY
 
 stdout, stderr, status = Open3.capture3("python3", "-", stdin_data: python_test, chdir: repo_root.to_s)

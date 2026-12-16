@@ -154,6 +154,11 @@ def call_tool(name: str, arguments: dict[str, Any] | None = None, *,
         payload = fault
     elif name not in TOOL_NAMES:
         payload = {"ok": False, "error": "unknown_tool", "tool": name}
+    elif name in _LEGACY_TASKFLOW_TOOLS and _legacy_taskflow_disabled():
+        payload = {
+            "ok": False, "error": "forbidden_tool", "tool": name,
+            "message": "legacy taskflow/projectflow tools are disabled in controller-kernel mode; runtime approval is disabled for this dev pilot",
+        }
     elif _runtime_role() == "manager" and name not in _visible_tool_names():
         payload = {
             "ok": False, "error": "forbidden_tool", "tool": name,
@@ -284,10 +289,26 @@ def _runtime_identity() -> str:
 
 def _visible_tool_names() -> list[str]:
     if _runtime_role() == "manager":
-        return [name for name in TOOL_NAMES if name in {"health", "message", "filesync", "artifact", "task"}]
-    if _message_tool_blocked_for_runtime_role():
-        return [name for name in TOOL_NAMES if name != "message"]
-    return list(TOOL_NAMES)
+        names = [name for name in TOOL_NAMES if name in {"health", "message", "filesync", "artifact", "task"}]
+    elif _message_tool_blocked_for_runtime_role():
+        names = [name for name in TOOL_NAMES if name != "message"]
+    else:
+        names = list(TOOL_NAMES)
+    if _legacy_taskflow_disabled():
+        names = [name for name in names if name not in _LEGACY_TASKFLOW_TOOLS]
+    return names
+
+
+_LEGACY_TASKFLOW_TOOLS = {"taskflow", "projectflow"}
+
+
+def _legacy_taskflow_disabled() -> bool:
+    """F-G023-033: in the controller-kernel dev pilot, legacy taskflow
+    (which carries the runtime human-approval gate) is disabled by default.
+    Set TEAMHARNESS_ALLOW_LEGACY_TASKFLOW=1 for an explicit rollback."""
+    if _kernel_backend() != "controller":
+        return False
+    return str(os.getenv("TEAMHARNESS_ALLOW_LEGACY_TASKFLOW", "")).strip().lower() not in {"1", "true", "yes", "on"}
 
 def _plugin_version() -> str:
     """Version advertised in MCP initialize, read from the installed manifest.
