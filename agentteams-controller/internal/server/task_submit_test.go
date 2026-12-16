@@ -234,8 +234,11 @@ func TestTaskSubmitBlockedPreservesUnconfirmedOperation(t *testing.T) {
 	}{
 		{"blocked report", "BLOCKED", "process-1", "worker-cr", 200},
 		{"success while tool awaits verification", "SUCCESS", "process-1", "worker-cr", 200},
+		{"revision needed while tool awaits verification", "REVISION_NEEDED", "process-1", "worker-cr", 200},
+		{"interrupted while tool awaits verification", "INTERRUPTED", "process-1", "worker-cr", 200},
 		{"old process", "BLOCKED", "other-process", "worker-cr", 409},
 		{"old process cannot deliver success", "SUCCESS", "other-process", "worker-cr", 409},
+		{"old process cannot deliver revision", "REVISION_NEEDED", "other-process", "worker-cr", 409},
 		{"other worker", "BLOCKED", "process-1", "other-worker", 403},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

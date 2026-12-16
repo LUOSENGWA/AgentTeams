@@ -93,7 +93,12 @@ func (h *ProjectHandler) SubmitTask(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 503, "task snapshot unavailable")
 			return
 		}
-		execution, ok := h.ownedTaskExecution(w, r, raw, successful || input.Status == "BLOCKED")
+		// Every valid result status is a report that may be submitted without
+		// first settling an unconfirmed native tool effect. Restricting this to
+		// SUCCESS/SUCCESS_WITH_NOTES/BLOCKED made REVISION_NEEDED and INTERRUPTED
+		// fail with 409 "task execution changed" in needs_verification, even
+		// though the native submit precheck accepts them (F-G023-034).
+		execution, ok := h.ownedTaskExecution(w, r, raw, true)
 		if !ok {
 			return
 		}
