@@ -254,8 +254,8 @@ func TestUnifiedEntryAPIPrefersService(t *testing.T) {
 	if err := runUnifiedEntryPass(i); err != nil {
 		t.Fatalf("unified entry: %v", err)
 	}
-	if len(g.sources) != 2 {
-		t.Fatalf("want 2 service sources (service, dashboard), got %v", g.sources)
+	if len(g.sources) != 3 {
+		t.Fatalf("want 3 service sources (service, dashboard, root), got %v", g.sources)
 	}
 	api := g.sources[0]
 	if api.name != unifiedAPIRoute || !api.static || api.address != "127.0.0.1" || api.port != 8092 {
@@ -265,8 +265,11 @@ func TestUnifiedEntryAPIPrefersService(t *testing.T) {
 	if dash.name != unifiedDashboardRoute || !dash.static || dash.port != 3000 {
 		t.Fatalf("unexpected /dashboard source: %+v", dash)
 	}
-	if len(g.routes) != 2 || g.routes[0].name != unifiedAPIRoute || g.routes[0].path != "/api" || g.routes[0].service != "unified-entry-api.static" || g.routes[0].port != 8092 {
+	if len(g.routes) != 3 || g.routes[0].name != unifiedAPIRoute || g.routes[0].path != "/api" || g.routes[0].service != "unified-entry-api.static" || g.routes[0].port != 8092 {
 		t.Fatalf("unexpected /api route: %+v", g.routes)
+	}
+	if root := g.routes[2]; root.name != unifiedRootRoute || root.path != "/" || root.port != 8092 || root.service != "unified-entry-root.static" {
+		t.Fatalf("expected the root to go to the service, got %+v", root)
 	}
 }
 
