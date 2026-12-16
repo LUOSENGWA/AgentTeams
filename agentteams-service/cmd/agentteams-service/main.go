@@ -149,7 +149,11 @@ func run(args []string) int {
 		lg.Info("ops schema", "schema", opsSchema)
 	}
 
-	pools, err := db.OpenAll(ctx, cfg.ResDSN, cfg.OpsDSN, cfg.WorkDSN, cfg.CfgDSN)
+	sessDSN := ""
+	if cfg.SessEnabled {
+		sessDSN = cfg.SessDSN
+	}
+	pools, err := db.OpenAllWithSess(ctx, cfg.ResDSN, cfg.OpsDSN, cfg.WorkDSN, cfg.CfgDSN, sessDSN)
 	if err != nil {
 		lg.Error("open database pools", "err", err)
 		return 1
@@ -186,9 +190,12 @@ func run(args []string) int {
 		}
 	}()
 
-	if err := db.MigrateAll(ctx, cfg.ResDSN, cfg.OpsDSN, cfg.WorkDSN, cfg.CfgDSN, cfg.ServiceID, lg); err != nil {
+	if err := db.MigrateAllWithSess(ctx, cfg.ResDSN, cfg.OpsDSN, cfg.WorkDSN, cfg.CfgDSN, sessDSN, cfg.ServiceID, lg); err != nil {
 		lg.Error("run migrations", "err", err)
 		return 1
+	}
+	if cfg.SessEnabled {
+		lg.Info("session plane enabled", "schema", "sess")
 	}
 
 	// --- business wiring (R1 resources slice) -------------------------
