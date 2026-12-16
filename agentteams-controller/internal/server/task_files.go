@@ -23,6 +23,44 @@ import (
 
 const taskDownloadMaxBytes = 64 << 20
 
+// mainTaskArtifactLookupHint explains where artifacts live when a caller reads
+// from a main Task (F-G023-035b): artifacts are registered on execution nodes,
+// not the main Task, so name the planned execution taskIds instead of letting
+// the caller retry the main Task (e3atk88 read main four times).
+func mainTaskArtifactLookupHint(record map[string]json.RawMessage, limit int) (string, bool) {
+	var kind string
+	if raw := record["task_kind"]; len(raw) == 0 || json.Unmarshal(raw, &kind) != nil || kind != "main" {
+		return "", false
+	}
+	var nodes []struct {
+		TaskID string `json:"task_id"`
+		StepID string `json:"step_id"`
+	}
+	if raw := record["tasks"]; len(raw) > 0 {
+		_ = json.Unmarshal(raw, &nodes)
+	}
+	parts := make([]string, 0, limit)
+	seen := map[string]bool{}
+	for _, node := range nodes {
+		if node.TaskID == "" || seen[node.TaskID] {
+			continue
+		}
+		seen[node.TaskID] = true
+		label := node.StepID
+		if label == "" {
+			label = node.TaskID
+		}
+		parts = append(parts, label+"="+node.TaskID)
+		if len(parts) >= limit {
+			break
+		}
+	}
+	if len(parts) == 0 {
+		return "task artifact not found; this is a main task and no execution tasks are planned yet — wait for the plan and call files list with an execution taskId", true
+	}
+	return "task artifact not found; this is a main task — artifacts are registered on execution tasks; call files list with one of these taskIds: " + strings.Join(parts, ", "), true
+}
+
 // taskArtifactLookupHint turns a guessed-artifact 404 into an actionable hint
 // (F-G023-035): callers already see these names/IDs via files list, so naming
 // up to limit artifacts here avoids repeated 404 retries without exposing keys.
@@ -91,6 +129,12 @@ func (h *ProjectHandler) GetTaskFiles(w http.ResponseWriter, r *http.Request) {
 	if identity := r.URL.Query().Get("artifactId"); identity != "" {
 		artifact, exists := catalog.index.Artifacts[identity]
 		if !exists || (name != "" && name != artifact.Name) {
+			if len(catalog.index.Artifacts) == 0 {
+				if hint, ok := mainTaskArtifactLookupHint(record, 6); ok {
+					writeError(w, 404, hint)
+					return
+				}
+			}
 			message := "task artifact not found"
 			if exists && name != "" && name != artifact.Name {
 				message = fmt.Sprintf("task artifact not found: artifactId belongs to %q", artifact.Name)

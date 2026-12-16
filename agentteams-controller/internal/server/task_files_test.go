@@ -68,6 +68,23 @@ func TestTaskFilesResolveDeclaredOutputWithoutCallerPaths(t *testing.T) {
 	}
 }
 
+func TestTaskFileReadMainTaskPointsToExecutionTasks(t *testing.T) {
+	store := ossfake.NewMemory()
+	meta := `{"task_id":"task-main","task_kind":"main","status":"in_progress","tasks":[{"task_id":"exec-a","step_id":"impl","status":"completed"},{"task_id":"exec-b","step_id":"review","status":"planned"}]}`
+	if err := store.PutObject(t.Context(), "teams/alpha-team/shared/tasks/task-main/meta.json", []byte(meta)); err != nil {
+		t.Fatal(err)
+	}
+	h := newProjectTestHandler(t, store, team("alpha-team"))
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/tasks/task-main/files?team=alpha-team&artifactId="+strings.Repeat("0", 64), nil)
+	req.SetPathValue("id", "task-main")
+	rec := httptest.NewRecorder()
+	h.GetTaskFiles(rec, withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin}))
+	body := rec.Body.String()
+	if rec.Code != http.StatusNotFound || !strings.Contains(body, "task artifact not found") || !strings.Contains(body, "main task") || !strings.Contains(body, "impl=exec-a") || !strings.Contains(body, "review=exec-b") || !strings.Contains(body, "files list") {
+		t.Fatalf("main-task 404 must point to execution tasks: %d %s", rec.Code, body)
+	}
+}
+
 func TestTaskFilesRejectForeignArtifactEvenWhenDeclared(t *testing.T) {
 	store := ossfake.NewMemory()
 	if err := store.PutObject(t.Context(), taskMetaKey, []byte(`{"task_id":"t1","status":"submitted","deliverables":["shared/tasks/other/workspace/private.md"]}`)); err != nil {
