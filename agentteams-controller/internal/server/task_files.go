@@ -6,12 +6,15 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
 	"os"
 	"path"
+	"sort"
 	"strconv"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
@@ -19,6 +22,36 @@ import (
 )
 
 const taskDownloadMaxBytes = 64 << 20
+
+// taskArtifactLookupHint turns a guessed-artifact 404 into an actionable hint
+// (F-G023-035): callers already see these names/IDs via files list, so naming
+// up to limit artifacts here avoids repeated 404 retries without exposing keys.
+func taskArtifactLookupHint(index taskFileIndex, limit int) string {
+	if len(index.Artifacts) == 0 {
+		return "call files list for declared files; no published artifacts are registered"
+	}
+	artifacts := make([]publishedTaskFile, 0, len(index.Artifacts))
+	for _, artifact := range index.Artifacts {
+		artifacts = append(artifacts, artifact)
+	}
+	sort.Slice(artifacts, func(i, j int) bool {
+		if artifacts[i].Name == artifacts[j].Name {
+			return artifacts[i].ArtifactID < artifacts[j].ArtifactID
+		}
+		return artifacts[i].Name < artifacts[j].Name
+	})
+	if limit <= 0 || limit > len(artifacts) {
+		limit = len(artifacts)
+	}
+	parts := make([]string, 0, limit+1)
+	for i := 0; i < limit; i++ {
+		parts = append(parts, fmt.Sprintf("%s=%s", artifacts[i].Name, artifacts[i].ArtifactID))
+	}
+	if len(artifacts) > limit {
+		parts = append(parts, fmt.Sprintf("... %d more", len(artifacts)-limit))
+	}
+	return "call files list and use an exact artifactId; available: " + strings.Join(parts, ", ")
+}
 
 type taskFileResource struct {
 	ArtifactID string `json:"artifactId,omitempty"`
@@ -58,7 +91,11 @@ func (h *ProjectHandler) GetTaskFiles(w http.ResponseWriter, r *http.Request) {
 	if identity := r.URL.Query().Get("artifactId"); identity != "" {
 		artifact, exists := catalog.index.Artifacts[identity]
 		if !exists || (name != "" && name != artifact.Name) {
-			writeError(w, 404, "task artifact not found")
+			message := "task artifact not found"
+			if exists && name != "" && name != artifact.Name {
+				message = fmt.Sprintf("task artifact not found: artifactId belongs to %q", artifact.Name)
+			}
+			writeError(w, 404, message+"; "+taskArtifactLookupHint(catalog.index, 6))
 			return
 		}
 		if artifact.ArtifactID != identity || !validTaskFileName(artifact.Name) || !validArtifactDigest(artifact.SHA256) || artifact.Version != artifact.SHA256 {

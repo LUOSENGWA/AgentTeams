@@ -96,6 +96,16 @@ func TestTaskFilePublishIsIdempotentAndPreservesTaskState(t *testing.T) {
 	if mismatch.Code != http.StatusNotFound {
 		t.Fatalf("artifact/name mismatch accepted: %d %s", mismatch.Code, mismatch.Body.String())
 	}
+	if !strings.Contains(mismatch.Body.String(), "analysis.csv") || !strings.Contains(mismatch.Body.String(), "files list") {
+		t.Fatalf("mismatch 404 lacks actionable artifact hint: %s", mismatch.Body.String())
+	}
+	unknownReq := httptest.NewRequest(http.MethodGet, "/api/v1/tasks/t1/files?team=alpha-team&artifactId=0000000000000000000000000000000000000000000000000000000000000000", nil)
+	unknownReq.SetPathValue("id", "t1")
+	unknown := httptest.NewRecorder()
+	h.GetTaskFiles(unknown, withCaller(unknownReq, caller))
+	if unknown.Code != http.StatusNotFound || !strings.Contains(unknown.Body.String(), "task artifact not found") || !strings.Contains(unknown.Body.String(), "analysis.csv") || !strings.Contains(unknown.Body.String(), a.ArtifactID) || !strings.Contains(unknown.Body.String(), "files list") {
+		t.Fatalf("unknown artifact 404 lacks available artifact hint: %d %s", unknown.Code, unknown.Body.String())
+	}
 	if stale := publish("process-old"); stale.Code != http.StatusConflict {
 		t.Fatalf("stale process accepted: %d %s", stale.Code, stale.Body.String())
 	}
