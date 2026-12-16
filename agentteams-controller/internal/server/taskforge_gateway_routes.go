@@ -11,6 +11,7 @@ import (
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskforge"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 func taskForgeClaims(c *authpkg.CallerIdentity, r *http.Request, audience string) taskforge.Claims {
@@ -24,6 +25,8 @@ func taskForgeClaims(c *authpkg.CallerIdentity, r *http.Request, audience string
 		actorType = taskforge.ActorLeader
 	case authpkg.RoleWorker:
 		actorType = taskforge.ActorWorker
+	case authpkg.RoleExternalAgent:
+		actorType = taskforge.ActorExternal
 	}
 	actorID := c.WorkerName
 	if actorID == "" {
@@ -40,13 +43,20 @@ func taskForgeClaims(c *authpkg.CallerIdentity, r *http.Request, audience string
 	teamID := c.Team
 	if teamID == "" && c.Role == authpkg.RoleHuman && len(c.Teams) > 0 {
 		teamID = strings.Join(c.Teams, ",")
+	} else if teamID == "" && c.Role == authpkg.RoleExternalAgent && len(c.Teams) == 1 {
+		teamID = c.Teams[0]
 	}
 	projectUID := r.URL.Query().Get("project_uid")
 	if projectUID == "" {
 		projectUID = r.Header.Get("X-Atf-Project")
 	}
+	var teams []string
+	if c.Role == authpkg.RoleExternalAgent && len(c.Teams) > 0 {
+		teams = append([]string(nil), c.Teams...)
+	}
 	return taskforge.Claims{
-		ActorType: actorType, ActorID: actorID, TeamID: teamID,
+		ActorType: actorType, ActorID: actorID, TeamID: teamID, Teams: teams,
+		OnBehalfOf: c.OnBehalfOf,
 		ProjectUID: projectUID, Audience: audience,
 		RequestID: r.Header.Get("X-Request-Id"), TraceID: r.Header.Get("X-Trace-Id"),
 		IssuedAt: time.Now().Unix(),
@@ -72,11 +82,70 @@ func withTaskForgeClaims(next http.Handler, audience string) http.Handler {
 	})
 }
 
+// guardExternalAgentAssignment wraps TaskForge assignment surfaces
+// (create/assign/reassign/meta commit) so only the owner Human or a Leader
+// of one of the owner's teams can assign or instruct an ExternalAgent. An
+// external caller is forwarded to the service, which independently enforces
+// that it may only execute its own assigned task and can never change the
+// assignment. This is the controller-side half of the authority boundary;
+// Team CR membership is not consulted (room/team scope is derived from the
+// owner Human's live team access).
+func guardExternalAgentAssignment(project *ProjectHandler, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if project == nil || r.Body == nil {
+			next.ServeHTTP(w, r)
+			return
+		}
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+		if err != nil {
+			httputil.WriteError(w, http.StatusRequestEntityTooLarge, "request body too large")
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		var doc map[string]json.RawMessage
+		if len(body) == 0 || json.Unmarshal(body, &doc) != nil {
+			next.ServeHTTP(w, r)
+			return
+		}
+		target := assignmentTargetFromMap(doc)
+		if target == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		reader := client.Reader(project.configReader)
+		if reader == nil {
+			reader = project.client
+		}
+		agent, aerr := externalAgentByRef(r.Context(), reader, project.namespace, target)
+		if aerr != nil || agent == nil {
+			next.ServeHTTP(w, r)
+			return
+		}
+		caller := authpkg.CallerFromContext(r.Context())
+		if caller == nil {
+			httputil.WriteError(w, http.StatusUnauthorized, "invalid or missing bearer token")
+			return
+		}
+		if caller.Role == authpkg.RoleExternalAgent {
+			// Service-side checks reject assignment changes and foreign-task
+			// execution; never treat this controller check as the only gate.
+			next.ServeHTTP(w, r)
+			return
+		}
+		if !externalAgentAssignableBy(r.Context(), reader, project.namespace, caller, caller.Team, agent) {
+			httputil.WriteError(w, http.StatusForbidden, "only the owner or a Leader of the owner's team may assign this external agent")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *taskforge.Gateway, ownsTaskList, ownsLegacy, ownsCreate bool, claimsAudience string, project *ProjectHandler) {
 	if gw == nil {
 		return
 	}
 	h := withTaskForgeClaims(gw.Handler(), claimsAudience)
+	hGuarded := guardExternalAgentAssignment(project, h)
 	id := func(r *http.Request) string { return r.PathValue("id") }
 	name := func(r *http.Request) string { return r.PathValue("name") }
 	reg := func(pattern string, action authpkg.Action, kind string, nameFn authpkg.ResourceNameFunc) {
@@ -97,15 +166,15 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 	if ownsLegacy {
 		reg("GET /api/v1/tasks/{id}", authpkg.ActionGet, "task", id)
 		regReceipt("POST /api/v1/tasks/{id}/submit", authpkg.ActionUpdate, id, "submit")
-		regReceipt("POST /api/v1/tasks/{id}/complete", authpkg.ActionUpdate, id, "complete")
-		regReceipt("POST /api/v1/tasks/{id}/accept", authpkg.ActionUpdate, id, "accept")
-		regReceipt("POST /api/v1/tasks/{id}/reject", authpkg.ActionUpdate, id, "reject")
-		reg("POST /api/v1/tasks/{id}/cancel", authpkg.ActionUpdate, "task", id)
+		regReceipt("POST /api/v1/tasks/{id}/complete", authpkg.ActionTaskApprove, id, "complete")
+		regReceipt("POST /api/v1/tasks/{id}/accept", authpkg.ActionTaskApprove, id, "accept")
+		regReceipt("POST /api/v1/tasks/{id}/reject", authpkg.ActionTaskApprove, id, "reject")
+		reg("POST /api/v1/tasks/{id}/cancel", authpkg.ActionTaskApprove, "task", id)
 	}
 	reg("POST /api/v1/tasks/{id}/claim", authpkg.ActionUpdate, "task", id)
 	reg("POST /api/v1/tasks/{id}/block", authpkg.ActionUpdate, "task", id)
-	reg("POST /api/v1/tasks/{id}/unblock", authpkg.ActionUpdate, "task", id)
-	reg("POST /api/v1/tasks/{id}/approvals", authpkg.ActionUpdate, "task", id)
+	reg("POST /api/v1/tasks/{id}/unblock", authpkg.ActionTaskApprove, "task", id)
+	reg("POST /api/v1/tasks/{id}/approvals", authpkg.ActionTaskApprove, "task", id)
 	reg("POST /api/v1/tasks/{id}/checkpoints", authpkg.ActionUpdate, "checkpoint", id)
 	reg("GET /api/v1/tasks/{id}/checkpoints/{cid}", authpkg.ActionGet, "checkpoint", id)
 	reg("POST /api/v1/tasks/{id}/checkpoints/{cid}", authpkg.ActionUpdate, "checkpoint", id)
@@ -117,8 +186,8 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 	// The gateway forward (taskforge.Gateway handler) targets the service
 	// internal resolve endpoint and preserves the caller claims, so the
 	// service-side human-actor requirement is enforced end to end.
-	reg("POST /api/v1/tasks/{id}/attention/resolve", authpkg.ActionUpdate, "task", id)
-	reg("POST /api/v1/tasks/{id}/reviews", authpkg.ActionUpdate, "task", id)
+	reg("POST /api/v1/tasks/{id}/attention/resolve", authpkg.ActionTaskApprove, "task", id)
+	reg("POST /api/v1/tasks/{id}/reviews", authpkg.ActionTaskApprove, "task", id)
 	reg("GET /api/v1/tasks/{id}/reviews", authpkg.ActionGet, "task", id)
 	// restore is a sensitive action gated by the approvals surface; the
 	// controller-side gate therefore maps it to the delete action so only
@@ -181,19 +250,19 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 		// cutover (mirror of the project meta forward above). The legacy
 		// PutTaskMeta registration in http.go is skipped under cutover
 		// (pattern) so the mux never sees both owners of the route.
-		reg("PUT /api/v1/tasks/{id}/meta", authpkg.ActionUpdate, "task", id)
+		mux.Handle("PUT /api/v1/tasks/{id}/meta", mw.RequireAuthz(authpkg.ActionUpdate, "task", id)(hGuarded))
 		// switchover (task/v1 design,): on R1-backend
 		// stacks the protocol CreateTask handler (http.go) owns
 		// POST /api/v1/tasks and writes through the state backend; the
 		// bare service forward below it would assign an opaque id, drop
 		// the provenance headers, and panic the mux if registered twice.
 		if ownsCreate {
-			reg("POST /api/v1/tasks", authpkg.ActionCreate, "task", nil)
+			mux.Handle("POST /api/v1/tasks", mw.RequireAuthz(authpkg.ActionCreate, "task", nil)(hGuarded))
 		}
 		reg("POST /api/v1/tasks/{id}/prepare", authpkg.ActionUpdate, "task", id)
-		reg("POST /api/v1/tasks/{id}/assign", authpkg.ActionUpdate, "task", id)
+		mux.Handle("POST /api/v1/tasks/{id}/assign", mw.RequireAuthz(authpkg.ActionUpdate, "task", id)(hGuarded))
 		reg("POST /api/v1/tasks/{id}/start", authpkg.ActionUpdate, "task", id)
-		reg("POST /api/v1/tasks/{id}/reassign", authpkg.ActionUpdate, "task", id)
+		mux.Handle("POST /api/v1/tasks/{id}/reassign", mw.RequireAuthz(authpkg.ActionUpdate, "task", id)(hGuarded))
 		// workflow/workstream surface (89-op catalog parity). The service
 		// enforces the project ACL and team partition end to end; the
 		// controller gate stays team-level (no controller-side resource lookup
@@ -240,14 +309,14 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 		// task checklist + review-gate + reopen (/ parity).
 		reg("POST /api/v1/tasks/{id}/checklist", authpkg.ActionUpdate, "task", id)
 		reg("GET /api/v1/tasks/{id}/checklist", authpkg.ActionGet, "task", id)
-		reg("PUT /api/v1/tasks/{id}/review-gate", authpkg.ActionUpdate, "task", id)
-		reg("POST /api/v1/tasks/{id}/review-gate/start", authpkg.ActionUpdate, "task", id)
-		reg("POST /api/v1/tasks/{id}/review-gate/votes", authpkg.ActionUpdate, "task", id)
-		reg("POST /api/v1/tasks/{id}/review-gate/decide", authpkg.ActionUpdate, "task", id)
+		reg("PUT /api/v1/tasks/{id}/review-gate", authpkg.ActionTaskApprove, "task", id)
+		reg("POST /api/v1/tasks/{id}/review-gate/start", authpkg.ActionTaskApprove, "task", id)
+		reg("POST /api/v1/tasks/{id}/review-gate/votes", authpkg.ActionTaskApprove, "task", id)
+		reg("POST /api/v1/tasks/{id}/review-gate/decide", authpkg.ActionTaskApprove, "task", id)
 		reg("GET /api/v1/tasks/{id}/review-gate", authpkg.ActionGet, "task", id)
 		reg("POST /api/v1/tasks/{id}/reopen", authpkg.ActionUpdate, "task", id)
 	}
-	reg("POST /api/v1/approvals/{id}", authpkg.ActionUpdate, "task", id)
+	reg("POST /api/v1/approvals/{id}", authpkg.ActionTaskApprove, "task", id)
 	reg("GET /api/v1/runner-modules/taskforge/status", authpkg.ActionGet, "runner-module", nil)
 	reg("POST /api/v1/runner-modules/taskforge/update", authpkg.ActionUpdate, "runner-module", nil)
 	reg("GET /api/v1/config/providers", authpkg.ActionList, "config", nil)

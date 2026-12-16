@@ -495,6 +495,19 @@ type WorkerStatus struct {
 	SkillHotReloadSpecHash string `json:"skillHotReloadSpecHash,omitempty"`
 	// SkillHotReloadBaseHash records the last applied legacy Worker spec without its Skills.
 	SkillHotReloadBaseHash string `json:"skillHotReloadBaseHash,omitempty"`
+
+	// MatrixSyncReady is set by a Harness ready report that carries
+	// matrixSyncReady=true: that start's Matrix sync consumer is live. Legacy
+	// runtimes never report it. The dispatcher only trusts it while
+	// MatrixSyncReadyProcessID matches the registered runtime start.
+	MatrixSyncReady bool `json:"matrixSyncReady,omitempty"`
+	// MatrixSyncReadyAt is the RFC3339 UTC time of the last accepted
+	// matrixSyncReady report.
+	MatrixSyncReadyAt string `json:"matrixSyncReadyAt,omitempty"`
+	// MatrixSyncReadyProcessID is the Harness process that reported readiness;
+	// it fences a late report from a previous start.
+	MatrixSyncReadyProcessID string `json:"matrixSyncReadyProcessID,omitempty"`
+
 	// SkillWarnings are non-blocking skill load/enable failures reported by the runtime.
 	SkillWarnings []string            `json:"skillWarnings,omitempty"`
 	Message       string              `json:"message,omitempty"`
@@ -559,6 +572,17 @@ type TeamSpec struct {
 	// +kubebuilder:validation:MaxItems=128
 	WorkerMembers []TeamWorkerRef `json:"workerMembers,omitempty"`
 
+	// ExternalAgentMembers is an OPTIONAL roster/display list of
+	// ExternalAgent CRs. It is never the authority source: an external
+	// agent's teams come from its owner Human's current accessible teams
+	// (narrowed by ExternalAgent.spec.delegatedTeams), and its rooms/roster
+	// visibility are reconciled from that relationship even when this list
+	// is empty. Names must not collide with workerMembers (assigned_to is
+	// one namespace). Explicit entries are valid only when the owner Human
+	// currently belongs to this Team; they create no platform container.
+	// +kubebuilder:validation:MaxItems=128
+	ExternalAgentMembers []TeamExternalAgentRef `json:"externalAgentMembers,omitempty"`
+
 	// AllowLeaderPromptEdit permits authorized human requests to the current
 	// Team Leader to edit its own prompt or a Worker prompt in this Team.
 	// Default false.
@@ -611,6 +635,20 @@ type TeamWorkerRef struct {
 	// Role is this member's role within the team: "team_leader" or "worker".
 	// +kubebuilder:validation:Enum=team_leader;worker
 	Role string `json:"role"`
+}
+
+// TeamExternalAgentRef references an existing ExternalAgent CR as an
+// optional container-less roster/display entry. Role mirrors the agent's
+// voice slot ("worker" or the owner-bound "assistant"); both are
+// worker-capable execution identities and never grant platform-admin or
+// approval rights. This list does not gate assignment or room access.
+type TeamExternalAgentRef struct {
+	// Name is the metadata.name of the referenced ExternalAgent CR.
+	// +kubebuilder:validation:MaxLength=253
+	Name string `json:"name"`
+	// Role is this member's role within the team: "worker" or "assistant".
+	// +kubebuilder:validation:Enum=worker;assistant
+	Role string `json:"role,omitempty"`
 }
 
 // AllowsLeaderPromptEdit checks current declarative membership for a request
@@ -697,12 +735,21 @@ type TeamMemberStatus struct {
 	// Team.Spec.WorkerMembers. Uniquely identifies the entry within
 	// Team.Status.Members.
 	Name string `json:"name"`
+	// Kind distinguishes platform workers from externally managed agents.
+	// Empty is treated as "worker" for backwards compatibility.
+	Kind string `json:"kind,omitempty"`
 	// RuntimeName is the member's runtime identity key (Matrix localpart,
 	// OSS path key, room alias key). Empty falls back to Name.
 	RuntimeName string `json:"runtimeName,omitempty"`
 	// Role is "team_leader" or "worker". Mirrors MemberContext.Role and the
 	// synthesized WorkerResponse.Role exposed via /api/v1/workers/<name>.
 	Role string `json:"role,omitempty"`
+	// OwnerHuman is the Human CR that owns an external agent member. Empty
+	// for platform workers.
+	OwnerHuman string `json:"ownerHuman,omitempty"`
+	// BindingStatus mirrors an external agent's binding lifecycle
+	// (unbound/bound/revoked). Empty for platform workers.
+	BindingStatus string `json:"bindingStatus,omitempty"`
 	// RoomID is the member's personal communication room with the Manager —
 	// same semantic as Worker.Status.RoomID for standalone workers. Distinct
 	// from Team.Status.TeamRoomID (shared team room) and

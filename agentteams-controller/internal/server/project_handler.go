@@ -61,6 +61,9 @@ type ProjectHandler struct {
 	taskReconcile TaskReconcileFunc
 	signalOutbox  SignalOutboxFunc
 	workflowRead  WorkflowReadFunc
+	// requireMatrixReady gates task handoff creation on the Team Leader
+	// Harness having reported Matrix sync readiness for its current start.
+	requireMatrixReady bool
 	// Meta cutover (nil reader = legacy behavior).
 	taskForgeReader         TaskForgeReader
 	taskForgeClaimsAudience string
@@ -1072,7 +1075,7 @@ func teamFromPrefix(prefix string) string {
 // translates each to the effective storage team name (spec.teamName may
 // differ from the CR name), so both the CR name and the effective name match.
 func (h *ProjectHandler) checkProjectAccess(caller *authpkg.CallerIdentity, team string, crToEffective map[string]string) error {
-	if caller == nil || (caller.Role != authpkg.RoleTeamLeader && caller.Role != authpkg.RoleHuman) {
+	if caller == nil || (caller.Role != authpkg.RoleTeamLeader && caller.Role != authpkg.RoleHuman && caller.Role != authpkg.RoleExternalAgent) {
 		return nil
 	}
 	teams := caller.Teams
@@ -1098,7 +1101,7 @@ func (h *ProjectHandler) checkProjectAccess(caller *authpkg.CallerIdentity, team
 // name maps to its effective prefix; an unresolvable team falls back to its
 // own name.
 func callerAccessiblePrefixes(caller *authpkg.CallerIdentity, crToEffective map[string]string) map[string]bool {
-	if caller == nil || (caller.Role != authpkg.RoleTeamLeader && caller.Role != authpkg.RoleHuman) {
+	if caller == nil || (caller.Role != authpkg.RoleTeamLeader && caller.Role != authpkg.RoleHuman && caller.Role != authpkg.RoleExternalAgent) {
 		return nil
 	}
 	teams := caller.Teams

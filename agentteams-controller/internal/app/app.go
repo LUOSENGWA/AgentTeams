@@ -555,6 +555,30 @@ func (a *App) initFieldIndexers(ctx context.Context) error {
 	}); err != nil {
 		return fmt.Errorf("index team workerMembers name: %w", err)
 	}
+	if err := idx.IndexField(ctx, &v1beta1.Team{}, controller.TeamExternalAgentMembersField, func(obj crclient.Object) []string {
+		team, ok := obj.(*v1beta1.Team)
+		if !ok {
+			return nil
+		}
+		names := make([]string, 0, len(team.Spec.ExternalAgentMembers))
+		for _, ref := range team.Spec.ExternalAgentMembers {
+			if ref.Name != "" {
+				names = append(names, ref.Name)
+			}
+		}
+		return names
+	}); err != nil {
+		return fmt.Errorf("index team externalAgentMembers name: %w", err)
+	}
+	if err := idx.IndexField(ctx, &v1beta1.ExternalAgent{}, authpkg.ExternalAgentBindingTokenField, func(obj crclient.Object) []string {
+		agent, ok := obj.(*v1beta1.ExternalAgent)
+		if !ok || agent.Status.BindingTokenHash == "" {
+			return nil
+		}
+		return []string{agent.Status.BindingTokenHash}
+	}); err != nil {
+		return fmt.Errorf("index external agent binding token hash: %w", err)
+	}
 	return nil
 }
 
@@ -574,7 +598,7 @@ func (a *App) initAuth(ctx context.Context) error {
 		auditClient := audit.NewClient(a.oss)
 		denyHook = func(ctx context.Context, caller *authpkg.CallerIdentity, req authpkg.AuthzRequest, err error) {
 			auditClient.Record(ctx, audit.Event{
-				Who: caller.Username, Role: caller.Role, // Role is a string field
+				Who: caller.Username, Role: caller.Role, OnBehalfOf: caller.OnBehalfOf, // Role is a string field
 				Target: req.ResourceName, TargetTeam: req.ResourceTeam,
 				Action: "authz_deny", Detail: err.Error(),
 			})
@@ -595,11 +619,15 @@ func (a *App) initAuth(ctx context.Context) error {
 		// first so existing SA-based callers are unaffected; a Matrix token
 		// falls through to the Matrix authenticator.
 		matrixAuth := authpkg.NewMatrixTokenAuthenticator(a.mgr.GetClient(), a.namespace, a.matrix)
-		composite := authpkg.NewCompositeAuthenticator(authenticator, matrixAuth)
+		// #1681: the ExternalAgent binding token is a first-class platform
+		// API bearer. It resolves before Matrix whoami so a bt- token never
+		// triggers a homeserver round-trip.
+		externalAgentAuth := authpkg.NewExternalAgentTokenAuthenticator(a.mgr.GetClient(), a.namespace)
+		composite := authpkg.NewCompositeAuthenticator(authenticator, externalAgentAuth, matrixAuth)
 		enricher := authpkg.NewCREnricher(a.mgr.GetClient(), a.namespace)
 		authorizer := authpkg.NewAuthorizer()
 		a.authMw = authpkg.NewMiddleware(composite, enricher, authorizer, a.mgr.GetClient(), a.namespace).WithDenyHook(denyHook)
-		logger.Info("K8s SA + Matrix token authentication enabled", "audience", a.cfg.AuthAudience)
+		logger.Info("K8s SA + external-agent binding + Matrix token authentication enabled", "audience", a.cfg.AuthAudience)
 	} else {
 		a.authMw = authpkg.NewMiddleware(nil, nil, authpkg.NewAuthorizer(), nil, a.namespace).WithDenyHook(denyHook)
 		logger.Info("authentication disabled (no REST config)")
@@ -943,34 +971,35 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		PromptOriginPublicKey: a.cfg.PromptOriginPublicKey,
 		Provisioner:           a.provisioner,
 
-		InternalToken:              a.cfg.InternalToken,
-		TaskForgeURL:               a.cfg.TaskForgeURL,
-		TaskForgeToken:             a.cfg.TaskForgeToken,
-		TaskForgeEnabled:           a.cfg.TaskForgeEnabled,
-		TaskForgeGateway:           taskForgeGateway,
-		TaskForgeClient:            taskForgeClient,
-		ControllerURL:              a.cfg.ControllerURL,
-		TaskStateBackend:           taskStateBackend,
-		TaskStateBackendIsR1:       a.cfg.TaskForgeTaskV1Backend == "r1",
-		TaskForgeTaskListCutover:   a.cfg.TaskForgeTaskListCutover,
-		TaskForgeClaimsAudience:    a.cfg.TaskForgeClaimsAudience,
-		TaskReconcile:              taskReconcile,
-		TaskForgeMetaReader:        taskForgeMetaReader,
-		SignalOutbox:               signalOutbox,
-		WorkflowRead:               workflowRead,
-		TaskForgeRoutesCutover:     a.cfg.TaskForgeRoutesCutover,
-		TaskForgeRecoveryCutover:   a.cfg.TaskForgeRecoveryCutover,
-		TaskForgeDualWriteRequired: a.cfg.TaskForgeDualWriteRequired,
-		TaskForgeStopMetaWrites:    a.cfg.TaskForgeStopMetaWrites,
-		WorkerEnvBuilder:           a.envBuilder,
-		GatewayURL:                 a.cfg.WorkerEnv.AIGatewayURL,
-		DefaultWorkerRuntime:       a.cfg.DefaultWorkerRuntime,
-		DefaultManagerRuntime:      a.cfg.ManagerRuntime,
-		DefaultModel:               a.cfg.DefaultModel,
-		WorkerAgentDir:             a.cfg.WorkerAgentDir(),
-		PluginDir:                  a.cfg.PluginDir(),
-		SkillScanner:               a.skillScanner,
-		AdminPasswordRotation:      a.adminPasswordRotation(),
+		InternalToken:                  a.cfg.InternalToken,
+		TaskForgeURL:                   a.cfg.TaskForgeURL,
+		TaskForgeToken:                 a.cfg.TaskForgeToken,
+		TaskForgeEnabled:               a.cfg.TaskForgeEnabled,
+		TaskForgeGateway:               taskForgeGateway,
+		TaskForgeClient:                taskForgeClient,
+		ControllerURL:                  a.cfg.ControllerURL,
+		TaskStateBackend:               taskStateBackend,
+		TaskStateBackendIsR1:           a.cfg.TaskForgeTaskV1Backend == "r1",
+		TaskForgeTaskListCutover:       a.cfg.TaskForgeTaskListCutover,
+		TaskForgeClaimsAudience:        a.cfg.TaskForgeClaimsAudience,
+		TaskReconcile:                  taskReconcile,
+		TaskForgeMetaReader:            taskForgeMetaReader,
+		SignalOutbox:                   signalOutbox,
+		WorkflowRead:                   workflowRead,
+		TaskForgeRoutesCutover:         a.cfg.TaskForgeRoutesCutover,
+		TaskForgeRecoveryCutover:       a.cfg.TaskForgeRecoveryCutover,
+		TaskForgeDualWriteRequired:     a.cfg.TaskForgeDualWriteRequired,
+		TaskForgeStopMetaWrites:        a.cfg.TaskForgeStopMetaWrites,
+		TaskDispatchRequireMatrixReady: a.cfg.TaskDispatchRequireMatrixReady,
+		WorkerEnvBuilder:               a.envBuilder,
+		GatewayURL:                     a.cfg.WorkerEnv.AIGatewayURL,
+		DefaultWorkerRuntime:           a.cfg.DefaultWorkerRuntime,
+		DefaultManagerRuntime:          a.cfg.ManagerRuntime,
+		DefaultModel:                   a.cfg.DefaultModel,
+		WorkerAgentDir:                 a.cfg.WorkerAgentDir(),
+		PluginDir:                      a.cfg.PluginDir(),
+		SkillScanner:                   a.skillScanner,
+		AdminPasswordRotation:          a.adminPasswordRotation(),
 	})
 
 	// Optional controller → service observation writeback. Opt-in via

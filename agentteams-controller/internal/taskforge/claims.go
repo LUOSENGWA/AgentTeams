@@ -17,7 +17,11 @@ const (
 	ActorWorker  ActorType = "worker"
 	ActorManager ActorType = "manager"
 	ActorLeader  ActorType = "leader"
-	ActorSystem  ActorType = "system"
+	// ActorExternal is an externally managed, owner-bound assistant agent
+	// (RoleExternalAgent). Its OnBehalfOf carries the human owner for audit;
+	// Human stays false so human-only approval gates remain closed.
+	ActorExternal ActorType = "external"
+	ActorSystem   ActorType = "system"
 )
 
 type Claims struct {
@@ -25,6 +29,12 @@ type Claims struct {
 	ActorID    string
 	OnBehalfOf string
 	TeamID     string
+	// Teams is the full effective team set of a delegated external worker
+	// identity (owner Human teams intersected with delegatedTeams). It is
+	// appended to the signed canonical only when non-empty, so every
+	// existing claim stays byte-identical. Service-side project ACLs consult
+	// every entry (never on_behalf_of) to grant the owner's team scope.
+	Teams      []string
 	ProjectUID string
 	// Audience scopes v1 claims to one module (e.g. agentteams-service).
 	// Empty keeps the legacy v0 canonical for rollout compatibility.
@@ -52,25 +62,31 @@ var (
 func (c Claims) IsV1() bool { return c.Audience != "" }
 
 func (c Claims) Canonical() string {
+	base := ""
 	if c.IsV1() {
 		if c.Human {
-			return fmt.Sprintf("v2\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%d\ntrue",
+			base = fmt.Sprintf("v2\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%d\ntrue",
+				c.Audience, c.ActorType, c.ActorID, c.OnBehalfOf, c.TeamID, c.ProjectUID, c.RequestID, c.TraceID, c.TokenJTI, c.IssuedAt)
+		} else {
+			base = fmt.Sprintf("v1\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%d",
 				c.Audience, c.ActorType, c.ActorID, c.OnBehalfOf, c.TeamID, c.ProjectUID, c.RequestID, c.TraceID, c.TokenJTI, c.IssuedAt)
 		}
-		return fmt.Sprintf("v1\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%d",
-			c.Audience, c.ActorType, c.ActorID, c.OnBehalfOf, c.TeamID, c.ProjectUID, c.RequestID, c.TraceID, c.TokenJTI, c.IssuedAt)
-	}
-	if c.Human {
-		return fmt.Sprintf("v2\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%d\ntrue",
+	} else if c.Human {
+		base = fmt.Sprintf("v2\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%d\ntrue",
+			c.ActorType, c.ActorID, c.OnBehalfOf, c.TeamID, c.RequestID, c.TraceID, c.TokenJTI, c.IssuedAt)
+	} else {
+		base = fmt.Sprintf("v1\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%d",
 			c.ActorType, c.ActorID, c.OnBehalfOf, c.TeamID, c.RequestID, c.TraceID, c.TokenJTI, c.IssuedAt)
 	}
-	return fmt.Sprintf("v1\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%d",
-		c.ActorType, c.ActorID, c.OnBehalfOf, c.TeamID, c.RequestID, c.TraceID, c.TokenJTI, c.IssuedAt)
+	if len(c.Teams) > 0 {
+		base += "\n" + strings.Join(c.Teams, ",")
+	}
+	return base
 }
 
 func (c Claims) Validate() error {
-	for _, field := range []string{string(c.ActorType), c.ActorID, c.OnBehalfOf, c.TeamID, c.ProjectUID, c.Audience, c.RequestID, c.TraceID, c.TokenJTI} {
-		if strings.ContainsAny(field, "\r\n") {
+	for _, field := range append([]string{string(c.ActorType), c.ActorID, c.OnBehalfOf, c.TeamID, c.ProjectUID, c.Audience, c.RequestID, c.TraceID, c.TokenJTI}, c.Teams...) {
+		if strings.ContainsAny(field, "\r\n,") {
 			return ErrInvalidClaims
 		}
 	}

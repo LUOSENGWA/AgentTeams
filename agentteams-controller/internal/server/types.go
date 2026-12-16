@@ -153,14 +153,18 @@ type WorkerResponse struct {
 	LastActiveAt      string                     `json:"lastActiveAt,omitempty"`
 	// AgentStatus is the runtime task-level state reported by the worker
 	// heartbeat: "idle" / "running" / "disabled"; empty = not reported.
-	AgentStatus      string            `json:"agentStatus,omitempty"`
-	RunningTaskCount *int              `json:"runningTaskCount,omitempty"`
-	LastRunAt        string            `json:"lastRunAt,omitempty"`
-	LastFinishAt     string            `json:"lastFinishAt,omitempty"`
-	SkillWarnings    []string          `json:"skillWarnings,omitempty"`
-	ExposedPorts     []ExposedPortInfo `json:"exposedPorts,omitempty"`
-	Team             string            `json:"team,omitempty"`
-	Role             string            `json:"role,omitempty"`
+	AgentStatus      string   `json:"agentStatus,omitempty"`
+	RunningTaskCount *int     `json:"runningTaskCount,omitempty"`
+	LastRunAt        string   `json:"lastRunAt,omitempty"`
+	LastFinishAt     string   `json:"lastFinishAt,omitempty"`
+	SkillWarnings    []string `json:"skillWarnings,omitempty"`
+	// MatrixSyncReady reports that the Harness's Matrix sync consumer is live
+	// for the current runtime start; legacy runtimes never set it.
+	MatrixSyncReady   bool              `json:"matrixSyncReady,omitempty"`
+	MatrixSyncReadyAt string            `json:"matrixSyncReadyAt,omitempty"`
+	ExposedPorts      []ExposedPortInfo `json:"exposedPorts,omitempty"`
+	Team              string            `json:"team,omitempty"`
+	Role              string            `json:"role,omitempty"`
 }
 
 type ExposedPortInfo struct {
@@ -251,6 +255,8 @@ type WorkerStatusView struct {
 	SkillHotReload            bool     `json:"skillHotReload,omitempty"`
 	AutonomousChecksAvailable *bool    `json:"autonomousChecksAvailable,omitempty"`
 	SkillWarnings             []string `json:"skillWarnings,omitempty"`
+	MatrixSyncReady           bool     `json:"matrixSyncReady,omitempty"`
+	MatrixSyncReadyAt         string   `json:"matrixSyncReadyAt,omitempty"`
 	Name                      string   `json:"name"`
 	WorkerName                string   `json:"workerName,omitempty"`
 	Phase                     string   `json:"phase"`
@@ -272,6 +278,8 @@ type WorkerStatusView struct {
 type WorkerSpecStatusView struct {
 	SkillHotReload               bool              `json:"skillHotReload,omitempty"`
 	SkillWarnings                []string          `json:"skillWarnings,omitempty"`
+	MatrixSyncReady              bool              `json:"matrixSyncReady,omitempty"`
+	MatrixSyncReadyAt            string            `json:"matrixSyncReadyAt,omitempty"`
 	AutonomousChecksAvailable    *bool             `json:"autonomousChecksAvailable,omitempty"`
 	AutonomousChecksEvery        string            `json:"autonomousChecksEvery,omitempty"`
 	AutonomousChecksEnabled      *bool             `json:"autonomousChecksEnabled,omitempty"`
@@ -374,6 +382,8 @@ func (r WorkerResponse) StatusView() WorkerStatusView {
 		LastRunAt:                 r.LastRunAt,
 		LastFinishAt:              r.LastFinishAt,
 		SkillWarnings:             r.SkillWarnings,
+		MatrixSyncReady:           r.MatrixSyncReady,
+		MatrixSyncReadyAt:         r.MatrixSyncReadyAt,
 		Team:                      r.Team,
 		Role:                      r.Role,
 	}
@@ -423,6 +433,8 @@ func (r WorkerResponse) SpecStatusView() WorkerSpecStatusView {
 		LastRunAt:                    r.LastRunAt,
 		LastFinishAt:                 r.LastFinishAt,
 		SkillWarnings:                r.SkillWarnings,
+		MatrixSyncReady:              r.MatrixSyncReady,
+		MatrixSyncReadyAt:            r.MatrixSyncReadyAt,
 		ExposedPorts:                 r.ExposedPorts,
 		Team:                         r.Team,
 		Role:                         r.Role,
@@ -432,53 +444,55 @@ func (r WorkerResponse) SpecStatusView() WorkerSpecStatusView {
 // --- Team API types ---
 
 type CreateTeamRequest struct {
-	AllowLeaderPromptEdit        bool                       `json:"allowLeaderPromptEdit,omitempty"`
-	GitHubRepository             string                     `json:"githubRepository,omitempty"`
-	LeaderResponsibilities       string                     `json:"leaderResponsibilities,omitempty"`
-	Name                         string                     `json:"name"`
-	TeamName                     string                     `json:"teamName,omitempty"`
-	Description                  string                     `json:"description,omitempty"`
-	Admin                        *v1beta1.TeamAdminSpec     `json:"admin,omitempty"`
-	HumanMembers                 []v1beta1.TeamMemberSpec   `json:"humanMembers,omitempty"`
-	WorkerMembers                []v1beta1.TeamWorkerRef    `json:"workerMembers"`
-	HeartbeatEvery               string                     `json:"heartbeatEvery,omitempty"`
-	LlmStreamFirstContentTimeout string                     `json:"llmStreamFirstContentTimeout,omitempty"`
-	LlmStreamIdleTimeout         string                     `json:"llmStreamIdleTimeout,omitempty"`
-	LlmMaxRetries                string                     `json:"llmMaxRetries,omitempty"`
-	LlmBackoffBase               string                     `json:"llmBackoffBase,omitempty"`
-	LlmBackoffCap                string                     `json:"llmBackoffCap,omitempty"`
-	LlmMaxConcurrent             string                     `json:"llmMaxConcurrent,omitempty"`
-	LlmMaxQpm                    string                     `json:"llmMaxQpm,omitempty"`
-	LlmRateLimitPause            string                     `json:"llmRateLimitPause,omitempty"`
-	LlmRateLimitJitter           string                     `json:"llmRateLimitJitter,omitempty"`
-	LlmAcquireTimeout            string                     `json:"llmAcquireTimeout,omitempty"`
-	PeerMentions                 *bool                      `json:"peerMentions,omitempty"`
-	ChannelPolicy                *v1beta1.ChannelPolicySpec `json:"channelPolicy,omitempty"`
+	AllowLeaderPromptEdit        bool                           `json:"allowLeaderPromptEdit,omitempty"`
+	GitHubRepository             string                         `json:"githubRepository,omitempty"`
+	LeaderResponsibilities       string                         `json:"leaderResponsibilities,omitempty"`
+	Name                         string                         `json:"name"`
+	TeamName                     string                         `json:"teamName,omitempty"`
+	Description                  string                         `json:"description,omitempty"`
+	Admin                        *v1beta1.TeamAdminSpec         `json:"admin,omitempty"`
+	HumanMembers                 []v1beta1.TeamMemberSpec       `json:"humanMembers,omitempty"`
+	WorkerMembers                []v1beta1.TeamWorkerRef        `json:"workerMembers"`
+	ExternalAgentMembers         []v1beta1.TeamExternalAgentRef `json:"externalAgentMembers,omitempty"`
+	HeartbeatEvery               string                         `json:"heartbeatEvery,omitempty"`
+	LlmStreamFirstContentTimeout string                         `json:"llmStreamFirstContentTimeout,omitempty"`
+	LlmStreamIdleTimeout         string                         `json:"llmStreamIdleTimeout,omitempty"`
+	LlmMaxRetries                string                         `json:"llmMaxRetries,omitempty"`
+	LlmBackoffBase               string                         `json:"llmBackoffBase,omitempty"`
+	LlmBackoffCap                string                         `json:"llmBackoffCap,omitempty"`
+	LlmMaxConcurrent             string                         `json:"llmMaxConcurrent,omitempty"`
+	LlmMaxQpm                    string                         `json:"llmMaxQpm,omitempty"`
+	LlmRateLimitPause            string                         `json:"llmRateLimitPause,omitempty"`
+	LlmRateLimitJitter           string                         `json:"llmRateLimitJitter,omitempty"`
+	LlmAcquireTimeout            string                         `json:"llmAcquireTimeout,omitempty"`
+	PeerMentions                 *bool                          `json:"peerMentions,omitempty"`
+	ChannelPolicy                *v1beta1.ChannelPolicySpec     `json:"channelPolicy,omitempty"`
 }
 
 type UpdateTeamRequest struct {
-	AllowLeaderPromptEdit        *bool                      `json:"allowLeaderPromptEdit,omitempty"`
-	GitHubRepository             *string                    `json:"githubRepository,omitempty"`
-	LeaderResponsibilities       *string                    `json:"leaderResponsibilities,omitempty"`
-	AdminProvided                bool                       `json:"-"`
-	TeamName                     string                     `json:"teamName,omitempty"`
-	Description                  string                     `json:"description,omitempty"`
-	Admin                        *v1beta1.TeamAdminSpec     `json:"admin,omitempty"`
-	HumanMembers                 []v1beta1.TeamMemberSpec   `json:"humanMembers,omitempty"`
-	WorkerMembers                []v1beta1.TeamWorkerRef    `json:"workerMembers,omitempty"`
-	HeartbeatEvery               *string                    `json:"heartbeatEvery,omitempty"`
-	LlmStreamFirstContentTimeout *string                    `json:"llmStreamFirstContentTimeout,omitempty"`
-	LlmStreamIdleTimeout         *string                    `json:"llmStreamIdleTimeout,omitempty"`
-	LlmMaxRetries                *string                    `json:"llmMaxRetries,omitempty"`
-	LlmBackoffBase               *string                    `json:"llmBackoffBase,omitempty"`
-	LlmBackoffCap                *string                    `json:"llmBackoffCap,omitempty"`
-	LlmMaxConcurrent             *string                    `json:"llmMaxConcurrent,omitempty"`
-	LlmMaxQpm                    *string                    `json:"llmMaxQpm,omitempty"`
-	LlmRateLimitPause            *string                    `json:"llmRateLimitPause,omitempty"`
-	LlmRateLimitJitter           *string                    `json:"llmRateLimitJitter,omitempty"`
-	LlmAcquireTimeout            *string                    `json:"llmAcquireTimeout,omitempty"`
-	PeerMentions                 *bool                      `json:"peerMentions,omitempty"`
-	ChannelPolicy                *v1beta1.ChannelPolicySpec `json:"channelPolicy,omitempty"`
+	AllowLeaderPromptEdit        *bool                          `json:"allowLeaderPromptEdit,omitempty"`
+	GitHubRepository             *string                        `json:"githubRepository,omitempty"`
+	LeaderResponsibilities       *string                        `json:"leaderResponsibilities,omitempty"`
+	AdminProvided                bool                           `json:"-"`
+	TeamName                     string                         `json:"teamName,omitempty"`
+	Description                  string                         `json:"description,omitempty"`
+	Admin                        *v1beta1.TeamAdminSpec         `json:"admin,omitempty"`
+	HumanMembers                 []v1beta1.TeamMemberSpec       `json:"humanMembers,omitempty"`
+	WorkerMembers                []v1beta1.TeamWorkerRef        `json:"workerMembers,omitempty"`
+	ExternalAgentMembers         []v1beta1.TeamExternalAgentRef `json:"externalAgentMembers,omitempty"`
+	HeartbeatEvery               *string                        `json:"heartbeatEvery,omitempty"`
+	LlmStreamFirstContentTimeout *string                        `json:"llmStreamFirstContentTimeout,omitempty"`
+	LlmStreamIdleTimeout         *string                        `json:"llmStreamIdleTimeout,omitempty"`
+	LlmMaxRetries                *string                        `json:"llmMaxRetries,omitempty"`
+	LlmBackoffBase               *string                        `json:"llmBackoffBase,omitempty"`
+	LlmBackoffCap                *string                        `json:"llmBackoffCap,omitempty"`
+	LlmMaxConcurrent             *string                        `json:"llmMaxConcurrent,omitempty"`
+	LlmMaxQpm                    *string                        `json:"llmMaxQpm,omitempty"`
+	LlmRateLimitPause            *string                        `json:"llmRateLimitPause,omitempty"`
+	LlmRateLimitJitter           *string                        `json:"llmRateLimitJitter,omitempty"`
+	LlmAcquireTimeout            *string                        `json:"llmAcquireTimeout,omitempty"`
+	PeerMentions                 *bool                          `json:"peerMentions,omitempty"`
+	ChannelPolicy                *v1beta1.ChannelPolicySpec     `json:"channelPolicy,omitempty"`
 }
 
 // An explicit null clears the admin; omission preserves the current assignment.
@@ -498,24 +512,25 @@ func (req *UpdateTeamRequest) UnmarshalJSON(data []byte) error {
 }
 
 type TeamResponse struct {
-	Name               string                       `json:"name"`
-	TeamName           string                       `json:"teamName,omitempty"`
-	Phase              string                       `json:"phase"`
-	Description        string                       `json:"description,omitempty"`
-	Admin              *v1beta1.TeamAdminSpec       `json:"admin,omitempty"`
-	HumanMembers       []v1beta1.TeamMemberSpec     `json:"humanMembers,omitempty"`
-	WorkerMembers      []v1beta1.TeamWorkerRef      `json:"workerMembers"`
-	Members            []TeamMemberView             `json:"members,omitempty"`
-	LeaderName         string                       `json:"leaderName"`
-	HeartbeatEvery     string                       `json:"heartbeatEvery,omitempty"`
-	TeamRoomID         string                       `json:"teamRoomID,omitempty"`
-	LeaderDMRoomID     string                       `json:"leaderDMRoomID,omitempty"`
-	LeaderReady        bool                         `json:"leaderReady"`
-	ReadyWorkers       int                          `json:"readyWorkers"`
-	TotalWorkers       int                          `json:"totalWorkers"`
-	Message            string                       `json:"message,omitempty"`
-	WorkerNames        []string                     `json:"workerNames,omitempty"`
-	WorkerExposedPorts map[string][]ExposedPortInfo `json:"workerExposedPorts,omitempty"`
+	Name                 string                         `json:"name"`
+	TeamName             string                         `json:"teamName,omitempty"`
+	Phase                string                         `json:"phase"`
+	Description          string                         `json:"description,omitempty"`
+	Admin                *v1beta1.TeamAdminSpec         `json:"admin,omitempty"`
+	HumanMembers         []v1beta1.TeamMemberSpec       `json:"humanMembers,omitempty"`
+	WorkerMembers        []v1beta1.TeamWorkerRef        `json:"workerMembers"`
+	ExternalAgentMembers []v1beta1.TeamExternalAgentRef `json:"externalAgentMembers,omitempty"`
+	Members              []TeamMemberView               `json:"members,omitempty"`
+	LeaderName           string                         `json:"leaderName"`
+	HeartbeatEvery       string                         `json:"heartbeatEvery,omitempty"`
+	TeamRoomID           string                         `json:"teamRoomID,omitempty"`
+	LeaderDMRoomID       string                         `json:"leaderDMRoomID,omitempty"`
+	LeaderReady          bool                           `json:"leaderReady"`
+	ReadyWorkers         int                            `json:"readyWorkers"`
+	TotalWorkers         int                            `json:"totalWorkers"`
+	Message              string                         `json:"message,omitempty"`
+	WorkerNames          []string                       `json:"workerNames,omitempty"`
+	WorkerExposedPorts   map[string][]ExposedPortInfo   `json:"workerExposedPorts,omitempty"`
 
 	GitHubRepository       string `json:"githubRepository,omitempty"`
 	LeaderResponsibilities string `json:"leaderResponsibilities,omitempty"`
@@ -543,6 +558,9 @@ type TeamResponse struct {
 type TeamMemberView struct {
 	Name                        string   `json:"name"`
 	Role                        string   `json:"role"`
+	Kind                        string   `json:"kind,omitempty"`
+	OwnerHuman                  string   `json:"ownerHuman,omitempty"`
+	BindingStatus               string   `json:"bindingStatus,omitempty"`
 	MatrixUserID                string   `json:"matrixUserID,omitempty"`
 	Runtime                     string   `json:"runtime,omitempty"`
 	Phase                       string   `json:"phase"`

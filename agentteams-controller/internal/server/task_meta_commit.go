@@ -244,7 +244,7 @@ func (h *ProjectHandler) resolveTaskMetaCommitKey(
 				writeError(w, http.StatusForbidden, "worker can only commit the meta of a task in its own team")
 				return "", "", false
 			}
-		case authpkg.RoleTeamLeader, authpkg.RoleHuman:
+		case authpkg.RoleTeamLeader, authpkg.RoleHuman, authpkg.RoleExternalAgent:
 			if err := h.checkProjectAccess(caller, team, crToEffective); err != nil {
 				if _, denied := err.(*accessDeniedError); denied {
 					writeError(w, http.StatusNotFound, "task not found")
@@ -360,6 +360,85 @@ func (h *ProjectHandler) GetTaskMeta(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(data)
 }
 
+// validateExternalAgentAssignmentCommit enforces the assignment-authority
+// and external-execution boundaries on a task meta commit. Only the owner H
+// or a Leader of one of H's teams may assign/instruct an ExternalAgent; an
+// external agent itself may only update the meta of a task assigned to it
+// and may never change the assignment. Non-external targets keep the
+// existing rules unchanged.
+func (h *ProjectHandler) validateExternalAgentAssignmentCommit(
+	w http.ResponseWriter,
+	r *http.Request,
+	team string,
+	current map[string]json.RawMessage,
+	next map[string]json.RawMessage,
+) bool {
+	caller := authpkg.CallerFromContext(r.Context())
+	oldTarget := assignmentTargetFromMap(current)
+	newTarget := assignmentTargetFromMap(next)
+	if canonicalAccount(oldTarget) == canonicalAccount(newTarget) {
+		if caller != nil && caller.Role == authpkg.RoleExternalAgent && !externalTaskAssignedTo(oldTarget, caller) {
+			writeError(w, http.StatusForbidden, "external agent may only update a task assigned to it")
+			return false
+		}
+		return true
+	}
+	// Any assignment change is an instruct/assign action. External workers
+	// are execution identities only.
+	if caller != nil && caller.Role == authpkg.RoleExternalAgent {
+		writeError(w, http.StatusForbidden, "external agent may not assign or reassign tasks")
+		return false
+	}
+	reader := client.Reader(h.configReader)
+	if reader == nil {
+		reader = h.client
+	}
+	for _, target := range []string{oldTarget, newTarget} {
+		if strings.TrimSpace(target) == "" {
+			continue
+		}
+		agent, err := externalAgentByRef(r.Context(), reader, h.namespace, target)
+		if err != nil || agent == nil {
+			continue
+		}
+		if !externalAgentAssignableBy(r.Context(), reader, h.namespace, caller, team, agent) {
+			writeError(w, http.StatusForbidden, "only the owner or a Leader of the owner's team may assign this external agent")
+			return false
+		}
+	}
+	return true
+}
+
+func assignmentTargetFromMap(m map[string]json.RawMessage) string {
+	if m == nil {
+		return ""
+	}
+	for _, key := range []string{"assigned_to", "assigned_to_name", "assignee", "assignee_id"} {
+		raw, ok := m[key]
+		if !ok {
+			continue
+		}
+		var target string
+		if json.Unmarshal(raw, &target) == nil && strings.TrimSpace(target) != "" {
+			return strings.TrimSpace(target)
+		}
+	}
+	return ""
+}
+
+func externalTaskAssignedTo(assigned string, caller *authpkg.CallerIdentity) bool {
+	if caller == nil || strings.TrimSpace(assigned) == "" {
+		return false
+	}
+	want := canonicalAccount(assigned)
+	for _, alias := range []string{caller.Username, caller.WorkerName, caller.MatrixUserID} {
+		if alias != "" && canonicalAccount(alias) == want {
+			return true
+		}
+	}
+	return false
+}
+
 // PutTaskMeta conditionally commits a task's full meta.json against the
 // version the caller read (#1471) — or creates it on the first creation
 // (create-if-absent, If-None-Match: *). See the file header for why.
@@ -427,6 +506,9 @@ func (h *ProjectHandler) PutTaskMeta(w http.ResponseWriter, r *http.Request) {
 		if !validateTaskFileIndexCommit(w, nil, body) {
 			return
 		}
+		if !h.validateExternalAgentAssignmentCommit(w, r, strings.TrimSpace(r.URL.Query().Get("team")), nil, asObject) {
+			return
+		}
 		h.putTaskMetaCreateIfAbsent(w, r, taskID, body)
 		return
 	}
@@ -464,6 +546,14 @@ func (h *ProjectHandler) PutTaskMeta(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !h.validateExecutionCommit(w, r, current, body) {
+		return
+	}
+	var currentObj map[string]json.RawMessage
+	if json.Unmarshal(current, &currentObj) != nil {
+		writeError(w, http.StatusForbidden, "task meta is not a readable object")
+		return
+	}
+	if !h.validateExternalAgentAssignmentCommit(w, r, team, currentObj, asObject) {
 		return
 	}
 	// The commit must not drop the status: a task meta without one is not a
@@ -535,7 +625,7 @@ func (h *ProjectHandler) PutTaskMeta(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !validateMainTaskAuthority(w, current, body, authpkg.CallerFromContext(r.Context())) {
+	if !h.validateMainTaskAuthority(w, r, team, current, body, authpkg.CallerFromContext(r.Context())) {
 		return
 	}
 
@@ -652,7 +742,7 @@ func (h *ProjectHandler) putTaskMetaCreateIfAbsent(
 		return
 	}
 
-	if !validateMainTaskAuthority(w, nil, body, caller) {
+	if !h.validateMainTaskAuthority(w, r, team, nil, body, caller) {
 		return
 	}
 
@@ -1559,16 +1649,42 @@ func (h *ProjectHandler) validateW2DecisionAuthority(
 	return true
 }
 
-// A subtask's plan membership is immutable; only a decision authority may
-// write the coordinating main Task. Worker execution never mutates its parent.
-func validateMainTaskAuthority(w http.ResponseWriter, before, after []byte, caller *authpkg.CallerIdentity) bool {
+// A subtask's plan membership is immutable once established; only a decision
+// authority may write the coordinating main Task. Worker execution never
+// mutates its parent.
+//
+// The one exception is the FIRST binding of a child whose meta was created
+// outside the delegate_task flow — the Controller's DAG expansion creates the
+// child task record without seeding meta.json, so the child's meta can come
+// into existence (create-if-absent) with no main_task_id at all, and no later
+// commit may ever add the field. That dead-ends acceptance and completion for
+// every controller-created subtask (the xstack F6 layer-4 deadlock), so a
+// first-time binding (empty -> value) is permitted when the caller owns the
+// referenced coordinating main task — or is a decider. Reassigning an
+// established binding (value -> different value) stays 403 for everyone.
+func (h *ProjectHandler) validateMainTaskAuthority(w http.ResponseWriter, r *http.Request, team string, before, after []byte, caller *authpkg.CallerIdentity) bool {
 	var old, next map[string]any
 	_ = json.Unmarshal(before, &old)
 	_ = json.Unmarshal(after, &next)
 	if old != nil {
-		for _, key := range []string{"main_task_id", "task_kind"} {
-			if coordinationString(old, key) != coordinationString(next, key) {
-				writeError(w, 403, "task plan membership is immutable")
+		if coordinationString(old, "task_kind") != coordinationString(next, "task_kind") {
+			writeError(w, 403, "task plan membership is immutable")
+			return false
+		}
+		oldMain, nextMain := coordinationString(old, "main_task_id"), coordinationString(next, "main_task_id")
+		switch {
+		case oldMain == nextMain:
+		case oldMain != "":
+			writeError(w, 403, "task plan membership is immutable")
+			return false
+		case nextMain == "":
+			// empty -> empty was handled by the equal case; empty -> missing
+			// would drop a field the runtimes rely on, so refuse it too.
+			writeError(w, 403, "task plan membership is immutable")
+			return false
+		default: // first-time binding of an unbound child
+			if !h.mainTaskBindingAllowed(r, team, nextMain, caller) {
+				writeError(w, 403, "only the coordinating main task's owner or a decision authority may bind a subtask's plan membership")
 				return false
 			}
 		}
@@ -1578,4 +1694,31 @@ func validateMainTaskAuthority(w http.ResponseWriter, before, after []byte, call
 		return false
 	}
 	return true
+}
+
+// mainTaskBindingAllowed decides whether caller may bind a subtask to the
+// main task named by mainID. Deciders (manager/admin/leader/human) may
+// always; a worker may only when it owns that main task. An unreadable main
+// meta fails closed — a binding to a task nobody can prove exists must not
+// pass.
+func (h *ProjectHandler) mainTaskBindingAllowed(r *http.Request, team, mainID string, caller *authpkg.CallerIdentity) bool {
+	if classifyCommitActor(caller) == actorDecider {
+		return true
+	}
+	if caller == nil || mainID == "" || !coordinationSafeID.MatchString(mainID) {
+		return false
+	}
+	prefix := "teams/" + team + "/shared/tasks/"
+	mainMeta, _, err := h.taskState.ReadTask(r.Context(), prefix+mainID+"/meta.json")
+	if err != nil {
+		return false
+	}
+	var meta map[string]any
+	if json.Unmarshal(mainMeta, &meta) != nil {
+		return false
+	}
+	if coordinationString(meta, "task_kind") != "main" {
+		return false
+	}
+	return canonicalAccount(coordinationString(meta, "assigned_to")) == canonicalAccount(caller.Username)
 }

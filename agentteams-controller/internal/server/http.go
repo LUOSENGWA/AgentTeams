@@ -139,8 +139,12 @@ type ServerDeps struct {
 	// (task discovery + execution commit) onto the task/v1 state backend seam.
 	// Effective only when TaskStateBackend is wired; off by default.
 	TaskForgeRecoveryCutover bool
-	WorkerAgentDir           string // source of builtin agent templates (skill catalog)
-	PluginDir                string // bundled plugin packages (skill catalog plugin source); empty = no plugin entries
+	// TaskDispatchRequireMatrixReady gates handoff creation and Matrix
+	// assignment delivery on the recipient Harness having reported
+	// matrixSyncReady for its current runtime start. Off by default.
+	TaskDispatchRequireMatrixReady bool
+	WorkerAgentDir                 string // source of builtin agent templates (skill catalog)
+	PluginDir                      string // bundled plugin packages (skill catalog plugin source); empty = no plugin entries
 }
 
 // HTTPServer serves the unified controller REST API.
@@ -295,6 +299,21 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// The catalog is spec-derived (shared registry x spec.mcpServers):
 	// stable while specs are, so it is ETag/304-protected (#1475 PR-3).
 	mux.Handle("GET /api/v1/mcp-servers", mw.RequireAuthz(authpkg.ActionList, "mcp-server", nil)(httputil.ETagMiddleware(http.HandlerFunc(rh.ListMCPServers))))
+
+	// Externally managed agents (#1681 Phase 1): locally hosted agent
+	// identities onboarded through one-time join codes. The admin
+	// management surface is standard authz; the /api/v1/join exchange path
+	// carries no pre-auth by design — the join code is the credential.
+	eah := NewExternalAgentHandler(deps.Client, deps.Namespace, deps.MatrixClient, deps.MatrixConfig.ServerURL, deps.MatrixConfig.AppServiceEnabled, deps.MatrixConfig.AdminUser, auditClient)
+	mux.Handle("POST /api/v1/agents", mw.RequireAuthz(authpkg.ActionCreate, "externalagent", nil)(http.HandlerFunc(eah.CreateExternalAgent)))
+	mux.Handle("GET /api/v1/agents/{id}", mw.RequireAuthz(authpkg.ActionGet, "externalagent", nameFn)(http.HandlerFunc(eah.GetExternalAgent)))
+	mux.Handle("POST /api/v1/agents/{id}/join-codes", mw.RequireAuthz(authpkg.ActionCreate, "externalagent", nameFn)(http.HandlerFunc(eah.CreateJoinCode)))
+	mux.Handle("GET /api/v1/agents/{id}/join-codes", mw.RequireAuthz(authpkg.ActionGet, "externalagent", nameFn)(http.HandlerFunc(eah.ListJoinCodes)))
+	mux.Handle("POST /api/v1/agents/{id}/join-codes/{codeId}/revoke", mw.RequireAuthz(authpkg.ActionUpdate, "externalagent", nameFn)(http.HandlerFunc(eah.RevokeJoinCode)))
+	mux.Handle("POST /api/v1/agents/{id}/unbind", mw.RequireAuthz(authpkg.ActionUpdate, "externalagent", nameFn)(http.HandlerFunc(eah.UnbindAgent)))
+	mux.Handle("POST /api/v1/join", http.HandlerFunc(eah.ExchangeJoin))
+	mux.Handle("GET /api/v1/join/status", http.HandlerFunc(eah.JoinStatus))
+	mux.Handle("POST /api/v1/join/revoke", http.HandlerFunc(eah.RevokeJoin))
 
 	probe := &workerGatewayProbe{client: deps.Client, namespace: deps.Namespace, gatewayURL: deps.GatewayURL, gateway: deps.Gateway, healthStore: deps.OSS}
 	if deps.Provisioner != nil {
@@ -465,10 +484,14 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	projh.SetWorkflowRead(deps.WorkflowRead)
 	projh.SetTaskForgeReader(deps.TaskForgeMetaReader, deps.TaskForgeClaimsAudience)
 	projh.SetStopMetaWrites(deps.TaskForgeStopMetaWrites)
+	projh.requireMatrixReady = deps.TaskDispatchRequireMatrixReady
 	projh.coordination = s.coordination
 	s.coordination.taskNotifications = projh
 	recovery := NewTaskRecoveryHandler(projh, deps)
 	projh.recovery = recovery
+	// Unbind/revoke cleans task-room access and flags in-flight assignments
+	// through the same task-state backend the task protocol uses.
+	eah.taskState = projh.taskState
 	mux.Handle("GET /api/v1/task-deliveries", mw.Authenticate(http.HandlerFunc(s.coordination.ListTaskDeliveries)))
 	mux.Handle("POST /api/v1/tasks/native-operations", mw.Authenticate(http.HandlerFunc(projh.NativeTaskOperation)))
 	// codex/task-protocol-129, S2 2026-11-21). The pre-task-protocol int
