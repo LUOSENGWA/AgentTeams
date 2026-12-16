@@ -206,10 +206,10 @@ Behaviour:
 
 ## Offline / air-gapped installs (`source: "local"`)
 
-> The local artifact source is present in the current development build, not
-> in the v1.2.9 release. On a v1.2.9 deployment, the available offline path is
-> QwenPaw's own `POST /api/plugins/upload?force=true` (zip), with the
-> durability caveat below.
+> The local artifact source is available in builds that include this change
+> (including the current development build), not in the v1.2.9 release. On a
+> v1.2.9 deployment, the available offline path is QwenPaw's own
+> `POST /api/plugins/upload?force=true` (zip), with the durability caveat below.
 
 The install routes can read an artifact from one deployment-level directory
 instead of the public Millforge hosts:

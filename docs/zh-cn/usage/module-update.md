@@ -178,7 +178,7 @@ controller 侧强制的取数规则：仅允许上述两个 raw 主机、**禁�
 
 ## 离线 / 气隙安装（`source: "local"`）
 
-> 本地制品源在**当前开发构建**中提供，v1.2.9 发布版没有。v1.2.9 上可用的离线路径是 QwenPaw 自己的 `POST /api/plugins/upload?force=true`（zip），但仍受下文“持久化”说明约束。
+> 本地制品源在**包含本改动的构建**（包括当前开发构建）中提供，v1.2.9 发布版没有。v1.2.9 上可用的离线路径是 QwenPaw 自己的 `POST /api/plugins/upload?force=true`（zip），但仍受下文“持久化”说明约束。
 
 安装路由可以从一个**部署级目录**读取产物，而不是访问公网 Millforge：
 
