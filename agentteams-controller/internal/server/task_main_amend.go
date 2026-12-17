@@ -133,6 +133,9 @@ func appendMainTaskCorrection(main map[string]any, id, status, round string, inp
 		if node.AssigneeType != "" {
 			replacementNode["assignee_type"] = node.AssigneeType
 		}
+		if node.RequireHumanApproval {
+			replacementNode["decision_class"] = "r1"
+		}
 		nodes = append(nodes, replacementNode)
 	}
 	if amendments == nil {

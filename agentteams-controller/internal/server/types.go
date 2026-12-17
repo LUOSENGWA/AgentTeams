@@ -20,6 +20,7 @@ type CreateWorkerRequest struct {
 	SubagentModel                string                             `json:"subagentModel,omitempty"`
 	LlmStreamFirstContentTimeout string                             `json:"llmStreamFirstContentTimeout,omitempty"`
 	LlmStreamIdleTimeout         string                             `json:"llmStreamIdleTimeout,omitempty"`
+	IdleTimeout                  string                             `json:"idleTimeout,omitempty"`
 	ModelProvider                string                             `json:"modelProvider,omitempty"`
 	Runtime                      string                             `json:"runtime,omitempty"`
 	Image                        string                             `json:"image,omitempty"`
@@ -67,6 +68,7 @@ type UpdateWorkerRequest struct {
 	// back to the team default / registry default).
 	LlmStreamFirstContentTimeout *string                            `json:"llmStreamFirstContentTimeout,omitempty"`
 	LlmStreamIdleTimeout         *string                            `json:"llmStreamIdleTimeout,omitempty"`
+	IdleTimeout                  *string                            `json:"idleTimeout,omitempty"`
 	LlmMaxRetries                *string                            `json:"llmMaxRetries,omitempty"`
 	LlmBackoffBase               *string                            `json:"llmBackoffBase,omitempty"`
 	LlmBackoffCap                *string                            `json:"llmBackoffCap,omitempty"`
@@ -122,6 +124,7 @@ type WorkerResponse struct {
 	// LlmStream* mirror WorkerSpec ("" = unset). See WorkerSpec.LlmStream*.
 	LlmStreamFirstContentTimeout string `json:"llmStreamFirstContentTimeout,omitempty"`
 	LlmStreamIdleTimeout         string `json:"llmStreamIdleTimeout,omitempty"`
+	IdleTimeout                  string `json:"idleTimeout,omitempty"`
 	LlmMaxRetries                string `json:"llmMaxRetries,omitempty"`
 	LlmBackoffBase               string `json:"llmBackoffBase,omitempty"`
 	LlmBackoffCap                string `json:"llmBackoffCap,omitempty"`
@@ -224,8 +227,10 @@ type WorkerSpecView struct {
 	State                        string            `json:"state,omitempty"`
 	Model                        string            `json:"model,omitempty"`
 	SubagentModel                string            `json:"subagentModel,omitempty"`
+	ApprovalMode                 string            `json:"approvalMode,omitempty"`
 	LlmStreamFirstContentTimeout string            `json:"llmStreamFirstContentTimeout,omitempty"`
 	LlmStreamIdleTimeout         string            `json:"llmStreamIdleTimeout,omitempty"`
+	IdleTimeout                  string            `json:"idleTimeout,omitempty"`
 	LlmMaxRetries                string            `json:"llmMaxRetries,omitempty"`
 	LlmBackoffBase               string            `json:"llmBackoffBase,omitempty"`
 	LlmBackoffCap                string            `json:"llmBackoffCap,omitempty"`
@@ -291,8 +296,10 @@ type WorkerSpecStatusView struct {
 	State                        string            `json:"state,omitempty"`
 	Model                        string            `json:"model,omitempty"`
 	SubagentModel                string            `json:"subagentModel,omitempty"`
+	ApprovalMode                 string            `json:"approvalMode,omitempty"`
 	LlmStreamFirstContentTimeout string            `json:"llmStreamFirstContentTimeout,omitempty"`
 	LlmStreamIdleTimeout         string            `json:"llmStreamIdleTimeout,omitempty"`
+	IdleTimeout                  string            `json:"idleTimeout,omitempty"`
 	LlmMaxRetries                string            `json:"llmMaxRetries,omitempty"`
 	LlmBackoffBase               string            `json:"llmBackoffBase,omitempty"`
 	LlmBackoffCap                string            `json:"llmBackoffCap,omitempty"`
@@ -337,8 +344,10 @@ func (r WorkerResponse) SpecView() WorkerSpecView {
 		State:                        r.State,
 		Model:                        r.Model,
 		SubagentModel:                r.SubagentModel,
+		ApprovalMode:                 r.ApprovalMode,
 		LlmStreamFirstContentTimeout: r.LlmStreamFirstContentTimeout,
 		LlmStreamIdleTimeout:         r.LlmStreamIdleTimeout,
+		IdleTimeout:                  r.IdleTimeout,
 		LlmMaxRetries:                r.LlmMaxRetries,
 		LlmBackoffBase:               r.LlmBackoffBase,
 		LlmBackoffCap:                r.LlmBackoffCap,
@@ -405,8 +414,10 @@ func (r WorkerResponse) SpecStatusView() WorkerSpecStatusView {
 		State:                        r.State,
 		Model:                        r.Model,
 		SubagentModel:                r.SubagentModel,
+		ApprovalMode:                 r.ApprovalMode,
 		LlmStreamFirstContentTimeout: r.LlmStreamFirstContentTimeout,
 		LlmStreamIdleTimeout:         r.LlmStreamIdleTimeout,
+		IdleTimeout:                  r.IdleTimeout,
 		LlmMaxRetries:                r.LlmMaxRetries,
 		LlmBackoffBase:               r.LlmBackoffBase,
 		LlmBackoffCap:                r.LlmBackoffCap,

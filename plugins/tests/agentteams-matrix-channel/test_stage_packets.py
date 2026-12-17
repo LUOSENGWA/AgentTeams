@@ -199,7 +199,7 @@ class _StagePacketMixin:
     def test_api_progress_projection_never_starts_another_agent_turn(self):
         channel = self.channel_type(process=lambda *args, **kwargs: None)
         channel._is_dm_room = AsyncMock(side_effect=AssertionError("projection reached routing"))
-        event = SimpleNamespace(source={"content": {"org.agentteams.progress_only": True, "m.mentions": {"user_ids": ["@receiver:test"]}}})
+        event = SimpleNamespace(event_id="$progress", source={"content": {"org.agentteams.progress_only": True, "m.mentions": {"user_ids": ["@receiver:test"]}}})
         asyncio.run(channel._on_room_event(SimpleNamespace(room_id="!room:test"), event))
 
 

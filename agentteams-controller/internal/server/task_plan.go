@@ -29,7 +29,8 @@ type taskPlanNode struct {
 	// AssigneeType is resolved by the server ("worker" or "external"). It is
 	// never trusted from the request body: validatePlanAssignees stamps the
 	// type after resolving the registered identity.
-	AssigneeType string `json:"assigneeType,omitempty"`
+	AssigneeType         string `json:"assigneeType,omitempty"`
+	RequireHumanApproval bool   `json:"requireHumanApproval,omitempty"`
 }
 
 type taskPlanRequest struct {
@@ -239,6 +240,9 @@ func (h *ProjectHandler) PlanTask(w http.ResponseWriter, r *http.Request) {
 				"spec": "# Original request\n" + coordinationString(main, "spec") + "\n\n# Your assignment\n" + node.Spec}
 			if node.AssigneeType != "" {
 				plannedNode["assignee_type"] = node.AssigneeType
+			}
+			if node.RequireHumanApproval {
+				plannedNode["decision_class"] = "r1"
 			}
 			nodes = append(nodes, plannedNode)
 		}
