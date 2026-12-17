@@ -951,8 +951,8 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		Provisioner:           a.provisioner,
 
 		InternalToken:              a.cfg.InternalToken,
-		ServiceURL:                     a.cfg.ServiceURL,
-		ReMeAutoProvision:              a.cfg.ReMeAutoProvision,
+		ReMeServiceURL:             a.cfg.ReMeServiceURL,
+		ReMeAutoProvision:          a.cfg.ReMeAutoProvision,
 		TaskForgeURL:               a.cfg.TaskForgeURL,
 		TaskForgeToken:             a.cfg.TaskForgeToken,
 		TaskForgeEnabled:           a.cfg.TaskForgeEnabled,
@@ -980,7 +980,6 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		PluginDir:                  a.cfg.PluginDir(),
 		SkillScanner:               a.skillScanner,
 		AdminPasswordRotation:      a.adminPasswordRotation(),
-
 	})
 
 	// Optional controller → service observation writeback. Opt-in via
