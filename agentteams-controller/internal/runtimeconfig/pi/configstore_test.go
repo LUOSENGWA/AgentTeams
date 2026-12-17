@@ -203,7 +203,8 @@ func TestWriteMCPServersAccepted(t *testing.T) {
 	m := newManager(store)
 	_, err := m.Write(context.Background(), "pi-lab-w1", map[string]any{
 		"mcp": map[string]any{"servers": map[string]any{
-			"mytools": map[string]any{"url": "https://mcp.example:8443", "transport": "streamable-http"},
+			"mytools": map[string]any{"url": "https://mcp.example:8443", "transport": "streamable-http",
+				"headers": map[string]any{"Authorization": "Bearer tok-1"}},
 		}},
 	}, "")
 	if err != nil {
@@ -220,6 +221,10 @@ func TestWriteMCPServersAccepted(t *testing.T) {
 	entry, ok := servers["mytools"].(map[string]any)
 	if !ok || entry["url"] != "https://mcp.example:8443" || entry["transport"] != "streamable-http" {
 		t.Fatalf("projected MCP server = %#v", servers)
+	}
+	headers, _ := entry["headers"].(map[string]any)
+	if headers["Authorization"] != "Bearer tok-1" {
+		t.Fatalf("projected MCP headers = %#v", entry["headers"])
 	}
 }
 

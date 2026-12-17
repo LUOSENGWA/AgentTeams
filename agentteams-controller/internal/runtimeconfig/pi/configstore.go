@@ -793,6 +793,9 @@ func projectValues(doc map[string]any) map[string]any {
 			if transport, ok := entry["transport"].(string); ok && strings.TrimSpace(transport) != "" {
 				server["transport"] = transport
 			}
+			if headers, ok := entry["headers"].(map[string]any); ok && len(headers) > 0 {
+				server["headers"] = headers
+			}
 			mcpServers[name] = server
 		}
 		values["mcp"] = map[string]any{"servers": mcpServers}
@@ -903,6 +906,23 @@ func mcpServersFromValue(value any) ([]any, error) {
 		if t, ok := entry["transport"].(string); ok && strings.TrimSpace(t) != "" {
 			srv["transport"] = t
 		}
+		if raw, ok := entry["headers"]; ok {
+			hdrObj, ok := raw.(map[string]any)
+			if !ok {
+				return nil, fmt.Errorf("MCP server %q headers must be an object", name)
+			}
+			headers := map[string]any{}
+			for k, v := range hdrObj {
+				s, ok := v.(string)
+				if !ok || strings.TrimSpace(k) == "" || strings.TrimSpace(s) == "" {
+					return nil, fmt.Errorf("MCP server %q header %q must be a non-empty string", name, k)
+				}
+				headers[k] = s
+			}
+			if len(headers) > 0 {
+				srv["headers"] = headers
+			}
+		}
 		if app, ok := entry["approvals"]; ok {
 			appObj, ok := app.(map[string]any)
 			if !ok {
@@ -926,7 +946,7 @@ func mcpServersFromValue(value any) ([]any, error) {
 			}
 		}
 		for k := range entry {
-			if k != "url" && k != "transport" && k != "approvals" && k != "name" {
+			if k != "url" && k != "transport" && k != "approvals" && k != "name" && k != "headers" {
 				return nil, fmt.Errorf("MCP server %q has unknown field %q", name, k)
 			}
 		}
