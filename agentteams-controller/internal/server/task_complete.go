@@ -39,6 +39,7 @@ type taskCompletion struct {
 	ForcedBy          string              `json:"forcedBy,omitempty"`
 	RequestDigest     string              `json:"request_digest"`
 	Artifacts         []taskFinalArtifact `json:"artifacts,omitempty"`
+	ArtifactSelection string              `json:"artifact_selection,omitempty"`
 	ID                string              `json:"id"`
 	ReportSHA256      string              `json:"report_sha256"`
 }
@@ -235,8 +236,21 @@ func (h *ProjectHandler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		// Accepted outputs remain available in the task. Only explicitly selected
-		// deliverables travel with the report to the original conversation.
+		// F-G023-040: when the caller omits the optional artifacts field, attach
+		// all accepted child artifacts instead of silently publishing none. An
+		// explicit empty list remains an opt-out; forced completion keeps its
+		// current safety rule (only explicitly selected completed artifacts).
+		artifactsAuto := false
+		if !forced && input.Artifacts == nil && len(available) > 0 {
+			selectedArtifacts = make([]string, 0, len(available))
+			for id := range available {
+				selectedArtifacts = append(selectedArtifacts, id)
+			}
+			sort.Strings(selectedArtifacts)
+			artifactsAuto = true
+		}
+		// Accepted outputs remain available in the task. Selected deliverables
+		// travel with the report to the original conversation.
 		finalFiles := make([]taskFinalArtifact, 0, len(selectedArtifacts))
 		for _, ref := range selectedArtifacts {
 			file, exists := available[ref]
@@ -285,7 +299,18 @@ func (h *ProjectHandler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 		completionHash := sha256.Sum256(completionIdentity)
 		completionID := hex.EncodeToString(completionHash[:])
 		caller := authpkg.CallerFromContext(r.Context())
-		completion := taskCompletion{ID: completionID, ReportSHA256: digest, RequestDigest: requestDigest, Artifacts: finalFiles}
+		selection := "explicit"
+		switch {
+		case forced:
+			selection = "forced"
+		case artifactsAuto:
+			selection = "auto"
+		case input.Artifacts == nil:
+			selection = "none"
+		case len(*input.Artifacts) == 0:
+			selection = "empty"
+		}
+		completion := taskCompletion{ID: completionID, ReportSHA256: digest, RequestDigest: requestDigest, Artifacts: finalFiles, ArtifactSelection: selection}
 		action := "complete_task"
 		if forced {
 			action = "force_finish"

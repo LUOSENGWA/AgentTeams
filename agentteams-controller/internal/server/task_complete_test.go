@@ -276,7 +276,7 @@ func TestTaskCompleteExplicitEmptyFilesDoNotRepublishAcceptedFiles(t *testing.T)
 	if err := json.Unmarshal(data, &main); err != nil {
 		t.Fatal(err)
 	}
-	if len(main.Completion.Artifacts) != 0 || main.Files.Heads["result.md"] == "" {
+	if len(main.Completion.Artifacts) != 0 || main.Completion.ArtifactSelection != "empty" || main.Files.Heads["result.md"] == "" {
 		t.Fatalf("empty selection must retain the final report without inherited files: %s", data)
 	}
 	event, err := h.coordination.resolve(t.Context(), coordinationEvent{Kind: "main_task_completed", MainTaskID: "main"}, leader)
@@ -299,7 +299,7 @@ func TestTaskCompleteExplicitEmptyFilesDoNotRepublishAcceptedFiles(t *testing.T)
 	}
 }
 
-func TestTaskCompleteDefaultsToOnlyTheAcceptanceReport(t *testing.T) {
+func TestTaskCompleteAutoAttachesAcceptedArtifactsWhenOmitted(t *testing.T) {
 	h, store, leader := taskCompleteFixture(t)
 	w := callTaskComplete(h, leader, "All checks passed")
 	var result struct {
@@ -308,13 +308,40 @@ func TestTaskCompleteDefaultsToOnlyTheAcceptanceReport(t *testing.T) {
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil {
 		t.Fatal(w.Body.String())
 	}
-	data, err := store.GetObject(t.Context(), coordinationPending+result.Notification.EventID+".json")
+	data, err := store.GetObject(t.Context(), "teams/alpha/shared/tasks/main/meta.json")
+	var main struct {
+		Completion taskCompletion `json:"task_completion"`
+	}
+	if err != nil || json.Unmarshal(data, &main) != nil {
+		t.Fatalf("main task snapshot: %v %s", err, data)
+	}
+	if len(main.Completion.Artifacts) != 1 || main.Completion.Artifacts[0].Name != "report.md" || main.Completion.ArtifactSelection != "auto" {
+		t.Fatalf("omitted artifacts must auto-attach accepted outputs: %s", data)
+	}
+	eventData, err := store.GetObject(t.Context(), coordinationPending+result.Notification.EventID+".json")
 	var delivery coordinationDelivery
-	if err != nil || json.Unmarshal(data, &delivery) != nil || len(delivery.Event.Artifacts) != 0 || delivery.Event.FinalReport != "All checks passed" {
-		t.Fatalf("expected report only, got %d attachments, err=%v", len(delivery.Event.Artifacts), err)
+	if err != nil || json.Unmarshal(eventData, &delivery) != nil || len(delivery.Event.Artifacts) != 1 || delivery.Event.Artifacts[0].Name != "report.md" || delivery.Event.FinalReport != "All checks passed" {
+		t.Fatalf("expected auto-attached artifact in delivery, got %d attachments, err=%v", len(delivery.Event.Artifacts), err)
 	}
 }
 
+func TestForceFinishWithoutArtifactsDoesNotAutoAttach(t *testing.T) {
+	h, store, leader := taskCompleteFixture(t)
+	w := callForceFinish(h, leader)
+	if w.Code != 200 {
+		t.Fatalf("force finish without artifacts: %d %s", w.Code, w.Body.String())
+	}
+	data, _ := store.GetObject(t.Context(), "teams/alpha/shared/tasks/main/meta.json")
+	var main struct {
+		Completion taskCompletion `json:"task_completion"`
+	}
+	if err := json.Unmarshal(data, &main); err != nil {
+		t.Fatal(err)
+	}
+	if len(main.Completion.Artifacts) != 0 || main.Completion.ArtifactSelection != "forced" {
+		t.Fatalf("force finish must not auto-attach: %s", data)
+	}
+}
 func TestTaskRoomCompletionStillRequiresAssignedLeader(t *testing.T) {
 	h, store, caller := taskCompleteFixture(t)
 	key := "teams/alpha/shared/tasks/main/meta.json"
