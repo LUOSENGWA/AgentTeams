@@ -29,13 +29,27 @@ func f044LargeHandoffEvent() coordinationEvent {
 func TestMatrixHandoffNotificationStaysBelowPDULimit(t *testing.T) {
 	e := f044LargeHandoffEvent()
 	content := fitMatrixNotification(e, coordinationMatrixNotification(e, map[string]any{}))
-	if n := matrixContentBytes(content); n > matrixNotificationBudgetBytes {
+	n := matrixContentBytes(content)
+	t.Logf("42KB-spec handoff wire content = %d bytes", n)
+	if n > matrixNotificationBudgetBytes {
 		t.Fatalf("handoff wire content = %d bytes, want <= %d", n, matrixNotificationBudgetBytes)
 	}
 	wire := coordinationMap(content, "org.agentteams.coordination")
 	meta := coordinationMap(wire, "channel_meta")
 	if _, ok := meta["teamharness_main_tasks"]; ok {
 		t.Fatal("wire payload must not duplicate full task specs")
+	}
+	input, _ := wire["input"].([]any)
+	if len(input) != 1 {
+		t.Fatal("wire payload lost the canonical input used as the model prompt")
+	}
+	contentItems, _ := input[0].(map[string]any)["content"].([]any)
+	if len(contentItems) != 1 {
+		t.Fatal("wire payload lost the canonical input content")
+	}
+	prompt, _ := contentItems[0].(map[string]any)["text"].(string)
+	if !strings.Contains(prompt, "main-1") || len(prompt) < len(e.Tasks[0].Spec) {
+		t.Fatal("wire input lost the task spec; the runtime reads control.input as its prompt")
 	}
 	if coordinationString(wire, "session_id") != coordinationSession(e) {
 		t.Fatal("wire payload lost session_id")

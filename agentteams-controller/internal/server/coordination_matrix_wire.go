@@ -49,54 +49,22 @@ func matrixContentBytes(content map[string]any) int {
 	return len(b)
 }
 
-// matrixChannelMeta carries only the fields the runtime verifies before it
-// fetches the full coordination receipt from GET /api/v1/coordination/events/{id}.
-// Full task specs and model-visible text remain in the receipt (control), so
-// the Matrix notification stays small regardless of task size (F-044a).
-func matrixChannelMeta(e coordinationEvent) map[string]any {
-	original := e.RequesterRoute
-	if e.Kind == "handoff" {
-		original = e.SourceRoute
-	}
-	meta := map[string]any{
-		"room_id": e.RoomID, "sender_id": e.Actor, "agent_matrix_user_id": e.Recipient,
-		"event_id": e.ID, "api_projection": true,
-		"task_id": e.TaskID, "main_task_id": e.MainTaskID, "project_id": e.ProjectID,
-		"teamharness_requester_route": original,
-		"teamharness_coordination": map[string]any{
-			"id": e.ID, "kind": e.Kind, "task_id": e.TaskID, "main_task_id": e.MainTaskID,
-			"project_id": e.ProjectID, "delivery_id": e.DeliveryID, "submission_id": e.SubmissionID,
-			"plan_type": e.PlanType, "dispatch_mode": e.DispatchMode,
-		},
-	}
-	if e.Kind == "handoff" {
-		meta["teamharness_coordinator_route"] = map[string]any{"channel": "matrix", "target_user": e.Actor, "target_session": e.RoomID}
-	}
-	if e.Kind == "assistant_digest" {
-		meta["assistant_team"] = coordinationString(e.SourceRoute, "team")
-		meta["assistant_manager"] = coordinationString(e.SourceRoute, "manager")
-		meta["assistant_user"] = coordinationString(e.SourceRoute, "user")
-		meta["assistant_request_id"] = e.OriginEventID
-	}
-	return meta
-}
-
+// matrixCoordinationPayload keeps the fields the managed Matrix runtime reads
+// directly from the wire (especially control.input[0].content[0].text, which
+// the channel uses as the model-visible prompt) while removing the second,
+// duplicate copy of the task specs in channel_meta.teamharness_main_tasks.
+// The full payload remains in the authenticated receipt for verification.
+// E-H's largest handoff (task spec 41,298 bytes) shrinks from ~89.7 KB to
+// ~44 KB, comfortably under the 65,535-byte Matrix PDU limit (F-044a).
 func matrixCoordinationPayload(e coordinationEvent) map[string]any {
-	meta := matrixChannelMeta(e)
-	original := e.RequesterRoute
-	if e.Kind == "handoff" {
-		original = e.SourceRoute
-	}
-	user := coordinationString(original, "target_user")
-	if user == "" {
-		user = e.Actor
-	}
-	return map[string]any{
-		"user_id":         user,
-		"session_id":      coordinationSession(e),
-		"channel_meta":    meta,
-		"request_context": map[string]any{"teamharness_coordination": meta},
-	}
+	payload := coordinationPayload(e)
+	meta := coordinationMap(payload, "channel_meta")
+	// teamharness_main_tasks duplicates the task specs already embedded in
+	// control.input; the runtime verifies against the receipt and reads the
+	// prompt from input. final_report similarly duplicates input text.
+	delete(meta, "teamharness_main_tasks")
+	delete(meta, "teamharness_final_report")
+	return payload
 }
 
 func compactMatrixNotification(e coordinationEvent) map[string]any {
