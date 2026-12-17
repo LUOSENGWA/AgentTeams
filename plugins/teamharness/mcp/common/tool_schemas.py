@@ -6,6 +6,67 @@ from mcp.common.task_cli import TASK_SCHEMA
 
 TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
     "task": TASK_SCHEMA,
+    "memory_search": {
+        "description": (
+            "Search the platform memory of one authorized anchor (human, team, "
+            "project, or agent). Returns matching active entries. Memory is "
+            "not the task transcript or the knowledge graph; use the "
+            "knowledge tools for documents."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "minLength": 1, "description": "Search text."},
+                "anchor": {
+                    "type": "string",
+                    "description": "Optional memory anchor (kind:id). Defaults to the caller's authorized memory scope.",
+                },
+                "mode": {
+                    "type": "string",
+                    "enum": ["keyword", "hybrid"],
+                    "description": "Retrieval mode; keyword is the conservative default.",
+                },
+                "kind": {"type": "string", "description": "Optional content_type filter."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+            },
+            "required": ["query"],
+            "additionalProperties": False,
+        },
+    },
+    "memory_read": {
+        "description": (
+            "Read one active memory entry by id from an authorized anchor. "
+            "The caller must identify the anchor; entries from another anchor "
+            "are not visible."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "entry_id": {"type": "string", "minLength": 1},
+                "anchor": {"type": "string", "description": "Optional memory anchor; defaults to the caller's authorized scope."},
+            },
+            "required": ["entry_id"],
+            "additionalProperties": False,
+        },
+    },
+    "memory_remember": {
+        "description": (
+            "Create a memory entry in an authorized anchor. The platform "
+            "records the acting identity and provenance; never pass those "
+            "fields. Reuse the same idempotency_key when retrying a write."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "text": {"type": "string", "minLength": 1},
+                "anchor": {"type": "string", "description": "Optional memory anchor; defaults to the caller's authorized scope."},
+                "content_type": {"type": "string", "description": "Memory content type; defaults to fact."},
+                "idempotency_key": {"type": "string", "description": "Stable key to replay the same create without duplicating it."},
+            },
+            "required": ["text"],
+            "additionalProperties": False,
+        },
+    },
     "health": {
         "description": (
             "Check TeamHarness MCP server availability and basic tool wiring. "

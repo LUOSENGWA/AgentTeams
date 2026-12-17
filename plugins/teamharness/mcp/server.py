@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-# W1-a3 (issue #1451 P6): the fragment groups are imported as the `mcp.*`
+# -a3 (issue #1451 P6): the fragment groups are imported as the `mcp.*`
 # package below, so the package root (the directory containing mcp/) must be
 # on sys.path. plugin.yaml starts this file as a script (`python mcp/server.py`,
 # whose sys.path[0] is mcp/ itself, not its parent) and the test harnesses
@@ -21,7 +21,7 @@ _PKG_ROOT = Path(__file__).resolve().parents[1]  # the directory containing mcp/
 if str(_PKG_ROOT) not in sys.path:
     sys.path.insert(0, str(_PKG_ROOT))
 
-# W1-a2 (issue #1451 P6): every tool-implementation group is now a real
+# -a2 (issue #1451 P6): every tool-implementation group is now a real
 # module; this file is assembly only. The real modules are registered with
 # the refs layer so call-time lookups (and the PEP 562 __getattr__ below)
 # can fall back to the historical flat namespace, and refs.bind keeps this
@@ -29,9 +29,11 @@ if str(_PKG_ROOT) not in sys.path:
 # of server-module attributes stay visible at every proxy call site.
 from mcp.artifact import filesync, publish, sync
 
+from mcp.acceptance import gate as acceptance
+
 from mcp.common import config, constants, errors, identity, io, payload, paths, refs, tool_schemas
 
-from mcp.lifecycle import review, review_context, signal_events, taskflow, transitions
+from mcp.lifecycle import approval, policy_effects, review, review_context, signal_events, taskflow, transitions
 
 from mcp.project import flow, state
 
@@ -43,11 +45,13 @@ from mcp import message_tool
 
 from mcp import roomflow_tool
 
+from mcp import memory_tool
+
 refs.register_modules((
     constants, tool_schemas, paths, config, io, payload, errors, identity,
     transitions, signal_events, review, review_context, taskflow, state, flow,
-    filesync, publish, sync, mention, matrix, rooms, notify, route,
-    message, message_tool, roomflow_tool,
+    filesync, publish, sync, acceptance, mention, matrix, rooms, notify, route,
+    message, message_tool, roomflow_tool, memory_tool,
 ))
 
 # Every test loads its own server instance (function-scoped) and the bind
@@ -64,6 +68,7 @@ from mcp.common.task_cli import run as _task, schema as _task_schema
 from mcp.lifecycle.transitions import _append_transition_history, _assert_transition, _transition_actor
 from mcp.artifact.publish import _artifact
 from mcp.lifecycle.review_context import build_review_context
+from mcp.acceptance.gate import acceptance_gate
 from mcp.lifecycle.taskflow import _taskflow
 from mcp.project.flow import _projectflow
 from mcp.room.rooms import _roomflow
@@ -151,6 +156,8 @@ def call_tool(name: str, arguments: dict[str, Any] | None = None, *,
     args = arguments or {}
     if name not in TOOL_NAMES:
         payload = {"ok": False, "error": "unknown_tool", "tool": name}
+    elif name in memory_tool.TOOL_NAMES and not memory_tool.enabled():
+        payload = {"ok": False, "error": "unknown_tool", "tool": name}
     elif _runtime_role() == "manager" and name not in _visible_tool_names():
         payload = {
             "ok": False, "error": "forbidden_tool", "tool": name,
@@ -170,6 +177,8 @@ def call_tool(name: str, arguments: dict[str, Any] | None = None, *,
         }
     elif name == "health":
         payload = {"ok": True, "tool": name, "status": "ok"}
+    elif name in memory_tool.TOOL_NAMES:
+        payload = memory_tool.dispatch(name, args)
     elif name == "message":
         payload = _message(args, room_reply=room_reply) if room_reply else _message(args)
     elif name == "roomflow":
@@ -185,9 +194,14 @@ def call_tool(name: str, arguments: dict[str, Any] | None = None, *,
     elif name == "taskflow":
         payload = _taskflow(args)
     elif name == "task":
+        source = _native_source_from_environment()
+        if source and not any(key in args for key in ("_nativeSource", "_nativeRunId")):
+            args = dict(args, _nativeSource=source)
         payload = model_get(args, _task) if args.get("action") == "get" else _task(args)
     elif name == "build_review_context":
         payload = build_review_context(args)
+    elif name == "acceptance_gate":
+        payload = acceptance_gate(args)
     else:
         payload = {
             "ok": True,
@@ -204,10 +218,26 @@ def call_tool(name: str, arguments: dict[str, Any] | None = None, *,
             }
         ]
     }
-    if name == "task" and payload.get("ok") is False:
+    if name in {"task", "acceptance_gate"} and payload.get("ok") is False:
+        result["isError"] = True
+    if name in memory_tool.TOOL_NAMES and payload.get("ok") is False:
         result["isError"] = True
     return result
 
+
+def _native_source_from_environment():
+    """Bind a managed runtime turn to its authenticated Matrix input.
+
+    Harness adapters that cannot inject the native source into model arguments
+    publish the trusted event identity through the environment instead. A
+    partial binding is ignored so the canonical receipt still fails closed.
+    """
+    event = os.getenv("TEAMHARNESS_MATRIX_EVENT_ID", "").strip()
+    room = os.getenv("TEAMHARNESS_MATRIX_ROOM_ID", "").strip()
+    user = os.getenv("TEAMHARNESS_MATRIX_SENDER", "").strip()
+    if not event.startswith("$") or not room.startswith("!") or not user.startswith("@"):
+        return None
+    return {"eventId": event, "roomId": room, "userId": user}
 def _normalize_role(role: str) -> str:
     value = (role or "").strip().replace("_", "-").lower()
     return {
@@ -255,10 +285,43 @@ def _runtime_identity() -> str:
 
 def _visible_tool_names() -> list[str]:
     if _runtime_role() == "manager":
-        return [name for name in TOOL_NAMES if name in {"health", "message", "filesync", "artifact", "task"}]
-    if _message_tool_blocked_for_runtime_role():
-        return [name for name in TOOL_NAMES if name != "message"]
-    return list(TOOL_NAMES)
+        names = [name for name in TOOL_NAMES if name in {"health", "message", "filesync", "artifact", "task"}]
+    elif _message_tool_blocked_for_runtime_role():
+        names = [name for name in TOOL_NAMES if name != "message"]
+    else:
+        names = list(TOOL_NAMES)
+    if not memory_tool.enabled():
+        names = [name for name in names if name not in memory_tool.TOOL_NAMES]
+    return names
+
+def _plugin_version() -> str:
+    """Version advertised in MCP initialize, read from the installed manifest.
+
+    The bundle root carries plugin.yaml; the QwenPaw adapter zip root carries
+    plugin.json. Keep this in sync with the bump checklist instead of
+    hard-coding the version in the server entry point.
+    """
+    root = Path(__file__).resolve().parents[1]
+    plugin_json = root / "plugin.json"
+    try:
+        data = json.loads(plugin_json.read_text(encoding="utf-8"))
+        version = str(data.get("version") or "").strip()
+        if version:
+            return version
+    except (OSError, ValueError, TypeError):
+        pass
+    plugin_yaml = root / "plugin.yaml"
+    try:
+        for line in plugin_yaml.read_text(encoding="utf-8").splitlines():
+            stripped = line.strip()
+            if stripped.startswith("version:"):
+                version = stripped.split(":", 1)[1].strip()
+                if version:
+                    return version
+    except OSError:
+        pass
+    return "0.1.0"
+
 
 def _message_tool_blocked_for_runtime_role() -> bool:
     return _runtime_role() in MESSAGE_TOOL_BLOCKED_ROLES
@@ -280,7 +343,7 @@ def handle_request(request: dict[str, Any], *, room_reply: tuple[str, str] | Non
     if method == "initialize":
         result = {
             "protocolVersion": "2024-11-05",
-            "serverInfo": {"name": "teamharness", "version": "0.1.0"},
+            "serverInfo": {"name": "teamharness", "version": _plugin_version()},
             "capabilities": {"tools": {}},
         }
     elif method == "tools/list":

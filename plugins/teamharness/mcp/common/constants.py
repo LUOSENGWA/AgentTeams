@@ -1,7 +1,11 @@
-# status/transition constants shared by all fragments (W1-a2: real module)
+# status/transition constants shared by all fragments (-a2: real module)
 from __future__ import annotations
 
-TOOL_NAMES = ["health", "message", "roomflow", "filesync", "artifact", "projectflow", "taskflow", "build_review_context", "task"]
+TOOL_NAMES = [
+    "health", "message", "roomflow", "filesync", "artifact", "projectflow",
+    "taskflow", "build_review_context", "acceptance_gate", "task",
+    "memory_search", "memory_read", "memory_remember",
+]
 
 
 MESSAGE_TOOL_BLOCKED_ROLES = {"worker", "remote-member"}
@@ -34,7 +38,7 @@ TRANSITIONS: dict[str, list[str]] = {
 
 TASK_HISTORY_LIMIT = 50
 
-# W2 protocol guard (issue #1451 W2): decision-class vocabulary and the
+# protocol guard (issue #1451): decision-class vocabulary and the
 # decision_status sub-state. The nine runtime states above are untouched;
 # decision_status overlays them as a protocol-layer marker. The
 # vocabulary is mirrored in contracts/decision-classes.json and
@@ -62,5 +66,4 @@ LOOP_STATUSES_BLOCKING_DISPATCH = frozenset({"waiting_user", "blocked", "complet
 LOOP_BUDGET_BY_TIER: dict[str, int] = {"simple": 3, "standard": 5, "full": 10}
 # Per-loop provenance tail kept in meta.json (the newest entries survive).
 LOOP_PROVENANCE_LIMIT = 5
-
 
