@@ -917,7 +917,7 @@ func (h *Handler) authorizeTaskActionRole(ctx context.Context, r *http.Request, 
 // other task action keeps the existing project write gate unchanged.
 func (h *Handler) authorizeTaskAction(ctx context.Context, r *http.Request, taskID string, action Action) error {
 	switch action {
-	case ActionAccept, ActionReject:
+	case ActionAccept, ActionReject, ActionComplete, ActionCancel:
 		return h.authorizeTaskActionRole(ctx, r, taskID, "owner", "admin", "reviewer")
 	default:
 		return h.authorizeTask(ctx, r, taskID, true)
