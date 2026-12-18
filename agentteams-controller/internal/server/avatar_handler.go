@@ -205,15 +205,16 @@ func (h *avatarHandler) PutWorker(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, http.StatusServiceUnavailable, "object storage unavailable")
 		return
 	}
-	caller := authpkg.CallerFromContext(r.Context())
-	if caller != nil && caller.Role != authpkg.RoleAdmin {
-		httputil.WriteError(w, http.StatusForbidden, "avatar update requires admin permission")
-		return
-	}
 	worker, status, message := h.workerForRequest(r)
 	if worker == nil {
 		httputil.WriteError(w, status, message)
 		return
+	}
+	if caller := authpkg.CallerFromContext(r.Context()); caller != nil {
+		if status, message := h.authorizeWorkerAvatarWrite(r.Context(), caller, worker); status != 0 {
+			httputil.WriteError(w, status, message)
+			return
+		}
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, avatarMaxBytes+1)
 	data, err := io.ReadAll(r.Body)
@@ -257,6 +258,28 @@ func (h *avatarHandler) PutWorker(w http.ResponseWriter, r *http.Request) {
 		response.MatrixError = syncErr.Error()
 	}
 	httputil.WriteJSON(w, http.StatusOK, response)
+}
+
+// authorizeWorkerAvatarWrite mirrors Worker update scoping. Platform/L1
+// admins may change any Worker; an L2 human may change only a Worker that is
+// a member of one of their accessible teams. Out-of-scope Workers are hidden
+// as 404 (the same anti-probing rule as UpdateWorker). Team leaders, workers
+// and read-only L3 humans cannot change avatars.
+func (h *avatarHandler) authorizeWorkerAvatarWrite(ctx context.Context, caller *authpkg.CallerIdentity, worker *v1beta1.Worker) (int, string) {
+	if caller.Role == authpkg.RoleAdmin {
+		return 0, ""
+	}
+	if caller.Role != authpkg.RoleHuman || caller.HumanPermissionLevel != 2 {
+		return http.StatusForbidden, "avatar update requires admin or team owner permission"
+	}
+	team, _, ok, err := findTeamMember(ctx, h.client, h.namespace, worker.Name)
+	if err != nil {
+		return http.StatusInternalServerError, "resolve worker team: " + err.Error()
+	}
+	if !ok || !caller.TeamMatches(team.Name) {
+		return http.StatusNotFound, "worker: not found"
+	}
+	return 0, ""
 }
 
 // syncWorkerAvatar uploads the image with the Worker's own Matrix token and
