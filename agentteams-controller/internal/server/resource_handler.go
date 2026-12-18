@@ -20,6 +20,7 @@ import (
 	audit "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/audit"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/backend"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/gateway"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
@@ -56,6 +57,7 @@ type ResourceHandler struct {
 	defaultWorkerRuntime  string
 	defaultManagerRuntime string
 	defaultWorkerModel    string
+	modelBindingValidator gateway.ModelBindingValidator
 	promptOrigin          promptOriginVerifier
 
 	// controllerName is stamped as agentteams.io/controller on every CR this
@@ -244,6 +246,9 @@ func (h *ResourceHandler) CreateWorker(w http.ResponseWriter, r *http.Request) {
 	caller := authpkg.CallerFromContext(r.Context())
 	if caller != nil && caller.Role == authpkg.RoleTeamLeader {
 		httputil.WriteError(w, http.StatusConflict, "team leaders cannot create Worker resources")
+		return
+	}
+	if !h.checkModelBinding(w, r.Context(), worker.Spec.ModelProvider, worker.Spec.Model) {
 		return
 	}
 	// Create-grant (PR- §2.1): an L1 create carries the chosen model into
@@ -763,6 +768,11 @@ func (h *ResourceHandler) UpdateWorker(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.State != nil {
 			worker.Spec.State = req.State
+		}
+
+		if (worker.Spec.Model != oldModel || worker.Spec.ModelProvider != oldProvider) &&
+			!h.checkModelBinding(w, ctx, worker.Spec.ModelProvider, worker.Spec.Model) {
+			return
 		}
 
 		// Update-grant (PR- §2.1): an L1 model/provider change appends the
@@ -1889,6 +1899,10 @@ func (h *ResourceHandler) CreateManager(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	if !h.checkModelBinding(w, r.Context(), req.ModelProvider, req.Model) {
+		return
+	}
+
 	mgr := &v1beta1.Manager{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      req.Name,
@@ -1999,6 +2013,7 @@ func (h *ResourceHandler) UpdateManager(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 
+		oldModel, oldProvider := mgr.Spec.Model, mgr.Spec.ModelProvider
 		if req.Env != nil {
 			mgr.Spec.Env = req.Env
 		}
@@ -2007,6 +2022,10 @@ func (h *ResourceHandler) UpdateManager(w http.ResponseWriter, r *http.Request) 
 		}
 		if req.ModelProvider != nil {
 			mgr.Spec.ModelProvider = *req.ModelProvider
+		}
+		if (mgr.Spec.Model != oldModel || mgr.Spec.ModelProvider != oldProvider) &&
+			!h.checkModelBinding(w, ctx, mgr.Spec.ModelProvider, mgr.Spec.Model) {
+			return
 		}
 		if req.Runtime != "" {
 			if !strings.EqualFold(mgr.Spec.Runtime, req.Runtime) && req.Image == "" {

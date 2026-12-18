@@ -1208,13 +1208,13 @@ def test_projectflow_start_creates_project_and_dispatches(stub: Any, monkeypatch
             {"taskId": "n1", "title": "A", "assignedTo": "@w1:matrix.local", "spec": "do A"},
             {"taskId": "n2", "title": "B", "assignedTo": "@w2:matrix.local", "spec": "do B"},
             {"taskId": "n3", "title": "Coord", "assignedTo": "@w3:matrix.local", "spec": "coordinate"},
-            {"taskId": "n4", "title": "D", "assignedTo": "@w4:matrix.local", "spec": "do D", "parentTaskId": "n3", "dependsOn": ["n3"]},
+            {"taskId": "n4", "title": "D", "assignedTo": "@w4:matrix.local", "spec": "do D", "parentTaskId": "n3", "dependsOn": ["n1"]},
         ],
     }
     out = _projectflow("start_project", payload)
     assert out is not None and out["ok"] is True
     assert out["reused"] is False and out["roomId"] == "!fake:matrix.local"
-    # n1/n2 are ready leaves; n3 is a coordinating parent (skipped); n4 blocked on n3.
+    # n1/n2 are ready leaves; n3 is a coordinating parent (skipped); n4 blocked on n1.
     assert len(out["assignments"]) == 2 and all(a["ok"] for a in out["assignments"])
     posts = [c["path"] for c in stub.calls if c["method"] == "POST"]
     assert posts[0] == "/api/v1/projects"

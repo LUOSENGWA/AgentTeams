@@ -172,7 +172,7 @@ func coordinationPayload(e coordinationEvent) map[string]any {
 		case "handoff":
 			requests, _ := json.Marshal(e.Tasks)
 			roster, _ := json.Marshal(e.EligibleAssignees)
-			text = "These main tasks are already registered. Preserve their IDs and original requirements. Use the common task tool action plan with the complete execution DAG, selecting registered assignees; plan in the current Task room when one is supplied; the task system dispatches ready steps. End after planning; do not send assignments or poll. Tasks: " + string(requests) + "\nRegistered assignees: " + string(roster)
+			text = "These main tasks are already registered. Preserve their IDs and original requirements. Use the exact registered Task tool name including its namespace. For each pending taskId, call action=plan with that taskId, an overview of the goal, acceptance criteria, responsibilities and deliverables, and the full nodes JSON array. Each node needs id, assignedTo (registered assignee), spec and dependsOn (local IDs). Encode all required ordering in dependsOn. Plan in the current Task room when supplied. Verify the plan receipt before finishing. The system dispatches ready steps. Do not send assignments or poll. Tasks: " + string(requests) + "\nRegistered assignees: " + string(roster)
 		case "task_assigned":
 			text = "TASK_ASSIGNED: " + e.TaskID + "\nUse the framework-prepared task begin receipt. Execute only this task, keep inputs read-only, and submit files relative to its prepared output directory through the common task tool. Do not repeat begin when already prepared.\n" + e.Text
 		case "task_submitted":
@@ -307,13 +307,20 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 		d.Error = "canonical state unavailable"
 		return
 	}
-	if e.Protocol == "task/v1" && e.Kind == "main_task_ready" && d.NativeID != "" && d.Transport == "matrix" {
-		pendingVerification, err := h.completionRequiresVerification(ctx, e)
+	if e.Protocol == "task/v1" && e.Kind == "main_task_ready" && (d.NativeID != "" || d.Replays > 0) && d.Transport == "matrix" {
+		if p["task_cancellation"] != nil || !coordinationReady(p) {
+			d.Status, d.Error = "ignored", ""
+			return
+		}
+		operation, err := h.completionOperationState(ctx, e)
 		if err != nil {
 			d.Error = "completion operation ledger unavailable"
 			return
 		}
-		if pendingVerification {
+		if operation == "started" {
+			return
+		}
+		if operation == "unknown" {
 			d.Status = "failed"
 			d.Error = "Task completion outcome requires verification before continuing"
 			return
@@ -342,7 +349,11 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 		}
 		if d.NativeID != "" {
 			d.Error = ""
-			h.recoverMissingHandoff(ctx, d, e)
+			if d.NativeStart == nil {
+				h.recoverMissingHandoff(ctx, d, e)
+			} else {
+				h.recoverUnfinishedPhase(ctx, d, e)
+			}
 			return
 		}
 	}
@@ -444,6 +455,8 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 			d.NativeID, d.MatrixEventID = "matrix:"+id, id
 			if e.Kind == "handoff" && e.Protocol == "task/v1" {
 				d.HandoffCheckAt = time.Now().UTC().Add(handoffReceiptTimeout)
+			} else if e.Kind == "main_task_ready" && e.Protocol == "task/v1" {
+				d.CompletionCheckAt = time.Now().UTC().Add(time.Minute)
 			}
 			d.Status, d.Error = "running", ""
 			return
@@ -488,10 +501,13 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 			if !matrixAssignmentAcknowledged(t) && d.requeueUnackedMatrix(time.Now().UTC()) {
 				return
 			}
+		case "main_task_ready":
+			h.recoverUnfinishedPhase(ctx, d, e)
 		case "handoff":
 			d.Status, d.Error = "completed", ""
 		case "task_submitted":
 			if coordinationString(t, "status") == "submitted" {
+				h.recoverUnfinishedPhase(ctx, d, e)
 				return
 			}
 			if coordinationString(t, "status") == "completed" {

@@ -81,6 +81,7 @@ type ProjectHandler struct {
 	taskState TaskStateBackend
 
 	settledTaskMu       sync.Mutex
+	settledTaskScan     uint64
 	settledTaskVersions map[string]string
 }
 

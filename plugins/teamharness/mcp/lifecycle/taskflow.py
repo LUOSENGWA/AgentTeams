@@ -14,7 +14,7 @@ from typing import Any
 # `import server` and `import mcp.server` modes.
 from mcp.common import refs
 from mcp.common.config import _protocol_enforce_enabled
-from mcp.common.constants import ALLOWED_TASK_RESULT_STATUSES
+from mcp.common.constants import ALLOWED_TASK_RESULT_STATUSES, LOOP_STATUSES_BLOCKING_DISPATCH
 from mcp.common.errors import (
     _persisted_state_failure_result,
     _pull_failed_response,
@@ -26,12 +26,14 @@ from mcp.common.identity import _canonical_account, _canonical_assignee
 from mcp.common.io import _atomic_write_text, _read_json, _safe_read_bytes, _utc_timestamp
 from mcp.common.payload import _first_text, _payload, _safe_id
 from mcp.common.paths import _project_state_path, _task_dir, _task_state_path, _task_result_path
+from mcp.artifact import sync as artifact_sync
 from mcp.artifact.publish import (
     _attachment_parent_event_id,
     _normalize_workspace_artifact_path,
     _path_is_under,
 )
 from mcp.artifact.sync import (
+    _commit_task_guarded,
     _load_authoritative_task,
     _load_authoritative_task_optional,
     _task_workspace_plan,
@@ -91,6 +93,18 @@ _runtime_role = refs.proxy("_runtime_role")
 _runtime_identity = refs.proxy("_runtime_identity")
 
 
+def _require_dispatch_allowed(project: dict[str, Any]) -> None:
+    paused, sources = _loop_pause_state(project)
+    if paused:
+        raise ValueError(f"project is paused (sources: {', '.join(sources)})")
+    # A loop decision can stop dispatch independently of a Controller pause.
+    loop = project.get("loop")
+    if project.get("plan_type") == "loop" and isinstance(loop, dict):
+        status = str(loop.get("status") or "running")
+        if status in LOOP_STATUSES_BLOCKING_DISPATCH:
+            raise ValueError(f"cannot delegate while loop is {status}")
+
+
 def _require_task_assignee(task: dict[str, Any]) -> None:
     assigned = str(task.get("assigned_to") or task.get("assignedTo") or "").strip()
     actor = _runtime_identity()
@@ -105,6 +119,40 @@ def _require_task_assignee(task: dict[str, Any]) -> None:
     )
     if not matches:
         raise ValueError(f"task is assigned to {assigned}, not runtime member {actor}")
+
+
+def _progress_assignment(task: dict[str, Any]) -> tuple[str, ...]:
+    # An ACK may advance status, but the report still belongs to the
+    # same task and assignment, including for legacy callers without a runtime ID.
+    return (
+        _first_text(task.get("task_id"), task.get("taskId")),
+        _first_text(task.get("project_id"), task.get("projectId")),
+        _first_text(task.get("assigned_to"), task.get("assignedTo")),
+        _first_text(task.get("team_id"), task.get("teamId")),
+        _first_text(task.get("main_task_id"), task.get("mainTaskId")),
+        _first_text(task.get("task_plan_id"), task.get("taskPlanId")),
+        _first_text(task.get("notifyTxn")),
+    )
+
+
+def _require_progress_target(arguments: dict[str, Any], task_id: str, task: dict[str, Any]) -> str:
+    _require_task_assignee(task)
+    _require_task_mutable(arguments, task, task_id, "report_progress")
+    # Progress notes only exist while the task is actually in flight.
+    status = str(task.get("status") or "")
+    if status not in ("assigned", "in_progress"):
+        _reject_task_transition(
+            status,
+            status,
+            "report_progress",
+            (
+                f"illegal_transition: report_progress: task is '{status}'; "
+                "ack_task it first"
+            ),
+            arguments=arguments,
+            task_id=task_id,
+        )
+    return status
 
 
 _TASKFLOW_MUTATING_ACTIONS = frozenset({
@@ -596,6 +644,21 @@ def _task_result_from_meta(task: dict[str, Any]) -> tuple[dict[str, Any], list[s
     return result, errors
 
 
+def _assignment_updates(task: dict[str, Any]) -> dict[str, Any]:
+    updates = {"status": "assigned"}
+    for key in ("assigned_to", "source_room_id"):
+        if task.get(key):
+            updates[key] = task[key]
+    return updates
+
+
+def _assignment_plan_failure(task: dict[str, Any], notification: dict[str, Any]) -> dict[str, Any]:
+    return _sync_failure_result({
+        "tool": "taskflow", "action": "delegate_task", "task": task,
+        "notification": notification,
+    }, "delegate_task project")
+
+
 def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
     action = str(arguments.get("action") or "").strip()
     payload = _payload(arguments)
@@ -698,9 +761,7 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                     "retryable": False, "blockedBy": blocked_by,
                     "error": "dependencies are not accepted; wait for their completion event before delegating, do not poll",
                 }
-            paused, pause_sources = _loop_pause_state(project or {})
-            if paused:
-                raise ValueError(f"project is paused (sources: {', '.join(pause_sources)})")
+            _require_dispatch_allowed(project)
             if not assigned_to:
                 for item in project.get("tasks", []):
                     if isinstance(item, dict) and item.get("task_id") == task_id:
@@ -713,12 +774,16 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
             # freeze / approval record). A genuinely absent task keeps the
             # creation path; a FAILED pull fails closed.
             existing_task = _load_authoritative_task_optional(arguments, task_id)
+            pulled_assignment = existing_task is not None
             if existing_task is None:
                 existing_task = _read_json(
                     _task_state_path(arguments, task_id), {"project_id": project_id}
                 )
             if existing_task.get("task_id") and existing_task.get("main_task_id", "") != main_task_id:
                 raise ValueError("task ID belongs to a different main task")
+            existing_project = _first_text(existing_task.get("project_id"), existing_task.get("projectId"))
+            if not main_task_id and existing_project and existing_project != project_id:
+                raise ValueError("task ID belongs to a different project")
             _validate_task_redelegation(arguments, project, task_id, room_id)
             _require_task_mutable(arguments, existing_task, task_id, action, to_status="assigned")
             assigned_to = str(payload.get("assignedTo") or payload.get("assigned_to") or "").strip()
@@ -769,7 +834,12 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                     "reused": True,
                 }
                 existing_task["notification"] = notification_reused
-                synced = _sync_task(arguments, task_id)
+                # A durable receipt already proves delivery. Replaying it must
+                # not overwrite an ACK or a cancellation that raced the pull.
+                repairing = not main_task_id and "project_assignment_base" in existing_task
+                if repairing and not pulled_assignment:
+                    raise ValueError("cannot repair a project from a local assignment receipt")
+                synced = (pulled_assignment and not main_task_id) or _sync_task(arguments, task_id)
                 if not synced:
                     return {
                         "ok": False,
@@ -791,6 +861,22 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                     node = next(n for n in project["tasks"] if n["task_id"] == task_id)
                     if node.get("status") == "planned" and not _update_project_task(arguments, project_id, task_id, status="assigned"):
                         return {"ok": False, "retryable": True, "error": "assignment committed; main task plan update needs retry"}
+                elif repairing:
+                    updates = _assignment_updates(existing_task)
+                    base = existing_task["project_assignment_base"]
+                    if (
+                        not isinstance(base, dict) or base.keys() != updates.keys()
+                        or existing_task.get("task_id") != task_id or existing_project != project_id
+                        or not existing_task.get("notifyTxn")
+                    ):
+                        raise ValueError("invalid assignment receipt for project repair")
+                    node = by_id.get(task_id, {})
+                    if any(node.get(k) != v for k, v in updates.items()):
+                        if not _update_project_task(
+                            arguments, project_id, task_id,
+                            assignment_base=base, assignment_receipt=existing_task, **updates,
+                        ):
+                            return _assignment_plan_failure(existing_task, notification_reused)
                 return {
                     "ok": True,
                     "tool": "taskflow",
@@ -990,9 +1076,7 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                     )
                 if not main_task_id:
                     project = _read_json(_project_state_path(arguments, project_id))
-                paused, pause_sources = _loop_pause_state(project or {})
-                if paused:
-                    raise ValueError(f"project is paused (sources: {', '.join(pause_sources)})")
+                _require_dispatch_allowed(project)
                 try:
                     notification = _send_delegate_notification(
                         arguments,
@@ -1039,21 +1123,38 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                 "delegate_task",
                 eventId=notification["eventId"],
             )
-            project_task_updates: dict[str, Any] = {"status": "assigned"}
-            if assigned_to:
-                project_task_updates["assigned_to"] = assigned_to
-            if source_room_id:
-                project_task_updates["source_room_id"] = source_room_id
-            plan_synced = _update_project_task(arguments, project_id, task_id, **project_task_updates)
-            synced = _sync_task(arguments, task_id)
-            if main_task_id and not plan_synced and synced:
-                return {"ok": False, "retryable": True, "error": "assignment committed; main task plan update needs retry", "task": task}
+            updates = _assignment_updates(task)
+            # Remember which fields this assignment can replace. A retry
+            # after a failed project write can run in a fresh workspace.
+            node = by_id.get(task_id, {})
+            # Ad hoc delegations without a plan node have no projection to repair.
+            base = {key: node.get(key) for key in updates} if node and not main_task_id else None
+            # Automatic dispatch skips assigned nodes. Commit the child first
+            # so a failed write leaves a planned node and a reusable notifyTxn.
+            # A change of assignee still needs the new plan identity first.
+            child_first = bool(
+                main_task_id and node.get("status") == "planned"
+                and node.get("assigned_to") == task.get("assigned_to")
+            )
+            synced = not child_first or _sync_task(arguments, task_id)
+            plan_synced = synced and _update_project_task(
+                arguments, project_id, task_id, assignment_base=base, **updates,
+            )
+            if not plan_synced and base is not None:
+                task["project_assignment_base"] = base
+                _write_task(arguments, task)
+            if not child_first:
+                synced = _sync_task(arguments, task_id)
+            if not plan_synced and synced and (main_task_id or base is not None):
+                if main_task_id:
+                    return {"ok": False, "retryable": True, "error": "assignment committed; main task plan update needs retry", "task": task}
+                return _assignment_plan_failure(task, notification)
             if not synced:
                 # The assignment was committed locally and the notification
                 # was sent, but the assigned state did not reach shared
                 # storage. Return a retryable failure instead of reporting
-                # success: the idempotent retry (assigned + eventId) finishes
-                # the sync without sending a duplicate notification.
+                # success. A retry reuses the receipt or the prepared
+                # transaction ID if only the preparation was persisted.
                 return {
                     "ok": False,
                     "tool": "taskflow",
@@ -1620,49 +1721,70 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
             # previous pull ignored its own failure and fell back to the
             # stale local copy.
             task = _load_authoritative_task(arguments, task_id)
-            _require_task_assignee(task)
-            _require_task_mutable(arguments, task, task_id, action)
-            # Progress notes only exist while the task is actually in flight.
-            _progress_from = str(task.get("status") or "")
-            if _progress_from not in ("assigned", "in_progress"):
-                _reject_task_transition(
-                    _progress_from,
-                    _progress_from,
-                    "report_progress",
-                    (
-                        f"illegal_transition: report_progress: task is '{_progress_from}'; "
-                        "ack_task it first"
-                    ),
-                    arguments=arguments,
-                    task_id=task_id,
-                )
+            _require_progress_target(arguments, task_id, task)
             note = str(payload.get("note") or "").strip()
             if not note:
                 raise ValueError("note is required")
             truncated = len(note) > 200
             if truncated:
                 note = note[:200] + "…"
-            # from == to on purpose: progress is a no-op re-entry recorded in
-            # history (cap 50), with no state change and no notification.
-            _append_transition_history(
-                task,
-                _progress_from,
-                _progress_from,
-                "progress",
-                _transition_actor(arguments),
-                note,
-                record_noop=True,
+
+            assignment = _progress_assignment(task)
+
+            def append_progress(current: dict[str, Any]) -> dict[str, Any]:
+                status = _require_progress_target(arguments, task_id, current)
+                if _progress_assignment(current) != assignment:
+                    raise ValueError("task assignment changed while reporting progress")
+                _append_transition_history(
+                    current, status, status, "progress", _transition_actor(arguments),
+                    note, record_noop=True,
+                )
+                return current["history"][-1]
+
+            try:
+                _, entry, _ = _commit_task_guarded(
+                    arguments, task_id, append_progress, action=action, metadata_only=True,
+                )
+            except IllegalTransitionError:
+                raise
+            except ValueError as exc:
+                return {
+                    "ok": False, "tool": "taskflow", "action": action,
+                    "synced": False, "error": str(exc),
+                }
+
+            # A later append can advance the ETag before verification. Match
+            # the full entry including seq, and never replay a successful PUT.
+            # The read is commit-domain aware: a service task row is verified
+            # from the service; the legacy path keeps reading the shared copy.
+            from mcp.common.config import _runtime_team_name
+
+            service_doc, _service_etag, _service_error, service_view = (
+                artifact_sync._controller_task_meta_read(
+                    task_id, str(_runtime_team_name() or "").strip()
+                )
             )
-            _write_task(arguments, task)
-            synced = _sync_task(arguments, task_id, exclude=["spec.md", "base/"])
-            return {
-                "ok": True,
+            if service_view:
+                verified = service_doc
+            else:
+                verified, _ = artifact_sync._remote_meta_snapshot(
+                    arguments, f"shared/tasks/{task_id}/meta.json"
+                )
+            if verified:
+                _write_json(_task_state_path(arguments, task_id), verified)
+            history = (verified or {}).get("history")
+            synced = isinstance(history, list) and entry in history
+            result = {
+                "ok": synced,
                 "tool": "taskflow",
                 "action": action,
-                "task": task,
+                "task": verified or task,
                 "synced": synced,
                 "truncated": truncated,
             }
+            if not synced:
+                result["error"] = "progress was not confirmed; check task history before retrying"
+            return result
 
         if action == "request_attention":
             # Human decision channel (#1467 round 3): with the protocol
@@ -2541,5 +2663,3 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False, "tool": "taskflow", "action": action, "error": str(exc)}
 
     return {"ok": False, "tool": "taskflow", "action": action, "error": f"unsupported action: {action}"}
-
-

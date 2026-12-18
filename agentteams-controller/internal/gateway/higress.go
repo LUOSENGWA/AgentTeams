@@ -257,6 +257,9 @@ func (c *HigressClient) DeauthorizeAIRoutes(ctx context.Context, consumerName st
 	return c.modifyAIRoutes(ctx, consumerName, modelAPIID, false)
 }
 
+// ModelProbeRoutePrefix identifies short-lived routes for saved-connection tests.
+const ModelProbeRoutePrefix = "agentteams-model-probe-"
+
 // modifyAIRoutes adds or removes the consumer from AI routes' allowedConsumers.
 // When providerFilter is non-empty, AuthorizeAIRoutes keeps the consumer only
 // on matching routes and prunes stale grants once the consumer is idle. DeauthorizeAIRoutes
@@ -297,7 +300,7 @@ func (c *HigressClient) modifyAIRoutes(ctx context.Context, consumerName string,
 		var routeInfo struct {
 			Name string `json:"name"`
 		}
-		if err := json.Unmarshal(raw, &routeInfo); err != nil || routeInfo.Name == "" {
+		if err := json.Unmarshal(raw, &routeInfo); err != nil || routeInfo.Name == "" || strings.HasPrefix(routeInfo.Name, ModelProbeRoutePrefix) {
 			continue
 		}
 
@@ -391,6 +394,11 @@ func (c *HigressClient) modifyAIRoutes(ctx context.Context, consumerName string,
 				lastErr = nil
 				break
 			}
+			if sc == http.StatusBadRequest && add && (providerFilter == "" || !matchesProvider) &&
+				strings.HasPrefix(routeInfo.Name, "agentteams-") && c.hasDeletedRouteProvider(ctx, route) {
+				log.Printf("higress: skipping authorization restore for AI route %q with a deleted provider", routeInfo.Name)
+				break
+			}
 			if sc == http.StatusConflict {
 				lastErr = fmt.Errorf("put AI route %s: HTTP 409 (conflict)", routeInfo.Name)
 				time.Sleep(time.Duration(rand.Intn(3)+1) * time.Second)
@@ -405,6 +413,23 @@ func (c *HigressClient) modifyAIRoutes(ctx context.Context, consumerName string,
 	}
 
 	return firstErr
+}
+
+// A legacy managed route can outlive the deletion of its only provider. Verify
+// that deletion before ignoring a failed startup resync of the route.
+func (c *HigressClient) hasDeletedRouteProvider(ctx context.Context, route map[string]interface{}) bool {
+	upstreams, _ := route["upstreams"].([]interface{})
+	fallback, _ := route["fallbackConfig"].(map[string]interface{})
+	if len(upstreams) != 1 || fallback["enabled"] == true {
+		return false
+	}
+	upstream, _ := upstreams[0].(map[string]interface{})
+	provider, _ := upstream["provider"].(string)
+	if provider == "" {
+		return false
+	}
+	_, status, err := c.doJSON(ctx, http.MethodGet, "/v1/ai/providers/"+url.PathEscape(provider), nil)
+	return err == nil && status == http.StatusNotFound
 }
 
 // routeMatchesProvider checks if any upstream in the route references the given provider.
@@ -449,7 +474,7 @@ func (c *HigressClient) ListAIRoutes(ctx context.Context) ([]AIRouteInfo, error)
 
 	routes := make([]AIRouteInfo, 0, len(listResp.Data))
 	for _, entry := range listResp.Data {
-		if entry.Name == "" {
+		if entry.Name == "" || strings.HasPrefix(entry.Name, ModelProbeRoutePrefix) {
 			continue
 		}
 		if err := ctx.Err(); err != nil {

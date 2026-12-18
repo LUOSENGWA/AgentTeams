@@ -17,9 +17,11 @@ from typing import Any, Callable
 # note): mcp/ on sys.path keeps one module identity in both load modes.
 from mcp.common import refs
 from mcp.common.config import _runtime_team_name
+from mcp.common.constants import TERMINAL_TASK_STATUSES
 from mcp.common.io import _read_json
 from mcp.common.payload import _first_text
 from mcp.common.paths import _project_dir, _project_state_path, _task_dir, _task_state_path, _task_result_path
+from mcp.lifecycle.transitions import _reject_task_transition
 
 # Call-time lookups (common.refs): monkeypatch-sensitive names resolve
 # against the bound mcp/server.py namespace at call time.
@@ -27,6 +29,49 @@ _filesync = refs.proxy("_filesync")
 _write_json = refs.proxy("_write_json")
 _write_project_plan = refs.proxy("_write_project_plan")
 _write_task = refs.proxy("_write_task")
+
+
+def _reject_cancelled_submission(
+    arguments: dict[str, Any], task_id: str, snapshot: dict[str, Any] | None,
+) -> None:
+    # A cancelled record may have no continuation at all. Merging the
+    # staged submission into it would recreate a pending continuation
+    # and replace the Controller's audit entry with the submitter's.
+    if snapshot:
+        _write_json(_task_state_path(arguments, task_id), snapshot)
+    _reject_task_transition(
+        "cancelled", "submitted", "submit_task",
+        "submit_task cannot update terminal task: cancelled",
+        arguments=arguments, task_id=task_id,
+    )
+
+
+def _submission_project_current(
+    arguments: dict[str, Any], task_id: str, project_id: str,
+) -> bool:
+    """CancelTask writes the project first. Its task write can lag or fail."""
+    project, error = _remote_meta_snapshot(arguments, f"shared/projects/{project_id}/meta.json")
+    if error is not None or not project:
+        return False
+    loop = project.get("loop") if isinstance(project.get("loop"), dict) else {}
+    for nodes in (project.get("tasks"), loop.get("tasks")):
+        for node in nodes if isinstance(nodes, list) else []:
+            if (
+                isinstance(node, dict)
+                and node.get("task_id") == task_id
+                and node.get("status") == "cancelled"
+            ):
+                _reject_project_cancellation(arguments, project_id, task_id, project)
+    return True
+
+
+def _reject_project_cancellation(
+    arguments: dict[str, Any], project_id: str, task_id: str, project: dict[str, Any],
+) -> None:
+    _write_json(_project_state_path(arguments, project_id), project)
+    _write_project_plan(_project_dir(arguments, project_id), project)
+    current, _ = _remote_meta_snapshot(arguments, f"shared/tasks/{task_id}/meta.json")
+    _reject_cancelled_submission(arguments, task_id, current)
 
 
 def _sync_task(
@@ -104,6 +149,8 @@ def _sync_task(
     pushed earlier in the attempt carry no cancellation state, so they
     are not a clobber.
 
+    A submit_task that observes a cancellation rejects the transition
+    instead of treating convergence on cancelled as a successful submission.
     Returns True only when the meta commit is verified (or the task
     carries no local meta.json, in which case the file push is the whole
     commit). An exhausted retry, a fail-closed read, or an
@@ -122,6 +169,7 @@ def _sync_task(
     """
     meta_path = f"shared/tasks/{task_id}/meta.json"
     state_path = _task_state_path(arguments, task_id)
+    submitting = str(arguments.get("action") or "").strip() == "submit_task"
     has_local_meta = state_path.is_file()
     # Team-scoped workspaces store tasks under teams/<team>/shared/tasks/:
     # qualify the commit with ?team= so the id resolves in this
@@ -157,6 +205,8 @@ def _sync_task(
                 # (task write cutover): the read ETag is in the service
                 # domain the service putTaskMeta expects as If-Match.
                 service_domain = True
+            if submitting and snapshot and snapshot.get("status") == "cancelled":
+                _reject_cancelled_submission(arguments, task_id, snapshot)
             if etag is None:
                 if read_error is not None:
                     # A probe or the body read failed, or the version
@@ -173,7 +223,18 @@ def _sync_task(
                 # the next attempt re-reads the now-versioned meta and
                 # converges on it (merging the cancellation).
                 create_if_absent = True
-            merged = _merge_task_cancellation_state(_read_json(state_path), snapshot)
+            local = _read_json(state_path)
+            if snapshot and str(arguments.get("action") or "").strip() == "delegate_task":
+                # A late delivery receipt only belongs to its own prepared
+                # assignment. A 409 can mean a different Worker took over.
+                status = snapshot.get("status")
+                if status in TERMINAL_TASK_STATUSES or status in {"in_progress", "submitted"} or (
+                    local.get("status") == "assigned"
+                    and snapshot.get("notifyTxn") != local.get("notifyTxn")
+                ):
+                    _write_json(state_path, snapshot)
+                    raise ValueError("assignment changed during delegation; check the current task")
+            merged = _merge_task_cancellation_state(local, snapshot)
             _write_json(state_path, merged)
         if not _push_task_files(
             arguments, task_id, exclude, result_paths, sync_workspace=sync_workspace
@@ -181,6 +242,11 @@ def _sync_task(
             return False
         if not has_local_meta:
             return True
+        project_id = ""
+        if submitting and not merged.get("main_task_id"):
+            project_id = merged.get("project_id", "")
+        if project_id and not _submission_project_current(arguments, task_id, project_id):
+            return False
         commit = _commit_task_meta(task_id, merged, etag, team, if_none_match=create_if_absent)
         if not commit.get("ok"):
             if commit.get("endpoint_missing"):
@@ -202,6 +268,17 @@ def _sync_task(
                     file=sys.stderr,
                 )
                 return False
+            if submitting and (not commit.get("conflict") or attempt == _SYNC_TASK_MAX_ATTEMPTS):
+                # A terminal refusal (e.g. 403) or the last 409 has no
+                # next attempt on which to observe a winning cancellation.
+                if service_domain:
+                    current, _current_etag, _current_error, _current_view = (
+                        _controller_task_meta_read(task_id, team)
+                    )
+                else:
+                    current, _ = _remote_meta_snapshot(arguments, meta_path)
+                if current and current.get("status") == "cancelled":
+                    _reject_cancelled_submission(arguments, task_id, current)
             if commit.get("service_domain"):
                 # #E-1 (a++/a+++) signalled two ways that the service
                 # domain has no row for this task yet: the 428 before
@@ -264,6 +341,8 @@ def _sync_task(
             verified, _live_etag, _verify_error, _live_view = _controller_task_meta_read(
                 task_id, team
             )
+            if submitting and verified and verified.get("status") == "cancelled":
+                _reject_cancelled_submission(arguments, task_id, verified)
             if verified is None:
                 continue
         else:
@@ -272,6 +351,8 @@ def _sync_task(
             # missing).
             expected = _task_cancellation_state(merged)
             verified, _verify_error = _remote_meta_snapshot(arguments, meta_path)
+            if submitting and verified and verified.get("status") == "cancelled":
+                _reject_cancelled_submission(arguments, task_id, verified)
             if _cancellation_state_missing(expected, verified):
                 continue
             if not expected["cancelled"]:
@@ -297,7 +378,8 @@ def _sync_task(
         # controller itself writes it at handoff registration. Keeping
         # the S3 object current on those stacks is a service-side
         # responsibility, not a client retry loop.
-        return True
+        # A different object can change without disturbing the task ETag.
+        return not project_id or _submission_project_current(arguments, task_id, project_id)
     return False
 
 
@@ -1557,6 +1639,8 @@ def _sync_project(
     *,
     authored_status: str | None = None,
     task_update: tuple[str, dict[str, Any]] | None = None,
+    assignment_base: dict[str, Any] | None = None,
+    assignment_receipt: dict[str, Any] | None = None,
 ) -> bool:
     """Push a project's derived files and its meta.json to shared storage,
     commit-safe against a concurrent Controller pause (#1402).
@@ -1651,6 +1735,9 @@ def _sync_project(
                     # could clobber a concurrent pause.  Fail closed — an
                     # unbound body is never committed.
                     return False
+                if assignment_receipt is not None:
+                    # A repair is never a first push. The plan was removed.
+                    return False
                 # The remote object is absent (the normal first push):
                 # nothing to match against, so the directory push
                 # INCLUDING meta.json is the commit — no conditional
@@ -1668,10 +1755,46 @@ def _sync_project(
                 local = copy.deepcopy(snapshot)
                 task_id, updates = task_update
                 loop = local.get("loop") if isinstance(local.get("loop"), dict) else {}
+                if assignment_receipt is not None:
+                    # A 409 on the plan can coincide with an ACK, cancellation
+                    # or reassignment on the task. Check before staging files.
+                    current, error = _remote_meta_snapshot(arguments, f"shared/tasks/{task_id}/meta.json")
+                    if error is not None:
+                        return False
+                    fields = (
+                        "task_id", "project_id", "status", "assigned_to", "source_room_id",
+                        "room_id", "eventId", "notifyTxn", "project_assignment_base",
+                    )
+                    if not current or any(current.get(k) != assignment_receipt.get(k) for k in fields):
+                        if current:
+                            _write_json(_task_state_path(arguments, task_id), current)
+                        _write_json(state_path, snapshot)
+                        _write_project_plan(_project_dir(arguments, project_id), snapshot)
+                        raise ValueError("assignment changed during project repair; check the current task")
+                if assignment_base is not None:
+                    # Check the original assignment on every CAS attempt. A
+                    # concurrent edit to another node can still be rebased.
+                    for nodes in (local.get("tasks"), loop.get("tasks")):
+                        for node in nodes if isinstance(nodes, list) else []:
+                            if not isinstance(node, dict) or node.get("task_id") != task_id:
+                                continue
+                            current = {key: node.get(key) for key in updates}
+                            if (
+                                node.get("status") in TERMINAL_TASK_STATUSES
+                                or node.get("status") in {"in_progress", "submitted"}
+                                or current not in (assignment_base, updates)
+                            ):
+                                _write_json(state_path, snapshot)
+                                _write_project_plan(_project_dir(arguments, project_id), snapshot)
+                                return False
                 found = False
                 for nodes in (local.get("tasks", []), loop.get("tasks", [])):
                     for node in nodes if isinstance(nodes, list) else []:
                         if isinstance(node, dict) and node.get("task_id") == task_id:
+                            if updates.get("status") == "submitted" and node.get("status") == "cancelled":
+                                # CancelTask writes the project first. Never rebase
+                                # a submission onto that decision after a 409.
+                                _reject_project_cancellation(arguments, project_id, task_id, snapshot)
                             node.update(updates)
                             found = True
                 if not found:
@@ -1721,6 +1844,9 @@ def _sync_project(
             if verified_etag != commit.get("etag"):
                 continue
         return True
+    if task_update is not None and task_update[1].get("status") == "submitted":
+        # The last project conflict has no next rebase to see cancellation.
+        _submission_project_current(arguments, task_update[0], project_id)
     return False
 
 
@@ -2032,13 +2158,18 @@ def _commit_task_guarded(
     mutate: Callable[[dict[str, Any]], Any],
     *,
     action: str,
+    metadata_only: bool = False,
     exclude: list[str] | None = None,
     result_paths: list[str] | None = None,
 ) -> tuple[dict[str, Any], Any, bool]:
     """Load → mutate → commit a task with a version guard (#1467 round 17,
     round 19: the commit itself is conditional).
 
-    The commit mirrors the WHOLE task directory, so writing on a base a
+    A metadata-only update reads just the versioned object and never
+    stages a directory mirror. Its caller verifies the intended change
+    before publishing the new local copy.
+
+    The default commit mirrors the WHOLE task directory, so writing on a base a
     peer has already replaced erases that peer's write — the reported case
     is a freeze committed between the authoritative pull and the mirror.
     Every attempt reloads the authoritative task (the stat -> pull -> stat
@@ -2058,46 +2189,71 @@ def _commit_task_guarded(
     team = str(_runtime_team_name() or "").strip()
     last_conflict = "the task changed concurrently"
     for _attempt in range(1, _TASK_COMMIT_ATTEMPTS + 1):
-        task, base_etag, base_service_domain = _load_authoritative_task_versioned_domain(
-            arguments, task_id, team
-        )
-        result = mutate(task)
-        if base_service_domain:
-            # #E-1 (a++): the base version lives in the service domain
-            # (view-CAS ETag = MD5 of the taskView bytes) — the pre-write
-            # fast signal must compare against the same domain; the S3
-            # stat is a different domain (or absent on a cutover stack)
-            # and can never match.
-            _, current, current_error, _current_view = _controller_task_meta_read(
-                task_id, team
+        base_service_domain = False
+        if metadata_only:
+            # Keep the body paired with its own ETag. A 409 discards both.
+            # A service row, when present, is the write authority: its
+            # version is the service-domain ETag the commit sends as
+            # If-Match.
+            snapshot, base_etag, read_error, base_service_domain = (
+                _task_meta_versioned_read(
+                    arguments, task_id, team, f"shared/tasks/{task_id}/meta.json"
+                )
             )
-            if current_error is not None:
-                raise ValueError(
-                    f"{action}: cannot verify the authoritative task version before "
-                    "the commit; refusing to write (retry)"
-                )
-            if base_etag is not None and (current is None or current != base_etag):
-                last_conflict = "a peer committed a newer task version during the commit window"
-                continue
+            if read_error or not snapshot or not base_etag:
+                raise ValueError(f"{action}: cannot verify the existing task")
+            task = copy.deepcopy(snapshot)
+            if not task.get("task_id"):
+                if task.get("taskId"):
+                    task["task_id"] = str(task["taskId"])
+                elif task.get("id"):
+                    task["task_id"] = str(task["id"])
+            try:
+                result = mutate(task)
+            except ValueError:
+                _write_json(_task_state_path(arguments, task_id), snapshot)
+                raise
         else:
-            current, error = _remote_task_meta_etag(arguments, task_id)
-            if error:
-                raise ValueError(
-                    f"{action}: cannot verify the authoritative task version before "
-                    "the commit; refusing to write (retry)"
+            task, base_etag, base_service_domain = _load_authoritative_task_versioned_domain(
+                arguments, task_id, team
+            )
+            result = mutate(task)
+            if base_service_domain:
+                # #E-1 (a++): the base version lives in the service domain
+                # (view-CAS ETag = MD5 of the taskView bytes) — the pre-write
+                # fast signal must compare against the same domain; the S3
+                # stat is a different domain (or absent on a cutover stack)
+                # and can never match.
+                _, current, current_error, _current_view = _controller_task_meta_read(
+                    task_id, team
                 )
-            if base_etag is not None and current != base_etag:
-                last_conflict = "a peer committed a newer task version during the commit window"
-                continue
-        _write_task(arguments, task)
-        if not _push_task_files(
-            arguments,
-            task_id,
-            exclude=exclude or [],
-            result_paths=result_paths,
-            include_meta=False,
-        ):
-            raise ValueError(f"{action}: task sync failed (retry)")
+                if current_error is not None:
+                    raise ValueError(
+                        f"{action}: cannot verify the authoritative task version before "
+                        "the commit; refusing to write (retry)"
+                    )
+                if base_etag is not None and (current is None or current != base_etag):
+                    last_conflict = "a peer committed a newer task version during the commit window"
+                    continue
+            else:
+                current, error = _remote_task_meta_etag(arguments, task_id)
+                if error:
+                    raise ValueError(
+                        f"{action}: cannot verify the authoritative task version before "
+                        "the commit; refusing to write (retry)"
+                    )
+                if base_etag is not None and current != base_etag:
+                    last_conflict = "a peer committed a newer task version during the commit window"
+                    continue
+            _write_task(arguments, task)
+            if not _push_task_files(
+                arguments,
+                task_id,
+                exclude=exclude or [],
+                result_paths=result_paths,
+                include_meta=False,
+            ):
+                raise ValueError(f"{action}: task sync failed (retry)")
         commit = _commit_task_meta(task_id, task, base_etag, team)
         if not commit.get("ok"):
             if commit.get("conflict"):
@@ -2204,5 +2360,3 @@ refs.define("_load_authoritative_task_optional", _load_authoritative_task_option
 # Rebind to a proxy so a test monkeypatch of server._pull_task is visible
 # inside this module (same pattern as taskflow's _write_task).
 _pull_task = refs.proxy("_pull_task")
-
-
