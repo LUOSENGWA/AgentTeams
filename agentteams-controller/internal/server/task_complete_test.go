@@ -297,6 +297,60 @@ func TestTaskCompleteExplicitEmptyFilesDoNotRepublishAcceptedFiles(t *testing.T)
 }
 
 func TestTaskCompleteAutoAttachesAcceptedArtifactsWhenOmitted(t *testing.T) {
+	for _, value := range []string{"1", "true"} {
+		t.Run(value, func(t *testing.T) {
+			t.Setenv("AGENTTEAMS_AUTO_ATTACH_ACCEPTED_ARTIFACTS", value)
+			h, store, leader := taskCompleteFixture(t)
+			w := callTaskComplete(h, leader, "All checks passed")
+			var result struct {
+				Notification taskNotificationStatus `json:"notification"`
+			}
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil {
+				t.Fatal(w.Body.String())
+			}
+			data, err := store.GetObject(t.Context(), "teams/alpha/shared/tasks/main/meta.json")
+			var main struct {
+				Completion taskCompletion `json:"task_completion"`
+			}
+			if err != nil || json.Unmarshal(data, &main) != nil {
+				t.Fatalf("main task snapshot: %v %s", err, data)
+			}
+			if len(main.Completion.Artifacts) != 1 || main.Completion.Artifacts[0].Name != "report.md" || main.Completion.ArtifactSelection != "auto" {
+				t.Fatalf("omitted artifacts must auto-attach accepted outputs when opted in: %s", data)
+			}
+			eventData, err := store.GetObject(t.Context(), coordinationPending+result.Notification.EventID+".json")
+			var delivery coordinationDelivery
+			if err != nil || json.Unmarshal(eventData, &delivery) != nil || len(delivery.Event.Artifacts) != 1 || delivery.Event.Artifacts[0].Name != "report.md" || delivery.Event.FinalReport != "All checks passed" {
+				t.Fatalf("expected auto-attached artifact in delivery, got %d attachments, err=%v", len(delivery.Event.Artifacts), err)
+			}
+		})
+	}
+}
+
+func TestAutoAttachAcceptedArtifactsEnvGuard(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		value string
+		want  bool
+	}{
+		{name: "empty", value: "", want: false},
+		{name: "zero", value: "0", want: false},
+		{name: "false", value: "false", want: false},
+		{name: "one", value: "1", want: true},
+		{name: "true", value: "true", want: true},
+		{name: "upper true", value: " TRUE ", want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("AGENTTEAMS_AUTO_ATTACH_ACCEPTED_ARTIFACTS", tc.value)
+			if got := autoAttachAcceptedArtifactsEnabled(); got != tc.want {
+				t.Fatalf("autoAttachAcceptedArtifactsEnabled(%q) = %t, want %t", tc.value, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestTaskCompleteDefaultsToOnlyTheAcceptanceReport(t *testing.T) {
+	t.Setenv("AGENTTEAMS_AUTO_ATTACH_ACCEPTED_ARTIFACTS", "")
 	h, store, leader := taskCompleteFixture(t)
 	w := callTaskComplete(h, leader, "All checks passed")
 	var result struct {
@@ -312,17 +366,18 @@ func TestTaskCompleteAutoAttachesAcceptedArtifactsWhenOmitted(t *testing.T) {
 	if err != nil || json.Unmarshal(data, &main) != nil {
 		t.Fatalf("main task snapshot: %v %s", err, data)
 	}
-	if len(main.Completion.Artifacts) != 1 || main.Completion.Artifacts[0].Name != "report.md" || main.Completion.ArtifactSelection != "auto" {
-		t.Fatalf("omitted artifacts must auto-attach accepted outputs: %s", data)
+	if len(main.Completion.Artifacts) != 0 || main.Completion.ArtifactSelection != "none" {
+		t.Fatalf("default completion must not attach accepted artifacts: %s", data)
 	}
 	eventData, err := store.GetObject(t.Context(), coordinationPending+result.Notification.EventID+".json")
 	var delivery coordinationDelivery
-	if err != nil || json.Unmarshal(eventData, &delivery) != nil || len(delivery.Event.Artifacts) != 1 || delivery.Event.Artifacts[0].Name != "report.md" || delivery.Event.FinalReport != "All checks passed" {
-		t.Fatalf("expected auto-attached artifact in delivery, got %d attachments, err=%v", len(delivery.Event.Artifacts), err)
+	if err != nil || json.Unmarshal(eventData, &delivery) != nil || len(delivery.Event.Artifacts) != 0 || delivery.Event.FinalReport != "All checks passed" {
+		t.Fatalf("expected report only, got %d attachments, err=%v", len(delivery.Event.Artifacts), err)
 	}
 }
 
 func TestForceFinishWithoutArtifactsDoesNotAutoAttach(t *testing.T) {
+	t.Setenv("AGENTTEAMS_AUTO_ATTACH_ACCEPTED_ARTIFACTS", "1")
 	h, store, leader := taskCompleteFixture(t)
 	w := callForceFinish(h, leader)
 	if w.Code != 200 {

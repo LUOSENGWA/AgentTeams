@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"os"
 	"path"
 	"sort"
 	"strings"
@@ -42,6 +43,18 @@ type taskCompletion struct {
 	ArtifactSelection string              `json:"artifact_selection,omitempty"`
 	ID                string              `json:"id"`
 	ReportSHA256      string              `json:"report_sha256"`
+}
+
+// autoAttachAcceptedArtifactsEnabled gates the F-G023-040 auto-attach behavior
+// behind an explicit opt-in so the default completion contract stays upstream:
+// omitting the artifacts field publishes no inherited files.
+func autoAttachAcceptedArtifactsEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("AGENTTEAMS_AUTO_ATTACH_ACCEPTED_ARTIFACTS"))) {
+	case "1", "true":
+		return true
+	default:
+		return false
+	}
 }
 
 func (h *ProjectHandler) ownsMainTask(w http.ResponseWriter, r *http.Request, task map[string]any) bool {
@@ -236,12 +249,14 @@ func (h *ProjectHandler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		// F-G023-040: when the caller omits the optional artifacts field, attach
-		// all accepted child artifacts instead of silently publishing none. An
-		// explicit empty list remains an opt-out; forced completion keeps its
-		// current safety rule (only explicitly selected completed artifacts).
+		// F-G023-040: opt-in only. With AGENTTEAMS_AUTO_ATTACH_ACCEPTED_ARTIFACTS=1/true
+		// and an omitted optional artifacts field, attach all accepted child
+		// artifacts. By default, omitted artifacts keep the upstream behavior: no
+		// inherited files are published. An explicit empty list remains an opt-out;
+		// forced completion keeps its current safety rule (only explicitly selected
+		// completed artifacts).
 		artifactsAuto := false
-		if !forced && input.Artifacts == nil && len(available) > 0 {
+		if autoAttachAcceptedArtifactsEnabled() && !forced && input.Artifacts == nil && len(available) > 0 {
 			selectedArtifacts = make([]string, 0, len(available))
 			for id := range available {
 				selectedArtifacts = append(selectedArtifacts, id)
