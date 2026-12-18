@@ -258,7 +258,14 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 	// The six legacy-named public task routes change owner only under
 	// ROUTES_CUTOVER && gateway; they are not additive TaskForge surfaces.
 	if ownsLegacy {
-		reg("GET /api/v1/tasks/{id}", authpkg.ActionGet, "task", id)
+		// TaskForge owns the flat task view on this route. Keep that shape for
+		// the worker kernel adapter and overlay the controller's handoff
+		// notification when the task is a main task.
+		getTask := h
+		if project != nil {
+			getTask = project.withTaskForgeNotifications(h)
+		}
+		mux.Handle("GET /api/v1/tasks/{id}", mw.RequireAuthz(authpkg.ActionGet, "task", id)(getTask))
 		regReceipt("POST /api/v1/tasks/{id}/submit", authpkg.ActionUpdate, id, "submit")
 		regReceipt("POST /api/v1/tasks/{id}/complete", authpkg.ActionTaskApprove, id, "complete")
 		regReceipt("POST /api/v1/tasks/{id}/accept", authpkg.ActionTaskApprove, id, "accept")
