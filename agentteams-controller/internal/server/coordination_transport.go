@@ -493,7 +493,6 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 				}
 				return
 			}
-			d.SentAt = time.Now().UTC()
 			d.PDUBytes = pduBytes
 			d.HTTPStatus = http.StatusOK
 			d.FailureKind, d.LastErrorDetail = "", ""
