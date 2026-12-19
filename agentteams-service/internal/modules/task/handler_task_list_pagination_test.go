@@ -2,6 +2,7 @@ package task
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -70,6 +71,72 @@ func TestTaskListOffsetPaging(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(second.Tasks) != 1 || second.HasMore || second.Limit != 2 || second.Offset != 2 {
+		t.Fatalf("second page = %+v", second)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestTaskListOffsetPagingOver200 locks the max-page boundary: limit=200
+// probes one extra row (201), returns 200 rows with has_more=true, and the
+// next offset=200 page returns the remaining row with has_more=false.
+func TestTaskListOffsetPagingOver200(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	h := &Handler{Store: NewStore(db)}
+	mux := http.NewServeMux()
+	h.RegisterAt(mux, "/internal/v1")
+
+	specs := make([]taskListMockSpec, 0, 201)
+	for i := 1; i <= 201; i++ {
+		specs = append(specs, taskListMockSpec{id: fmt.Sprintf("t%03d", i), title: fmt.Sprintf("task %03d", i)})
+	}
+	mock.ExpectQuery(regexp.QuoteMeta("FROM tasks WHERE 1=1 ORDER BY updated_at DESC, id DESC LIMIT ?")).
+		WithArgs(201).
+		WillReturnRows(taskListMockRows(specs...))
+
+	req := taskListRequest("?limit=200&offset=0", "system", "admin", "")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d (%s)", rec.Code, rec.Body.String())
+	}
+	var first struct {
+		Tasks   []taskView `json:"tasks"`
+		Limit   int        `json:"limit"`
+		Offset  int        `json:"offset"`
+		HasMore bool       `json:"has_more"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &first); err != nil {
+		t.Fatal(err)
+	}
+	if len(first.Tasks) != 200 || !first.HasMore || first.Limit != 200 || first.Offset != 0 {
+		t.Fatalf("first page = %+v", first)
+	}
+
+	mock.ExpectQuery(regexp.QuoteMeta("FROM tasks WHERE 1=1 ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?")).
+		WithArgs(201, 200).
+		WillReturnRows(taskListMockRows(taskListMockSpec{id: "t201", title: "task 201"}))
+	req2 := taskListRequest("?limit=200&offset=200", "system", "admin", "")
+	rec2 := httptest.NewRecorder()
+	mux.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("status = %d (%s)", rec2.Code, rec2.Body.String())
+	}
+	var second struct {
+		Tasks   []taskView `json:"tasks"`
+		Limit   int        `json:"limit"`
+		Offset  int        `json:"offset"`
+		HasMore bool       `json:"has_more"`
+	}
+	if err := json.Unmarshal(rec2.Body.Bytes(), &second); err != nil {
+		t.Fatal(err)
+	}
+	if len(second.Tasks) != 1 || second.HasMore || second.Limit != 200 || second.Offset != 200 {
 		t.Fatalf("second page = %+v", second)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
