@@ -183,6 +183,7 @@ type ServerDeps struct {
 	// assignment delivery on the recipient Harness having reported
 	// matrixSyncReady for its current runtime start. Off by default.
 	TaskDispatchRequireMatrixReady bool
+	VoiceNavigationModel           string
 	WorkerAgentDir                 string // source of builtin agent templates (skill catalog)
 	PluginDir                      string // bundled plugin packages (skill catalog plugin source); empty = no plugin entries
 }
@@ -416,6 +417,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	if deps.Provisioner != nil {
 		managerProbe.key = deps.Provisioner.ManagerGatewayKey
 	}
+	mux.Handle("POST /api/v1/navigation/resolve", mw.Authenticate(newVoiceNavigationHandler(deps.GatewayURL, deps.DefaultModel, deps.VoiceNavigationModel, managerProbe.key)))
 	mux.Handle("POST /api/v1/managers/{name}/gateway-probe", mw.RequireAuthz(authpkg.ActionUpdate, "gateway", nil)(managerProbe))
 	workerHealth := &harnessHealth{client: deps.Client, namespace: deps.Namespace, store: deps.OSS}
 	managerHealth := &harnessHealth{client: deps.Client, namespace: deps.Namespace, store: deps.OSS, manager: true}

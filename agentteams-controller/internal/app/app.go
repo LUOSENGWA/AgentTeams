@@ -1028,6 +1028,7 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		PluginDir:                      a.cfg.PluginDir(),
 		SkillScanner:                   a.skillScanner,
 		AdminPasswordRotation:          a.adminPasswordRotation(),
+		VoiceNavigationModel:           a.cfg.VoiceNavigationModel,
 	})
 
 	// Optional controller → service observation writeback. Opt-in via
