@@ -61,7 +61,7 @@ func TestGatewayForwardsServiceListParams(t *testing.T) {
 	g, upstream := newTestGateway(t, true)
 	defer upstream.Close()
 	req := httptest.NewRequest(http.MethodGet,
-		"/api/v1/tasks?assignee_id=a1&parent_task_id=pt1&team_id=t1&roots_only=1"+
+		"/api/v1/tasks?assignee_id=a1&parent_task_id=pt1&main_task_id=mt1&task_kind=execution&team_id=t1&roots_only=1"+
 			"&task_id=e1&team_uid=tu1&tasks=1&caller_team_uid=ct1&cursor=7"+
 			"&limit=5&offset=200&status=planned&evil=1", nil)
 	req = req.WithContext(WithClaims(req.Context(), Claims{ActorType: ActorHuman, ActorID: "h1", IssuedAt: time.Now().Unix()}))
@@ -77,7 +77,8 @@ func TestGatewayForwardsServiceListParams(t *testing.T) {
 		t.Fatalf("upstream query %q: %v", out["query"], err)
 	}
 	want := map[string]string{
-		"assignee_id": "a1", "parent_task_id": "pt1", "team_id": "t1", "roots_only": "1",
+		"assignee_id": "a1", "parent_task_id": "pt1", "main_task_id": "mt1",
+		"task_kind": "execution", "team_id": "t1", "roots_only": "1",
 		"task_id": "e1", "team_uid": "tu1", "tasks": "1", "caller_team_uid": "ct1",
 		"cursor": "7", "limit": "5", "offset": "200", "status": "planned",
 	}

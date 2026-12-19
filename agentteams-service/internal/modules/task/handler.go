@@ -378,11 +378,18 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	if v := r.URL.Query().Get("roots_only"); v == "1" || v == "true" {
 		rootsOnly = true
 	}
+	taskKind := strings.TrimSpace(r.URL.Query().Get("task_kind"))
+	if err := validateTaskKind(taskKind); err != nil {
+		writeTaskError(w, err)
+		return
+	}
 	query := ListQuery{
 		ProjectUID:   projectFilter,
 		Status:       State(r.URL.Query().Get("status")),
 		AssigneeID:   r.URL.Query().Get("assignee_id"),
 		ParentTaskID: r.URL.Query().Get("parent_task_id"),
+		MainTaskID:   r.URL.Query().Get("main_task_id"),
+		TaskKind:     taskKind,
 		TeamID:       r.URL.Query().Get("team_id"),
 		RootsOnly:    rootsOnly,
 		Limit:        limit,

@@ -50,7 +50,8 @@ var queryWhitelist = map[string]bool{
 	// enforced service-side per endpoint (e.g. list() requires a
 	// non-admin's team_id to match its own team), so forwarding these
 	// does not widen the privilege surface.
-	"assignee_id": true, "parent_task_id": true, "team_id": true,
+	"assignee_id": true, "parent_task_id": true, "main_task_id": true,
+	"task_kind": true, "team_id": true,
 	"roots_only": true, "task_id": true, "team_uid": true, "recursive": true,
 	"group": true, "depth": true, "kinds": true, "path": true, "q": true, "mode": true,
 	"tasks": true, "caller_team_uid": true, "cursor": true, "offset": true,
