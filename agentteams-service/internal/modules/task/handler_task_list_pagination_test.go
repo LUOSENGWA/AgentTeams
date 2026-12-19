@@ -152,3 +152,60 @@ func TestNormalizeListLimit(t *testing.T) {
 		}
 	}
 }
+
+// TestTaskListMainAndKindFilters covers the additive list filters exposed by
+// ListQuery (main_task_id and task_kind), including legacy NULL task_kind rows.
+func TestTaskListMainAndKindFilters(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	h := &Handler{Store: NewStore(db)}
+	mux := http.NewServeMux()
+	h.RegisterAt(mux, "/internal/v1")
+
+	mock.ExpectQuery(regexp.QuoteMeta(
+		"FROM tasks WHERE 1=1 AND main_task_id = ? AND COALESCE(task_kind,'main') = ? ORDER BY updated_at DESC, id DESC LIMIT ?",
+	)).WithArgs("main-1", "execution", 3).WillReturnRows(taskListMockRows(
+		taskListMockSpec{id: "t1", title: "exec one"},
+	))
+	req := taskListRequest("?main_task_id=main-1&task_kind=execution&limit=2&offset=0", "system", "admin", "")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d (%s)", rec.Code, rec.Body.String())
+	}
+	var page struct {
+		Tasks []taskView `json:"tasks"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Tasks) != 1 || page.Tasks[0].ID != "t1" {
+		t.Fatalf("page = %+v", page)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTaskListRejectsUnknownTaskKind(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	h := &Handler{Store: NewStore(db)}
+	mux := http.NewServeMux()
+	h.RegisterAt(mux, "/internal/v1")
+	req := taskListRequest("?task_kind=weird&limit=2&offset=0", "system", "admin", "")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d (%s)", rec.Code, rec.Body.String())
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}

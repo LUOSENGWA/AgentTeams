@@ -345,6 +345,8 @@ Regenerate with: go run ./cmd/gen-operations -module task
 - `project_uid` (query) — Filter by project
 - `status` (query) — Filter by state
 - `assignee_id` (query) — Filter by assignee
+- `main_task_id` (query) — Filter execution tasks by main task
+- `task_kind` (query) — Filter by task kind (main|execution)
 - `limit` (query) — Page size
 - `offset` (query) — Page offset
 

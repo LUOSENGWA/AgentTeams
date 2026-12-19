@@ -153,6 +153,10 @@ type ListQuery struct {
 	// ParentTaskID filters the subtasks of one main task; RootsOnly keeps
 	// only tasks without a parent (the board's main-task view).
 	ParentTaskID string
+	// MainTaskID filters execution rows by their main task.
+	MainTaskID string
+	// TaskKind filters main/execution rows (default main for legacy rows).
+	TaskKind string
 	// TeamID filters tasks by dispatch team (A1 scope tasks).
 	TeamID string
 	// SelfActorID/SelfActorType narrow the list to tasks "related to" that
@@ -412,6 +416,14 @@ func (s *Store) list(ctx context.Context, q ListQuery, limit, offset int) ([]*Ta
 	if q.ParentTaskID != "" {
 		sqlStr += " AND parent_task_id = ?"
 		args = append(args, q.ParentTaskID)
+	}
+	if q.MainTaskID != "" {
+		sqlStr += " AND main_task_id = ?"
+		args = append(args, q.MainTaskID)
+	}
+	if q.TaskKind != "" {
+		sqlStr += " AND COALESCE(task_kind,'main') = ?"
+		args = append(args, q.TaskKind)
 	}
 	if q.TeamID != "" {
 		sqlStr += " AND team_id = ?"
