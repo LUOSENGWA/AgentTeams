@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/url"
 	"sort"
 	"strings"
 )
@@ -40,13 +38,9 @@ func (c *Client) ReconcileProjectTasks(ctx context.Context, cl Claims, snap Proj
 	if projectUID == "" {
 		return report, fmt.Errorf("taskforge: reconcile requires a project uid")
 	}
-	status, raw, err := c.internalJSON(ctx, cl, http.MethodGet, "/internal/v1/tasks",
-		url.Values{"project_uid": {projectUID}, "limit": {"200"}}, nil)
+	raw, err := c.ListProjectTasks(ctx, cl, projectUID)
 	if err != nil {
 		return report, err
-	}
-	if status != http.StatusOK {
-		return report, fmt.Errorf("taskforge: reconcile list tasks of %s: HTTP %d", projectUID, status)
 	}
 	var listed struct {
 		Tasks []struct {

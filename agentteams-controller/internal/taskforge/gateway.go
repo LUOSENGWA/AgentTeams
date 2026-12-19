@@ -53,7 +53,7 @@ var queryWhitelist = map[string]bool{
 	"assignee_id": true, "parent_task_id": true, "team_id": true,
 	"roots_only": true, "task_id": true, "team_uid": true, "recursive": true,
 	"group": true, "depth": true, "kinds": true, "path": true, "q": true, "mode": true,
-	"tasks": true, "caller_team_uid": true, "cursor": true,
+	"tasks": true, "caller_team_uid": true, "cursor": true, "offset": true,
 	// 1412 §4.4 outbox cursor face: since resumes the memory
 	// event stream at the caller's last consumed seq.
 	"since": true,

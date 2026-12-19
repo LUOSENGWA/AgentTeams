@@ -190,35 +190,67 @@ func (b *r1TaskStateBackend) ReadTask(ctx context.Context, key string) ([]byte, 
 // document exactly as ReadTask does; Version is tasks.version rendered as a
 // base-10 string.
 func (b *r1TaskStateBackend) ListTaskDocs(ctx context.Context, teamID string) ([]TaskDocRef, error) {
-	q := url.Values{}
-	if teamID != "" {
-		q.Set("team_id", teamID)
-	}
 	c := b.client()
-	resp, err := c.Do(ctx, b.claims(), http.MethodGet, "/internal/v1/tasks", q, nil)
-	if err != nil {
-		return nil, fmt.Errorf("taskstate: r1 list %q: %w", teamID, err)
+	type taskRow struct {
+		MetadataJSON json.RawMessage `json:"metadata_json"`
+		r1TypedFields
 	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("taskstate: r1 list %q: body: %w", teamID, err)
+	type taskPage struct {
+		Tasks   []taskRow `json:"tasks"`
+		Limit   int       `json:"limit"`
+		Offset  int       `json:"offset"`
+		HasMore bool      `json:"has_more"`
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("taskstate: r1 list %q: %s: %s", teamID, resp.Status, strings.TrimSpace(string(body)))
-	}
-	var list struct {
-		Tasks []struct {
-			MetadataJSON json.RawMessage `json:"metadata_json"`
-			r1TypedFields
-		} `json:"tasks"`
-	}
-	if err := json.Unmarshal(body, &list); err != nil {
-		return nil, fmt.Errorf("taskstate: r1 list %q: decode: %w", teamID, err)
+	var rows []taskRow
+	seen := map[string]bool{}
+	offset := 0
+	for page := 0; page < 500; page++ {
+		q := url.Values{}
+		if teamID != "" {
+			q.Set("team_id", teamID)
+		}
+		q.Set("limit", "200")
+		q.Set("offset", strconv.Itoa(offset))
+		resp, err := c.Do(ctx, b.claims(), http.MethodGet, "/internal/v1/tasks", q, nil)
+		if err != nil {
+			return nil, fmt.Errorf("taskstate: r1 list %q: %w", teamID, err)
+		}
+		body, readErr := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if readErr != nil {
+			return nil, fmt.Errorf("taskstate: r1 list %q: body: %w", teamID, readErr)
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return nil, fmt.Errorf("taskstate: r1 list %q: %s: %s", teamID, resp.Status, strings.TrimSpace(string(body)))
+		}
+		var decoded taskPage
+		if err := json.Unmarshal(body, &decoded); err != nil {
+			return nil, fmt.Errorf("taskstate: r1 list %q: decode: %w", teamID, err)
+		}
+		for _, row := range decoded.Tasks {
+			if row.ID != "" {
+				if seen[row.ID] {
+					continue
+				}
+				seen[row.ID] = true
+			}
+			rows = append(rows, row)
+		}
+		if !decoded.HasMore {
+			break
+		}
+		effective := decoded.Limit
+		if effective <= 0 {
+			effective = len(decoded.Tasks)
+		}
+		if effective <= 0 {
+			effective = 200
+		}
+		offset += effective
 	}
 	refs := []TaskDocRef{}
-	for i := range list.Tasks {
-		row := list.Tasks[i]
+	for i := range rows {
+		row := rows[i]
 		if teamID == "" && row.TeamID != "" {
 			// The global scope enumerates only team-less rows; team rows are
 			// already covered by their own teams/{team}/... prefix listing.

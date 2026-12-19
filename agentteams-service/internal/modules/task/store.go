@@ -164,6 +164,7 @@ type ListQuery struct {
 	SelfActorType string
 	RootsOnly     bool
 	Limit         int
+	Offset        int
 }
 
 // TransitionOpts are the action-specific inputs of Transition.
@@ -355,13 +356,45 @@ func (s *Store) Get(ctx context.Context, id string) (*Task, error) {
 
 // List returns tasks matching q (newest first, limit default 50/max 200).
 func (s *Store) List(ctx context.Context, q ListQuery) ([]*Task, error) {
-	limit := q.Limit
+	return s.list(ctx, q, NormalizeListLimit(q.Limit), normalizeOffset(q.Offset))
+}
+
+// NormalizeListLimit keeps the task-list contract default 50 / max 200.
+func NormalizeListLimit(limit int) int {
 	if limit <= 0 {
-		limit = 50
+		return 50
 	}
 	if limit > 200 {
-		limit = 200
+		return 200
 	}
+	return limit
+}
+
+func normalizeOffset(offset int) int {
+	if offset < 0 {
+		return 0
+	}
+	return offset
+}
+
+// ListPage returns one bounded page and whether underlying rows remain beyond
+// it. Worker/ACL filtering happens in the handler after this query, so hasMore
+// is intentionally a conservative "more rows before visibility filtering" flag;
+// callers must advance by the effective limit and tolerate empty visible pages.
+func (s *Store) ListPage(ctx context.Context, q ListQuery) ([]*Task, bool, error) {
+	limit := NormalizeListLimit(q.Limit)
+	rows, err := s.list(ctx, q, limit+1, normalizeOffset(q.Offset))
+	if err != nil {
+		return nil, false, err
+	}
+	hasMore := len(rows) > limit
+	if hasMore {
+		rows = rows[:limit]
+	}
+	return rows, hasMore, nil
+}
+
+func (s *Store) list(ctx context.Context, q ListQuery, limit, offset int) ([]*Task, error) {
 	sqlStr := "SELECT " + taskColumns + " FROM tasks WHERE 1=1"
 	args := make([]any, 0, 4)
 	if q.ProjectUID != "" {
@@ -397,6 +430,10 @@ func (s *Store) List(ctx context.Context, q ListQuery) ([]*Task, error) {
 	}
 	sqlStr += " ORDER BY updated_at DESC, id DESC LIMIT ?"
 	args = append(args, limit)
+	if offset > 0 {
+		sqlStr += " OFFSET ?"
+		args = append(args, offset)
+	}
 	rows, err := s.DB.QueryContext(ctx, sqlStr, args...)
 	if err != nil {
 		return nil, fmt.Errorf("task: list: %w", err)
