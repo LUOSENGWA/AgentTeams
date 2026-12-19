@@ -358,6 +358,7 @@ Regenerate with: go run ./cmd/gen-operations -module task
 - `status` (query) — Filter by state
 - `assignee_id` (query) — Filter by assignee
 - `limit` (query) — Page size
+- `offset` (query) — Page offset
 
 ### task.meta_commit
 

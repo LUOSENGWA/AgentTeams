@@ -166,10 +166,7 @@ type ListQuery struct {
 	SelfActorType string
 	RootsOnly     bool
 	Limit         int
-	// Offset skips rows for the same stable ordering used by List.
-	// The handler emits next_offset when a page may be truncated so
-	// clients can walk all task rows without relying on the 200-row cap.
-	Offset int
+	Offset        int
 }
 
 // TransitionOpts are the action-specific inputs of Transition.
@@ -359,8 +356,13 @@ func (s *Store) Get(ctx context.Context, id string) (*Task, error) {
 	return t, nil
 }
 
-// EffectiveListLimit applies the service list bounds (default 50, max 200).
-func EffectiveListLimit(limit int) int {
+// List returns tasks matching q (newest first, limit default 50/max 200).
+func (s *Store) List(ctx context.Context, q ListQuery) ([]*Task, error) {
+	return s.list(ctx, q, NormalizeListLimit(q.Limit), normalizeOffset(q.Offset))
+}
+
+// NormalizeListLimit keeps the task-list contract default 50 / max 200.
+func NormalizeListLimit(limit int) int {
 	if limit <= 0 {
 		return 50
 	}
@@ -370,9 +372,31 @@ func EffectiveListLimit(limit int) int {
 	return limit
 }
 
-// List returns tasks matching q (newest first, limit default 50/max 200).
-func (s *Store) List(ctx context.Context, q ListQuery) ([]*Task, error) {
-	limit := EffectiveListLimit(q.Limit)
+func normalizeOffset(offset int) int {
+	if offset < 0 {
+		return 0
+	}
+	return offset
+}
+
+// ListPage returns one bounded page and whether underlying rows remain beyond
+// it. Worker/ACL filtering happens in the handler after this query, so hasMore
+// is intentionally a conservative "more rows before visibility filtering" flag;
+// callers must advance by the effective limit and tolerate empty visible pages.
+func (s *Store) ListPage(ctx context.Context, q ListQuery) ([]*Task, bool, error) {
+	limit := NormalizeListLimit(q.Limit)
+	rows, err := s.list(ctx, q, limit+1, normalizeOffset(q.Offset))
+	if err != nil {
+		return nil, false, err
+	}
+	hasMore := len(rows) > limit
+	if hasMore {
+		rows = rows[:limit]
+	}
+	return rows, hasMore, nil
+}
+
+func (s *Store) list(ctx context.Context, q ListQuery, limit, offset int) ([]*Task, error) {
 	sqlStr := "SELECT " + taskColumns + " FROM tasks WHERE 1=1"
 	args := make([]any, 0, 4)
 	if q.ProjectUID != "" {
@@ -408,9 +432,9 @@ func (s *Store) List(ctx context.Context, q ListQuery) ([]*Task, error) {
 	}
 	sqlStr += " ORDER BY updated_at DESC, id DESC LIMIT ?"
 	args = append(args, limit)
-	if q.Offset > 0 {
+	if offset > 0 {
 		sqlStr += " OFFSET ?"
-		args = append(args, q.Offset)
+		args = append(args, offset)
 	}
 	rows, err := s.DB.QueryContext(ctx, sqlStr, args...)
 	if err != nil {

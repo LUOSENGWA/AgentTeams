@@ -71,6 +71,12 @@
      "in": "query",
      "required": false,
      "description": "Page size"
+    },
+    {
+     "name": "offset",
+     "in": "query",
+     "required": false,
+     "description": "Page offset"
     }
    ]
   },
