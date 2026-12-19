@@ -988,6 +988,7 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		InternalToken:                  a.cfg.InternalToken,
 		ServiceURL:                     a.cfg.ServiceURL,
 		ServiceManagerCutover:          a.cfg.ServiceManagerCutover,
+		ServiceWorkerReadCutover:       a.cfg.ServiceWorkerReadCutover,
 		ReMeServiceURL:                 a.cfg.ReMeServiceURL,
 		ReMeAutoProvision:              a.cfg.ReMeAutoProvision,
 		TaskForgeURL:                   a.cfg.TaskForgeURL,
