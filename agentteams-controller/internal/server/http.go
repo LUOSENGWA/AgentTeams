@@ -40,12 +40,14 @@ type ServerDeps struct {
 	// APIReader reads CRs straight from the API server (uncached). Write-path
 	// reference validation uses it so a reference created moments earlier in
 	// the same request chain is visible; nil falls back to Client.
-	APIReader             client.Reader
-	Backend               *backend.Registry
-	Gateway               gateway.Client
-	OSS                   oss.StorageClient
-	STS                   *credentials.STSService
-	AuthMw                *authpkg.Middleware
+	APIReader client.Reader
+	Backend   *backend.Registry
+	Gateway   gateway.Client
+	OSS       oss.StorageClient
+	STS       *credentials.STSService
+	AuthMw    *authpkg.Middleware
+	// AuthCache invalidates cached token validation after credential changes.
+	AuthCache             interface{ InvalidateCache() }
 	KubeMode              string
 	Version               string // controller version for /api/v1/version (stamped at build time; empty falls back to "dev")
 	Namespace             string
@@ -298,6 +300,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// changes) and approval OFF transitions append to the same durable trail.
 	auditClient := audit.NewClient(deps.OSS)
 	rh := NewResourceHandler(deps.Client, deps.Namespace, deps.Backend, deps.ControllerName, auditClient).WithOSS(deps.OSS).WithAPIReader(deps.APIReader)
+	rh.authCache = deps.AuthCache
 	rh.workerEnvBuilder = deps.WorkerEnvBuilder
 	rh.defaultWorkerRuntime = deps.DefaultWorkerRuntime
 	rh.defaultManagerRuntime = deps.DefaultManagerRuntime

@@ -597,6 +597,7 @@ func (a *App) initAuth(ctx context.Context) error {
 		// falls through to the Matrix authenticator.
 		matrixAuth := authpkg.NewMatrixTokenAuthenticator(a.mgr.GetClient(), a.namespace, a.matrix)
 		composite := authpkg.NewCompositeAuthenticator(authenticator, matrixAuth)
+		a.authCache = composite
 		enricher := authpkg.NewCREnricher(a.mgr.GetClient(), a.namespace)
 		authorizer := authpkg.NewAuthorizer()
 		a.authMw = authpkg.NewMiddleware(composite, enricher, authorizer, a.mgr.GetClient(), a.namespace).WithDenyHook(denyHook)
@@ -939,6 +940,7 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		OSS:                   a.oss,
 		STS:                   a.stsService,
 		AuthMw:                a.authMw,
+		AuthCache:             a.authCache,
 		KubeMode:              a.cfg.KubeMode,
 		Version:               a.cfg.Version,
 		Namespace:             a.namespace,
