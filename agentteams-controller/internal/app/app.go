@@ -993,6 +993,7 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		ServiceHumanReadCutover:        a.cfg.ServiceHumanReadCutover,
 		ServiceHumanWriteCutover:       a.cfg.ServiceHumanWriteCutover,
 		ServiceTeamWriteCutover:        a.cfg.ServiceTeamWriteCutover,
+		ServiceWorkerWriteCutover:      a.cfg.ServiceWorkerWriteCutover,
 		ReMeServiceURL:                 a.cfg.ReMeServiceURL,
 		ReMeAutoProvision:              a.cfg.ReMeAutoProvision,
 		TaskForgeURL:                   a.cfg.TaskForgeURL,
