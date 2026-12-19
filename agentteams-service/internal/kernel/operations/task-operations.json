@@ -67,10 +67,28 @@
      "description": "Filter by assignee"
     },
     {
+     "name": "main_task_id",
+     "in": "query",
+     "required": false,
+     "description": "Filter execution tasks by main task"
+    },
+    {
+     "name": "task_kind",
+     "in": "query",
+     "required": false,
+     "description": "Filter by task kind (main|execution)"
+    },
+    {
      "name": "limit",
      "in": "query",
      "required": false,
      "description": "Page size"
+    },
+    {
+     "name": "offset",
+     "in": "query",
+     "required": false,
+     "description": "Page offset"
     }
    ]
   },

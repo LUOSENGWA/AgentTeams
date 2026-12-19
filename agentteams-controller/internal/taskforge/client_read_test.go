@@ -2,6 +2,7 @@ package taskforge
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -175,7 +176,13 @@ func TestClientListProjectTasksSendsProjectFilter(t *testing.T) {
 		if got := r.URL.Query().Get("project_uid"); got != "p1" {
 			t.Errorf("project_uid = %q, want p1", got)
 		}
-		_, _ = w.Write([]byte("[{\"task_id\":\"t1\"},{\"task_id\":\"t2\"}]"))
+		if got := r.URL.Query().Get("limit"); got != "200" {
+			t.Errorf("limit = %q, want 200", got)
+		}
+		if got := r.URL.Query().Get("offset"); got != "0" {
+			t.Errorf("offset = %q, want 0", got)
+		}
+		_, _ = w.Write([]byte(`{"tasks":[{"task_id":"t1"},{"task_id":"t2"}]}`))
 	}))
 	defer srv.Close()
 	client, err := NewClient(srv.URL, secret)
@@ -186,8 +193,51 @@ func TestClientListProjectTasksSendsProjectFilter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListProjectTasks: %v", err)
 	}
-	if string(body) != "[{\"task_id\":\"t1\"},{\"task_id\":\"t2\"}]" {
+	if string(body) != `{"tasks":[{"task_id":"t1"},{"task_id":"t2"}]}` {
 		t.Fatalf("body = %s", body)
+	}
+}
+
+func TestClientListProjectTasksFollowsPaging(t *testing.T) {
+	const secret = "0123456789abcdef"
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if got := r.URL.Query().Get("project_uid"); got != "p1" {
+			t.Errorf("project_uid = %q, want p1", got)
+		}
+		switch r.URL.Query().Get("offset") {
+		case "0":
+			_, _ = w.Write([]byte(`{"tasks":[{"task_id":"t1"}],"limit":2,"offset":0,"has_more":true}`))
+		case "2":
+			_, _ = w.Write([]byte(`{"tasks":[{"task_id":"t2"}],"limit":2,"offset":2,"has_more":false}`))
+		default:
+			t.Errorf("unexpected offset %q", r.URL.Query().Get("offset"))
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer srv.Close()
+	client, err := NewClient(srv.URL, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := client.ListProjectTasks(context.Background(), u43Claims(), "p1")
+	if err != nil {
+		t.Fatalf("ListProjectTasks: %v", err)
+	}
+	if calls != 2 {
+		t.Fatalf("calls = %d, want 2", calls)
+	}
+	var out struct {
+		Tasks []struct {
+			TaskID string `json:"task_id"`
+		} `json:"tasks"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Tasks) != 2 || out.Tasks[0].TaskID != "t1" || out.Tasks[1].TaskID != "t2" {
+		t.Fatalf("tasks = %+v", out.Tasks)
 	}
 }
 

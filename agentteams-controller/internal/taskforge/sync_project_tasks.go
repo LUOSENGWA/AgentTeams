@@ -94,12 +94,9 @@ func (c *Client) SyncProjectTasks(ctx context.Context, cl Claims, snap ProjectSn
 		return fmt.Errorf("taskforge: read project %s: HTTP %d", projectUID, status)
 	}
 
-	status, raw, err := c.internalJSON(ctx, cl, http.MethodGet, "/internal/v1/tasks", url.Values{"project_uid": {projectUID}, "limit": {"200"}}, nil)
+	raw, err := c.ListProjectTasks(ctx, cl, projectUID)
 	if err != nil {
 		return err
-	}
-	if status != http.StatusOK {
-		return fmt.Errorf("taskforge: list tasks of %s: HTTP %d", projectUID, status)
 	}
 	var listed struct {
 		Tasks []struct {

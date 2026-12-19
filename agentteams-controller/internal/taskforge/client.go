@@ -385,9 +385,84 @@ func (c *Client) ListProjectTasks(ctx context.Context, cl Claims, projectUID str
 	if strings.TrimSpace(projectUID) == "" {
 		return nil, fmt.Errorf("taskforge: list project tasks requires a project uid")
 	}
-	q := url.Values{}
-	q.Set("project_uid", projectUID)
-	return c.readJSON(ctx, cl, "/internal/v1/tasks", q)
+	rows, err := c.listAllTaskRows(ctx, cl, url.Values{"project_uid": {projectUID}})
+	if err != nil {
+		return nil, err
+	}
+	if rows == nil {
+		rows = []json.RawMessage{}
+	}
+	return json.Marshal(struct {
+		Tasks []json.RawMessage `json:"tasks"`
+	}{Tasks: rows})
+}
+
+type taskListPage struct {
+	Tasks   []json.RawMessage `json:"tasks"`
+	Limit   int               `json:"limit"`
+	Offset  int               `json:"offset"`
+	HasMore bool              `json:"has_more"`
+}
+
+// listAllTaskRows follows the additive task-list page contract until has_more
+// is false. A response without has_more (older service) or a bare task array is
+// treated as a complete single page.
+func (c *Client) listAllTaskRows(ctx context.Context, cl Claims, base url.Values) ([]json.RawMessage, error) {
+	var all []json.RawMessage
+	seen := map[string]bool{}
+	offset := 0
+	for page := 0; page < 500; page++ {
+		q := url.Values{}
+		for k, values := range base {
+			q[k] = append([]string(nil), values...)
+		}
+		q.Set("limit", "200")
+		q.Set("offset", strconv.Itoa(offset))
+		status, raw, err := c.internalJSON(ctx, cl, http.MethodGet, "/internal/v1/tasks", q, nil)
+		if err != nil {
+			return nil, err
+		}
+		if status != http.StatusOK {
+			return nil, fmt.Errorf("taskforge: list tasks: HTTP %d", status)
+		}
+		var rows []json.RawMessage
+		var meta taskListPage
+		if len(strings.TrimSpace(string(raw))) > 0 && strings.TrimSpace(string(raw))[0] == '[' {
+			if err := json.Unmarshal(raw, &rows); err != nil {
+				return nil, fmt.Errorf("taskforge: decode task list: %w", err)
+			}
+		} else {
+			if err := json.Unmarshal(raw, &meta); err != nil {
+				return nil, fmt.Errorf("taskforge: decode task list: %w", err)
+			}
+			rows = meta.Tasks
+		}
+		for _, row := range rows {
+			var head struct {
+				ID string `json:"id"`
+			}
+			_ = json.Unmarshal(row, &head)
+			if head.ID != "" {
+				if seen[head.ID] {
+					continue
+				}
+				seen[head.ID] = true
+			}
+			all = append(all, row)
+		}
+		if !meta.HasMore {
+			return all, nil
+		}
+		effective := meta.Limit
+		if effective <= 0 {
+			effective = len(rows)
+		}
+		if effective <= 0 {
+			effective = 200
+		}
+		offset += effective
+	}
+	return nil, fmt.Errorf("taskforge: task list pagination exceeded 500 pages")
 }
 
 // ListProjectNodes reads the service-owned project node tree (subproject /
