@@ -4,8 +4,10 @@
 //
 // Inputs: -humans, -workers, -teams and/or -managers, each a kubectl List
 // ("items": [...]), an array, or one object. Humans/workers are imported
-// before teams so memberships can refer to rows that already exist. Output:
-// one summary line per kind plus per-item errors on stderr.
+// before teams so memberships can refer to rows that already exist. -loops is
+// inventory-only: Loop CR is compatibility-only and is not migrated into the
+// service-native work.loops store. Output: one summary line per kind plus
+// per-item errors on stderr.
 package main
 
 import (
@@ -17,6 +19,7 @@ import (
 	"log"
 	"log/slog"
 	"os"
+	"strings"
 
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/db"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/resources"
@@ -28,6 +31,8 @@ func main() {
 	workersFile := flag.String("workers", "", "Worker JSON file (List, array or single object)")
 	humansFile := flag.String("humans", "", "Human JSON file (List, array or single object)")
 	managersFile := flag.String("managers", "", "Manager JSON file (List, array or single object)")
+	loopsFile := flag.String("loops", "", "Loop CR JSON file (inventory only; not imported into work.loops)")
+	allowUnmigratedLoops := flag.Bool("allow-unmigrated-loops", false, "allow import to continue when the Loop inventory is non-empty")
 	forceWorkers := flag.Bool("force-workers", false, "update existing worker rows (default: skip them)")
 	resDSN := flag.String("res-dsn", os.Getenv("AGENTTEAMS_SERVICE_RES_DSN"), "res schema DSN (default env AGENTTEAMS_SERVICE_RES_DSN)")
 	opsDSN := flag.String("ops-dsn", os.Getenv("AGENTTEAMS_SERVICE_OPS_DSN"), "ops schema DSN; when set the importer runs migrations first")
@@ -38,11 +43,11 @@ func main() {
 	if teamsPath == "" {
 		teamsPath = *legacyFile
 	}
-	if teamsPath == "" && *workersFile == "" && *humansFile == "" && *managersFile == "" {
-		log.Fatal("agentteams-import: at least one of -humans / -workers / -teams / -managers is required")
+	if teamsPath == "" && *workersFile == "" && *humansFile == "" && *managersFile == "" && *loopsFile == "" {
+		log.Fatal("agentteams-import: at least one of -humans / -workers / -teams / -managers / -loops is required")
 	}
 
-	var humanItems, workerItems, teamItems, managerItems []json.RawMessage
+	var humanItems, workerItems, teamItems, managerItems, loopItems []json.RawMessage
 	var err error
 	if *humansFile != "" {
 		if humanItems, err = loadItems(*humansFile); err != nil {
@@ -64,9 +69,17 @@ func main() {
 			log.Fatalf("agentteams-import: managers: %v", err)
 		}
 	}
+	if *loopsFile != "" {
+		if loopItems, err = loadItems(*loopsFile); err != nil {
+			log.Fatalf("agentteams-import: loops: %v", err)
+		}
+	}
+	if err := checkLoopInventory(loopItems, *allowUnmigratedLoops); err != nil {
+		log.Fatalf("agentteams-import: %v", err)
+	}
 	if *dryRun {
-		fmt.Printf("parsed humans=%d workers=%d teams=%d managers=%d (dry-run)\n",
-			len(humanItems), len(workerItems), len(teamItems), len(managerItems))
+		fmt.Printf("parsed humans=%d workers=%d teams=%d managers=%d loops=%d (dry-run)\n",
+			len(humanItems), len(workerItems), len(teamItems), len(managerItems), len(loopItems))
 		return
 	}
 	if *resDSN == "" {
@@ -176,4 +189,41 @@ func loadItems(path string) ([]json.RawMessage, error) {
 	default:
 		return nil, fmt.Errorf("%s is not a JSON object or array", path)
 	}
+}
+
+// loopInventorySummary extracts the stable fields a migration operator needs
+// to inspect a non-empty Loop bundle. It intentionally does not imply that
+// the CR maps losslessly to work.loops (goal/owner/target/history are absent).
+func loopInventorySummary(items []json.RawMessage) []string {
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		var cr struct {
+			Metadata struct {
+				Name string `json:"name"`
+			} `json:"metadata"`
+			Spec struct {
+				TaskID   string `json:"taskID"`
+				TeamName string `json:"teamName"`
+				LoopType string `json:"loopType"`
+			} `json:"spec"`
+		}
+		_ = json.Unmarshal(item, &cr)
+		out = append(out, fmt.Sprintf("%s(task=%s, team=%s, type=%s)", cr.Metadata.Name, cr.Spec.TaskID, cr.Spec.TeamName, cr.Spec.LoopType))
+	}
+	return out
+}
+
+// checkLoopInventory fails closed on non-empty Loop CR bundles. Loop CR is
+// compatibility-only: loop execution belongs to the service-native work.loops
+// store, and importing CR fields would lose goal/owner/target/occurrence data.
+func checkLoopInventory(items []json.RawMessage, allow bool) error {
+	if len(items) == 0 {
+		return nil
+	}
+	summary := strings.Join(loopInventorySummary(items), "; ")
+	if allow {
+		fmt.Fprintf(os.Stderr, "warning: skipping %d unmigrated Loop CR(s) (%s); Loop CR is compatibility-only and is not imported into work.loops\n", len(items), summary)
+		return nil
+	}
+	return fmt.Errorf("%d Loop CR(s) in loops.json (%s); Loop CR is compatibility-only and is not migrated to work.loops; inspect them and re-run with -allow-unmigrated-loops to import other resources while explicitly leaving loops unmigrated", len(items), summary)
 }
