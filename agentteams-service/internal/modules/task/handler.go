@@ -256,6 +256,7 @@ type taskView struct {
 	FinalRecipientType string `json:"final_recipient_type,omitempty"`
 	FinalRecipientID   string `json:"final_recipient_id,omitempty"`
 	DispatchAgentID    string `json:"dispatch_agent_id,omitempty"`
+	OriginRoomID       string `json:"origin_room_id,omitempty"`
 	// the residual metadata document. r1Backend.ReadTask rebuilds
 	// the protocol meta.json from the typed fields + metadata_json, so the
 	// GET response must carry it (lead coordination 2026-11-21).
@@ -276,6 +277,7 @@ func toView(t *Task) taskView {
 		RetryOfTaskID: t.RetryOfTaskID, SourceEventID: t.SourceEventID,
 		FinalRecipientType: t.FinalRecipientType, FinalRecipientID: t.FinalRecipientID,
 		DispatchAgentID: t.DispatchAgentID, MetadataJSON: t.MetadataJSON,
+		OriginRoomID: t.OriginRoomID,
 	}
 	if !t.LeaseUntil.IsZero() {
 		v.LeaseUntil = t.LeaseUntil
