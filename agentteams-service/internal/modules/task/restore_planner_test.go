@@ -30,6 +30,10 @@ func fixedStore(t *testing.T, db *sql.DB) *Store {
 // nil; the COALESCE'd columns must be empty strings, not nil (sqlmock does
 // not apply the SELECT expression).
 func taskRow(status string, version int64) *sqlmock.Rows {
+	return taskRowWithOrigin(status, version, "")
+}
+
+func taskRowWithOrigin(status string, version int64, originRoomID string) *sqlmock.Rows {
 	return sqlmock.NewRows([]string{
 		"id", "project_uid", "parent_task_id", "executing_team_id", "title", "description", "status", "priority",
 		"assignee_type", "assignee_id", "creator_type", "creator_id", "blocked_reason", "submission_id", "attempt", "version",
@@ -49,7 +53,7 @@ func taskRow(status string, version int64) *sqlmock.Rows {
 		"main", "team-1", "", "team", "team-1",
 		[]byte("[]"), 3, "none", 0,
 		"", "",
-		[]byte("null"), "", "", "", "", "", "", "",
+		[]byte("null"), "", "", "", "", "", originRoomID, "",
 	)
 }
 
