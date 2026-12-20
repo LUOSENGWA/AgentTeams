@@ -445,6 +445,21 @@ func guardWorkerTaskMeta(t *Task, a Actor, nextStatus State, nextKind, nextTeam,
 	return ErrForbidden
 }
 
+// authorizeTaskMeta applies A5's modify role set to the generic task meta
+// commit. Worker and external actors keep their execution lanes and the
+// Store commit guards; every other actor needs an owner/admin project role
+// (or one of the scope/system/Team-Leader exceptions already encoded in
+// authorizeTaskActionRole). Without that gate a contributor or reviewer can
+// mutate status, assignee and priority through the broad meta document and
+// bypass the typed review/accept/reject/reassign routes.
+func (h *Handler) authorizeTaskMeta(ctx context.Context, r *http.Request, taskID string) error {
+	c := CallerFromRequest(r)
+	if c.ActorType == "worker" || c.IsExternal() {
+		return h.authorizeTask(ctx, r, taskID, true)
+	}
+	return h.authorizeTaskActionRole(ctx, r, taskID, "owner", "admin")
+}
+
 // putTaskMeta serves PUT /tasks/{id}/meta .
 func (h *Handler) putTaskMeta(w http.ResponseWriter, r *http.Request) {
 	v := strings.TrimSpace(r.Header.Get("If-Match"))
@@ -502,7 +517,7 @@ func (h *Handler) putTaskMeta(w http.ResponseWriter, r *http.Request) {
 		writeTaskError(w, invalidRequest("task: meta commit: body must be a non-empty JSON object"))
 		return
 	}
-	if err := h.authorizeTask(r.Context(), r, r.PathValue("id"), true); err != nil {
+	if err := h.authorizeTaskMeta(r.Context(), r, r.PathValue("id")); err != nil {
 		writeTaskError(w, err)
 		return
 	}
