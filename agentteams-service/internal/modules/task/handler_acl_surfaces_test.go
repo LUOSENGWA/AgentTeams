@@ -12,7 +12,7 @@ import (
 
 var listProjectRowCols = []string{
 	"project_uid", "project_key", "owner_scope", "owner_team_id", "name", "status",
-	"created_by_type", "created_by_id", "pause_sources_json", "version", "created_at", "updated_at", "metadata_json",
+	"created_by_type", "created_by_id", "pause_sources_json", "version", "created_at", "updated_at", "metadata_json", "origin_room_id",
 }
 
 func expectACLLoad(mock sqlmock.Sqlmock, uid, ownerScope string, members [][2]string, teams [][3]string) {
@@ -49,13 +49,16 @@ func TestListProjectsUsesACLNotOwnerTeam(t *testing.T) {
 	mock.ExpectQuery(regexp.QuoteMeta("FROM projects WHERE (EXISTS (SELECT 1 FROM project_members m WHERE m.project_uid = projects.project_uid AND m.principal_uid = ?))")).
 		WithArgs("alice", 100).
 		WillReturnRows(sqlmock.NewRows(listProjectRowCols).
-			AddRow("p-visible", "k", "team", "team-1", "P", "active", "human", "alice", []byte{}, int64(1), metaNow, metaNow, []byte("{}")))
+			AddRow("p-visible", "k", "team", "team-1", "P", "active", "human", "alice", []byte{}, int64(1), metaNow, metaNow, []byte("{}"), "!source-room:test"))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT project_uid, COUNT(*) FROM tasks WHERE project_uid IN (?) GROUP BY project_uid")).
+		WithArgs("p-visible").
+		WillReturnRows(sqlmock.NewRows([]string{"project_uid", "count"}).AddRow("p-visible", 7))
 	req := httptest.NewRequest(http.MethodGet, "/internal/v1/projects", nil)
 	req.Header.Set("X-Atf-Actor-Type", "human")
 	req.Header.Set("X-Atf-Actor", "alice")
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, req)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"project_uid":"p-visible"`) {
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"project_uid":"p-visible"`) || !strings.Contains(w.Body.String(), `"task_count":7`) || !strings.Contains(w.Body.String(), `"source_room_id":"!source-room:test"`) {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {

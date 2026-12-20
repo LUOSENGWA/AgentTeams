@@ -3,6 +3,7 @@ package task
 import (
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -23,6 +24,9 @@ type projectView struct {
 	Version      int64    `json:"version"`
 	CreatedAt    string   `json:"created_at"`
 	UpdatedAt    string   `json:"updated_at"`
+	RoomID       string   `json:"room_id,omitempty"`
+	SourceRoomID string   `json:"source_room_id,omitempty"`
+	TaskCount    int      `json:"task_count,omitempty"`
 }
 
 func toProjectView(p *Project) projectView {
@@ -36,6 +40,7 @@ func toProjectView(p *Project) projectView {
 		UID: p.UID, Key: p.Key, OwnerScope: p.OwnerScope, OwnerTeamID: p.OwnerTeamID,
 		Name: p.Name, Status: p.Status, Standalone: standalone, PauseSources: p.PauseSources, Version: p.Version,
 		CreatedAt: p.CreatedAt.Format(timeFormat), UpdatedAt: p.UpdatedAt.Format(timeFormat),
+		RoomID: p.ProjectRoomID, SourceRoomID: p.OriginRoomID,
 	}
 }
 
@@ -410,6 +415,30 @@ func (h *Handler) listProjects(w http.ResponseWriter, r *http.Request) {
 	out := make([]projectView, 0, len(list))
 	for _, p := range list {
 		out = append(out, toProjectView(p))
+	}
+	if len(list) > 0 {
+		ids := make([]string, 0, len(list))
+		for _, p := range list {
+			ids = append(ids, p.UID)
+		}
+		if counts, countErr := h.Store.TaskCountsByProject(r.Context(), ids); countErr == nil {
+			for i := range out {
+				out[i].TaskCount = counts[out[i].UID]
+			}
+		} else {
+			slog.Warn("project list task counts unavailable", "err", countErr)
+		}
+		if h.Store.Res != nil {
+			if rooms, roomErr := h.Store.PrimaryProjectRoomsForProjects(r.Context(), ids); roomErr == nil {
+				for i := range out {
+					if rid := rooms[out[i].UID]; rid != "" {
+						out[i].RoomID = rid
+					}
+				}
+			} else {
+				slog.Warn("project list room projection unavailable", "err", roomErr)
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"projects": out})
 }
