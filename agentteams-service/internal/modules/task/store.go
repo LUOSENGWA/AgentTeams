@@ -385,6 +385,49 @@ func normalizeOffset(offset int) int {
 // it. Worker/ACL filtering happens in the handler after this query, so hasMore
 // is intentionally a conservative "more rows before visibility filtering" flag;
 // callers must advance by the effective limit and tolerate empty visible pages.
+// Dependencies returns dependency task ids grouped by task id. It is a
+// read-only projection of work.task_dependencies for the task list surfaces;
+// state transitions and scheduling remain untouched.
+func (s *Store) Dependencies(ctx context.Context, taskIDs []string) (map[string][]string, error) {
+	out := make(map[string][]string)
+	if s == nil || s.DB == nil || len(taskIDs) == 0 {
+		return out, nil
+	}
+	seen := make(map[string]bool, len(taskIDs))
+	ids := make([]string, 0, len(taskIDs))
+	args := make([]any, 0, len(taskIDs))
+	for _, id := range taskIDs {
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
+		args = append(args, id)
+	}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	marks := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	rows, err := s.DB.QueryContext(ctx,
+		"SELECT task_id, depends_on_task_id FROM task_dependencies WHERE task_id IN ("+marks+") ORDER BY task_id, depends_on_task_id",
+		args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var taskID, depID string
+		if err := rows.Scan(&taskID, &depID); err != nil {
+			return nil, err
+		}
+		out[taskID] = append(out[taskID], depID)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (s *Store) ListPage(ctx context.Context, q ListQuery) ([]*Task, bool, error) {
 	limit := NormalizeListLimit(q.Limit)
 	rows, err := s.list(ctx, q, limit+1, normalizeOffset(q.Offset))

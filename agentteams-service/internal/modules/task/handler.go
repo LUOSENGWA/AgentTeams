@@ -218,6 +218,7 @@ type taskView struct {
 	TaskKind          string          `json:"task_kind"`
 	TeamID            string          `json:"team_id,omitempty"`
 	MainTaskID        string          `json:"main_task_id,omitempty"`
+	DependsOn         []string        `json:"depends_on,omitempty"`
 	ScopeType         string          `json:"scope_type"`
 	ScopeID           string          `json:"scope_id,omitempty"`
 	ReviewStatus      string          `json:"review_status"`
@@ -282,6 +283,7 @@ func toView(t *Task) taskView {
 }
 
 func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
+	includeDepends := r.URL.Query().Get("include_depends") == "1"
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
 	if offset < 0 {
@@ -431,8 +433,20 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 		list = filtered
 	}
 	out := make([]taskView, 0, len(list))
+	ids := make([]string, 0, len(list))
 	for _, t := range list {
 		out = append(out, toView(t))
+		ids = append(ids, t.ID)
+	}
+	if includeDepends {
+		deps, derr := h.Store.Dependencies(r.Context(), ids)
+		if derr != nil {
+			writeTaskError(w, derr)
+			return
+		}
+		for i := range list {
+			out[i].DependsOn = deps[list[i].ID]
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"tasks":    out,
@@ -495,7 +509,16 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 		writeTaskError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, toView(t))
+	v := toView(t)
+	if r.URL.Query().Get("include_depends") == "1" {
+		deps, derr := h.Store.Dependencies(r.Context(), []string{t.ID})
+		if derr != nil {
+			writeTaskError(w, derr)
+			return
+		}
+		v.DependsOn = deps[t.ID]
+	}
+	writeJSON(w, http.StatusOK, v)
 }
 
 func (h *Handler) timeline(w http.ResponseWriter, r *http.Request) {
