@@ -366,6 +366,51 @@ func (h *ExternalAgentHandler) GetExternalAgent(w http.ResponseWriter, r *http.R
 	json.NewEncoder(w).Encode(externalAgentResponse(obj))
 }
 
+// DeleteExternalAgent handles DELETE /api/v1/agents/{id}. It cleans up the
+// Matrix identity and flags assigned tasks before deleting the CR. Direct
+// CR deletion still relies on this API until an ExternalAgent finalizer is
+// added.
+func (h *ExternalAgentHandler) DeleteExternalAgent(w http.ResponseWriter, r *http.Request) {
+	logger := log.FromContext(r.Context())
+	name := r.PathValue("id")
+	obj := h.getAgent(r.Context(), name)
+	if obj == nil {
+		writeExternalAgentError(w, http.StatusNotFound, "external agent not found")
+		return
+	}
+	beforeState := obj.Status.Status
+	revokedRooms, warnings := h.revokeMatrixIdentity(r.Context(), obj, "external agent deleted")
+	for _, warning := range warnings {
+		logger.Info("matrix revocation warning", "agent", name, "warning", warning)
+	}
+	flaggedTasks := h.flagAssignedTasks(r.Context(), obj, "deleted")
+	if err := h.client.Delete(r.Context(), obj); err != nil {
+		logger.Error(err, "delete external agent", "agent", name)
+		writeExternalAgentError(w, http.StatusInternalServerError, "delete external agent failed")
+		return
+	}
+	who, role := externalAgentAuditCaller(r.Context())
+	h.recordAudit(r.Context(), audit.Event{
+		Who:        who,
+		Role:       role,
+		Target:     name,
+		TargetTeam: obj.Spec.Team,
+		Action:     "external_agent_delete",
+		Before:     []string{beforeState},
+		After:      []string{"DELETED"},
+		Detail: fmt.Sprintf("revokedRooms=%d matrixWarnings=%d flaggedTasks=%d",
+			revokedRooms, len(warnings), flaggedTasks),
+	})
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"deleted":      true,
+		"agentId":      name,
+		"revokedRooms": revokedRooms,
+		"flaggedTasks": flaggedTasks,
+		"warnings":     len(warnings),
+	})
+}
+
 // ListExternalAgents handles GET /api/v1/agents.
 func (h *ExternalAgentHandler) ListExternalAgents(w http.ResponseWriter, r *http.Request) {
 	logger := log.FromContext(r.Context())
