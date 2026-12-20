@@ -317,6 +317,12 @@ func (s *Store) Create(ctx context.Context, t *Task, a Actor) (*Task, error) {
 		if err != nil {
 			return fmt.Errorf("task: create %q: %w", t.ID, err)
 		}
+		// Controller plan nodes already carry depends_on in meta.json. Persist
+		// those edges with the task row so task_dependencies (the DAG source)
+		// does not silently stay empty for normally created work.
+		if err := s.materializeTaskDependenciesTx(ctx, tx, t, now); err != nil {
+			return fmt.Errorf("task: create %q: %w", t.ID, err)
+		}
 
 		// F2 (U6 lazy generation): the first task created for a project
 		// dispatch team gets its workstream instance in the same
