@@ -401,6 +401,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("POST /api/v1/agents", mw.RequireAuthz(authpkg.ActionCreate, "externalagent", nil)(http.HandlerFunc(eah.CreateExternalAgent)))
 	mux.Handle("GET /api/v1/agents", mw.RequireAuthz(authpkg.ActionList, "externalagent", nil)(http.HandlerFunc(eah.ListExternalAgents)))
 	mux.Handle("GET /api/v1/agents/{id}", mw.RequireAuthz(authpkg.ActionGet, "externalagent", nameFn)(http.HandlerFunc(eah.GetExternalAgent)))
+	mux.Handle("DELETE /api/v1/agents/{id}", mw.RequireAuthz(authpkg.ActionDelete, "externalagent", nameFn)(http.HandlerFunc(eah.DeleteExternalAgent)))
 	mux.Handle("POST /api/v1/agents/{id}/join-codes", mw.RequireAuthz(authpkg.ActionCreate, "externalagent", nameFn)(http.HandlerFunc(eah.CreateJoinCode)))
 	mux.Handle("GET /api/v1/agents/{id}/join-codes", mw.RequireAuthz(authpkg.ActionGet, "externalagent", nameFn)(http.HandlerFunc(eah.ListJoinCodes)))
 	mux.Handle("POST /api/v1/agents/{id}/join-codes/{codeId}/revoke", mw.RequireAuthz(authpkg.ActionUpdate, "externalagent", nameFn)(http.HandlerFunc(eah.RevokeJoinCode)))

@@ -218,6 +218,24 @@ func TestExternalAgentListFlattensAndSorts(t *testing.T) {
 	}
 }
 
+func TestExternalAgentDeleteRemovesAgent(t *testing.T) {
+	h, _, _, _ := newExternalAgentTestKit(t, nil)
+	rec := extCreateAgent(t, h, "agent-delete", "team1", "")
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	req := extRequest(http.MethodDelete, "/api/v1/agents/agent-delete", "")
+	req.SetPathValue("id", "agent-delete")
+	rec = httptest.NewRecorder()
+	h.DeleteExternalAgent(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if h.getAgent(context.Background(), "agent-delete") != nil {
+		t.Fatalf("external agent still exists after delete")
+	}
+}
+
 func extIssueCode(t *testing.T, h *ExternalAgentHandler, agent string, ttlHours int) (string, string) {
 	t.Helper()
 	rec := httptest.NewRecorder()
