@@ -244,7 +244,7 @@ func (s *Store) now() time.Time {
 	return time.Now().UTC()
 }
 
-const taskColumns = "id, project_uid, parent_task_id, executing_team_id, title, description, status, priority, assignee_type, assignee_id, creator_type, creator_id, blocked_reason, submission_id, attempt, version, COALESCE(decision_class,''), COALESCE(submitted_by_type,''), COALESCE(submitted_by_id,''), submitted_at, COALESCE(result_status,''), COALESCE(result_json,'null'), COALESCE(result_digest,''), COALESCE(cancel_reason,''), COALESCE(replacement_task_id,''), cancelled_at, COALESCE(decision_status,''), created_at, updated_at, lease_id, lease_holder_type, lease_holder_id, lease_until, checklist_json, checklist_done, checklist_total, COALESCE(task_kind,'main'), COALESCE(team_id,''), COALESCE(main_task_id,''), COALESCE(scope_type,'team'), COALESCE(scope_id,''), COALESCE(reviewers_json,'[]'), max_review_rounds, COALESCE(review_status,'none'), review_round, COALESCE(workflow_instance_id,''), COALESCE(workflow_node_key,''), COALESCE(metadata_json,'null'), COALESCE(retry_of_task_id,''), COALESCE(source_event_id,''), COALESCE(final_recipient_type,''), COALESCE(final_recipient_id,''), COALESCE(dispatch_agent_id,'')"
+const taskColumns = "id, project_uid, parent_task_id, executing_team_id, title, description, status, priority, assignee_type, assignee_id, creator_type, creator_id, blocked_reason, submission_id, attempt, version, COALESCE(decision_class,''), COALESCE(submitted_by_type,''), COALESCE(submitted_by_id,''), submitted_at, COALESCE(result_status,''), COALESCE(result_json,'null'), COALESCE(result_digest,''), COALESCE(cancel_reason,''), COALESCE(replacement_task_id,''), cancelled_at, COALESCE(decision_status,''), created_at, updated_at, lease_id, lease_holder_type, lease_holder_id, lease_until, checklist_json, checklist_done, checklist_total, COALESCE(task_kind,'main'), COALESCE(team_id,''), COALESCE(main_task_id,''), COALESCE(scope_type,'team'), COALESCE(scope_id,''), COALESCE(reviewers_json,'[]'), max_review_rounds, COALESCE(review_status,'none'), review_round, COALESCE(workflow_instance_id,''), COALESCE(workflow_node_key,''), COALESCE(metadata_json,'null'), COALESCE(retry_of_task_id,''), COALESCE(source_event_id,''), COALESCE(final_recipient_type,''), COALESCE(final_recipient_id,''), COALESCE(dispatch_agent_id,''), COALESCE(origin_room_id,'')"
 
 // Create inserts a planned task and its first event in one transaction.
 func (s *Store) Create(ctx context.Context, t *Task, a Actor) (*Task, error) {
@@ -949,13 +949,14 @@ func scanTask(r rowScanner) (*Task, error) {
 	var wfInstance, wfNodeKey sql.NullString
 	// (c)/(b)/): lineage, origin-family and meta-residual columns.
 	var retryOf, sourceEventID, finalRecipientType, finalRecipientID, dispatchAgentID sql.NullString
+	var originRoomID sql.NullString
 	var metadataJSON []byte
 	var checklistJSON []byte
 	var reviewersJSON []byte
 	var maxRounds, reviewRound int
 	var reviewStatus string
 	var status string
-	err := r.Scan(&t.ID, &projectUID, &parentID, &execTeam, &t.Title, &desc, &status, &t.Priority, &at, &aid, &ct, &cid, &blocked, &submission, &t.Attempt, &t.Version, &decisionClass, &submittedByType, &submittedByID, &submittedAt, &resultStatus, &resultJSON, &resultDigest, &cancelReason, &replacementTaskID, &cancelledAt, &decisionStatus, &t.CreatedAt, &t.UpdatedAt, &leaseID, &leaseHT, &leaseHI, &leaseUntil, &checklistJSON, &t.ChecklistDone, &t.ChecklistTotal, &taskKind, &teamID, &mainTaskID, &scopeType, &scopeID, &reviewersJSON, &maxRounds, &reviewStatus, &reviewRound, &wfInstance, &wfNodeKey, &metadataJSON, &retryOf, &sourceEventID, &finalRecipientType, &finalRecipientID, &dispatchAgentID)
+	err := r.Scan(&t.ID, &projectUID, &parentID, &execTeam, &t.Title, &desc, &status, &t.Priority, &at, &aid, &ct, &cid, &blocked, &submission, &t.Attempt, &t.Version, &decisionClass, &submittedByType, &submittedByID, &submittedAt, &resultStatus, &resultJSON, &resultDigest, &cancelReason, &replacementTaskID, &cancelledAt, &decisionStatus, &t.CreatedAt, &t.UpdatedAt, &leaseID, &leaseHT, &leaseHI, &leaseUntil, &checklistJSON, &t.ChecklistDone, &t.ChecklistTotal, &taskKind, &teamID, &mainTaskID, &scopeType, &scopeID, &reviewersJSON, &maxRounds, &reviewStatus, &reviewRound, &wfInstance, &wfNodeKey, &metadataJSON, &retryOf, &sourceEventID, &finalRecipientType, &finalRecipientID, &dispatchAgentID, &originRoomID)
 	if err != nil {
 		return nil, err
 	}
@@ -991,6 +992,7 @@ func scanTask(r rowScanner) (*Task, error) {
 	}
 	t.RetryOfTaskID, t.SourceEventID = retryOf.String, sourceEventID.String
 	t.FinalRecipientType, t.FinalRecipientID, t.DispatchAgentID = finalRecipientType.String, finalRecipientID.String, dispatchAgentID.String
+	t.OriginRoomID = originRoomID.String
 	if t.TaskKind == "" {
 		t.TaskKind = "main"
 	}
