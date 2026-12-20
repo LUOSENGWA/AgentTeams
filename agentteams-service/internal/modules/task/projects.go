@@ -682,7 +682,7 @@ func (s *Store) ListProjectTaskRooms(ctx context.Context, uid string) ([]TaskPro
 
 // ListProjects lists projects (optional owner/status filters).
 func (s *Store) ListProjects(ctx context.Context, ownerScope, ownerTeamID, status string, limit int) ([]*Project, error) {
-	q := "SELECT " + projectColumns + " FROM projects WHERE 1=1"
+	q := "SELECT " + projectColumnsRoom + " FROM projects WHERE 1=1"
 	args := []any{}
 	if ownerScope != "" {
 		q += " AND owner_scope = ?"
@@ -715,7 +715,7 @@ func (s *Store) ListProjects(ctx context.Context, ownerScope, ownerTeamID, statu
 		var p Project
 		var raw, metaRaw []byte
 		var cbType, cbID sql.NullString
-		if err := rows.Scan(&p.UID, &p.Key, &p.OwnerScope, &p.OwnerTeamID, &p.Name, &p.Status, &cbType, &cbID, &raw, &p.Version, &p.CreatedAt, &p.UpdatedAt, &metaRaw); err != nil {
+		if err := rows.Scan(&p.UID, &p.Key, &p.OwnerScope, &p.OwnerTeamID, &p.Name, &p.Status, &cbType, &cbID, &raw, &p.Version, &p.CreatedAt, &p.UpdatedAt, &metaRaw, &p.OriginRoomID); err != nil {
 			return nil, err
 		}
 		p.CreatedByType, p.CreatedByID = cbType.String, cbID.String
@@ -753,7 +753,7 @@ func (s *Store) ListProjectsForCaller(ctx context.Context, c Caller, ownerScope,
 			}
 		}
 	}
-	q := "SELECT " + projectColumns + " FROM projects WHERE ("
+	q := "SELECT " + projectColumnsRoom + " FROM projects WHERE ("
 	args := []any{}
 	memberPrincipals := []string{c.ActorID}
 	if c.IsExternal() && c.OwnerHumanID != "" {
@@ -814,7 +814,7 @@ func (s *Store) ListProjectsForCaller(ctx context.Context, c Caller, ownerScope,
 		var p Project
 		var raw, metaRaw []byte
 		var cbType, cbID sql.NullString
-		if err := rows.Scan(&p.UID, &p.Key, &p.OwnerScope, &p.OwnerTeamID, &p.Name, &p.Status, &cbType, &cbID, &raw, &p.Version, &p.CreatedAt, &p.UpdatedAt, &metaRaw); err != nil {
+		if err := rows.Scan(&p.UID, &p.Key, &p.OwnerScope, &p.OwnerTeamID, &p.Name, &p.Status, &cbType, &cbID, &raw, &p.Version, &p.CreatedAt, &p.UpdatedAt, &metaRaw, &p.OriginRoomID); err != nil {
 			return nil, err
 		}
 		p.CreatedByType, p.CreatedByID = cbType.String, cbID.String
@@ -823,6 +823,76 @@ func (s *Store) ListProjectsForCaller(ctx context.Context, c Caller, ownerScope,
 		}
 		unmarshalMetadata(metaRaw, &p.Metadata)
 		out = append(out, &p)
+	}
+	return out, rows.Err()
+}
+
+// TaskCountsByProject batches task totals for the project list. The list
+// projection is additive and read-only; failures are handled by the caller
+// as a degraded count rather than failing the project list.
+func (s *Store) TaskCountsByProject(ctx context.Context, projectUIDs []string) (map[string]int, error) {
+	out := make(map[string]int, len(projectUIDs))
+	if len(projectUIDs) == 0 || s.DB == nil {
+		return out, nil
+	}
+	args := make([]any, 0, len(projectUIDs))
+	for _, uid := range projectUIDs {
+		args = append(args, uid)
+	}
+	q := "SELECT project_uid, COUNT(*) FROM tasks WHERE project_uid IN (" +
+		sqlPlaceholders(len(projectUIDs)) + ") GROUP BY project_uid"
+	rows, err := s.DB.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, fmt.Errorf("task: project task counts: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var uid string
+		var n int
+		if err := rows.Scan(&uid, &n); err != nil {
+			return nil, fmt.Errorf("task: scan project task count: %w", err)
+		}
+		if uid != "" {
+			out[uid] = n
+		}
+	}
+	return out, rows.Err()
+}
+
+// PrimaryProjectRoomsForProjects batches res.project_rooms primary bindings for
+// the project list. A nil Res pool keeps single-schema test stores unchanged.
+func (s *Store) PrimaryProjectRoomsForProjects(ctx context.Context, projectUIDs []string) (map[string]string, error) {
+	out := make(map[string]string, len(projectUIDs))
+	if len(projectUIDs) == 0 || s.Res == nil {
+		return out, nil
+	}
+	args := make([]any, 0, len(projectUIDs))
+	for _, uid := range projectUIDs {
+		args = append(args, uid)
+	}
+	q := "SELECT project_uid, room_id, role, is_primary FROM project_rooms WHERE project_uid IN (" +
+		sqlPlaceholders(len(projectUIDs)) + ") AND invalidated_at IS NULL"
+	rows, err := s.Res.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, fmt.Errorf("task: project primary rooms: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var uid, roomID string
+		var role string
+		var primary sql.NullInt64
+		if err := rows.Scan(&uid, &roomID, &role, &primary); err != nil {
+			return nil, fmt.Errorf("task: scan project primary room: %w", err)
+		}
+		if role != "project" || roomID == "" {
+			continue
+		}
+		if _, exists := out[uid]; !exists {
+			out[uid] = roomID
+		}
+		if primary.Valid && primary.Int64 != 0 {
+			out[uid] = roomID
+		}
 	}
 	return out, rows.Err()
 }
