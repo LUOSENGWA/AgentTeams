@@ -16,7 +16,7 @@ func (h *Handler) setReviewGate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	taskID := r.PathValue("id")
-	if err := h.authorizeTask(r.Context(), r, taskID, true); err != nil {
+	if err := h.authorizeTaskActionRole(r.Context(), r, taskID, "owner", "admin"); err != nil {
 		writeTaskError(w, err)
 		return
 	}
@@ -44,7 +44,7 @@ func (h *Handler) startReviewGate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	taskID := r.PathValue("id")
-	if err := h.authorizeTask(r.Context(), r, taskID, true); err != nil {
+	if err := h.authorizeTaskActionRole(r.Context(), r, taskID, "owner", "admin"); err != nil {
 		writeTaskError(w, err)
 		return
 	}

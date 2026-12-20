@@ -106,6 +106,10 @@ denied). Global approvals are filtered through each task's ACL.
   replay behavior. Human and leader submit behavior is unchanged.
 - Scope/standalone tasks whose access follows the task scope rather than a
   project ACL keep that scope authorization.
+- Review-gate configure and start now apply the same A5 modify role set as
+  task meta: owner/admin, the system actor, scope tasks, or a Team Leader with
+  a project write grant. Review-gate read/vote/decide keep their existing
+  reviewer/admin authorization.
 - Generic task meta commit (`PUT /tasks/{id}/meta`) now applies the A5 modify
   role set: owner/admin, the system actor, scope tasks, and a Team Leader with
   a project write grant. Workers and external actors keep their execution
@@ -115,8 +119,7 @@ denied). Global approvals are filtered through each task's ACL.
 
 Remaining A5 gaps intentionally left for follow-up slices: assign still uses
 the generic transition project-write gate; checkpoint creation remains
-project-write; review-gate configuration, start and vote keep their existing
-authorization; `POST /tasks/{id}/renew` still accepts the caller-supplied
+project-write; review-gate vote keeps its reviewer/admin authorization; `POST /tasks/{id}/renew` still accepts the caller-supplied
 holder; and `task:create` has no capability/claims path (Workers fail closed).
 Owners/leaders can still mutate status through the broad meta document without
 the typed transition gates; that policy is a separate decision.
