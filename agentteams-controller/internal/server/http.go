@@ -403,6 +403,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// carries no pre-auth by design — the join code is the credential.
 	eah := NewExternalAgentHandler(deps.Client, deps.Namespace, deps.MatrixClient, deps.MatrixConfig.ServerURL, deps.MatrixConfig.AppServiceEnabled, deps.MatrixConfig.AdminUser, auditClient)
 	mux.Handle("POST /api/v1/agents", mw.RequireAuthz(authpkg.ActionCreate, "externalagent", nil)(http.HandlerFunc(eah.CreateExternalAgent)))
+	mux.Handle("GET /api/v1/agents", mw.RequireAuthz(authpkg.ActionList, "externalagent", nil)(http.HandlerFunc(eah.ListExternalAgents)))
 	mux.Handle("GET /api/v1/agents/{id}", mw.RequireAuthz(authpkg.ActionGet, "externalagent", nameFn)(http.HandlerFunc(eah.GetExternalAgent)))
 	mux.Handle("POST /api/v1/agents/{id}/join-codes", mw.RequireAuthz(authpkg.ActionCreate, "externalagent", nameFn)(http.HandlerFunc(eah.CreateJoinCode)))
 	mux.Handle("GET /api/v1/agents/{id}/join-codes", mw.RequireAuthz(authpkg.ActionGet, "externalagent", nameFn)(http.HandlerFunc(eah.ListJoinCodes)))
