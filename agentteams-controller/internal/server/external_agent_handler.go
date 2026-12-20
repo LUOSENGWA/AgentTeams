@@ -366,6 +366,24 @@ func (h *ExternalAgentHandler) GetExternalAgent(w http.ResponseWriter, r *http.R
 	json.NewEncoder(w).Encode(externalAgentResponse(obj))
 }
 
+// ListExternalAgents handles GET /api/v1/agents.
+func (h *ExternalAgentHandler) ListExternalAgents(w http.ResponseWriter, r *http.Request) {
+	logger := log.FromContext(r.Context())
+	list := &v1beta1.ExternalAgentList{}
+	if err := h.client.List(r.Context(), list, client.InNamespace(h.namespace)); err != nil {
+		logger.Error(err, "list external agents")
+		writeExternalAgentError(w, http.StatusInternalServerError, "list external agents failed")
+		return
+	}
+	sort.Slice(list.Items, func(i, j int) bool { return list.Items[i].Name < list.Items[j].Name })
+	items := make([]map[string]interface{}, 0, len(list.Items))
+	for i := range list.Items {
+		items = append(items, externalAgentResponse(&list.Items[i]))
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]interface{}{"items": items})
+}
+
 // CreateJoinCode handles POST /api/v1/agents/{id}/join-codes.
 func (h *ExternalAgentHandler) CreateJoinCode(w http.ResponseWriter, r *http.Request) {
 	logger := log.FromContext(r.Context())

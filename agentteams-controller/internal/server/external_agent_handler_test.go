@@ -191,6 +191,33 @@ func extCreateAgent(t *testing.T, h *ExternalAgentHandler, name, team, handle st
 	return rec
 }
 
+func TestExternalAgentListFlattensAndSorts(t *testing.T) {
+	h, _, _, _ := newExternalAgentTestKit(t, nil)
+	for _, name := range []string{"agent-b", "agent-a"} {
+		rec := extCreateAgent(t, h, name, "team1", "")
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("create %s: status=%d body=%s", name, rec.Code, rec.Body.String())
+		}
+	}
+	rec := httptest.NewRecorder()
+	h.ListExternalAgents(rec, extRequest(http.MethodGet, "/api/v1/agents", ""))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Items []map[string]interface{} `json:"items"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode list: %v", err)
+	}
+	if len(out.Items) != 2 || out.Items[0]["id"] != "agent-a" || out.Items[1]["id"] != "agent-b" {
+		t.Fatalf("unexpected list: %#v", out.Items)
+	}
+	if out.Items[0]["ownerHuman"] != "owner" || out.Items[0]["team"] != "team1" || out.Items[0]["role"] != "assistant" {
+		t.Fatalf("expected flattened fields: %#v", out.Items[0])
+	}
+}
+
 func extIssueCode(t *testing.T, h *ExternalAgentHandler, agent string, ttlHours int) (string, string) {
 	t.Helper()
 	rec := httptest.NewRecorder()
