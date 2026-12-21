@@ -284,9 +284,14 @@ func toView(t *Task) taskView {
 
 func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
-	if offset < 0 {
-		offset = 0
+	offset := 0
+	if raw := strings.TrimSpace(r.URL.Query().Get("offset")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 {
+			writeTaskError(w, invalidRequest("offset must be a non-negative integer"))
+			return
+		}
+		offset = n
 	}
 	pageMode := r.URL.Query().Has("offset")
 	// Project refs are uid-or-key across the service surface (the rooms
@@ -435,13 +440,16 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	for _, t := range list {
 		out = append(out, toView(t))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	body := map[string]any{
 		"tasks":    out,
 		"limit":    NormalizeListLimit(limit),
 		"offset":   offset,
 		"has_more": hasMore,
-	})
-}
+	}
+	if hasMore {
+		body["next_offset"] = offset + NormalizeListLimit(limit)
+	}
+	writeJSON(w, http.StatusOK, body)}
 
 // taskRelatedToActor reports whether the task is "self-related" for the D11
 // Worker list: the principal created it, is its assignee, or currently holds
