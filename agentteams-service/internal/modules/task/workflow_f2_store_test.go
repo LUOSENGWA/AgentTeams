@@ -417,7 +417,7 @@ func linkedTaskRow(status string, version int64, wfInstance, wfNodeKey string) *
 		"main", "team-1", "", "team", "team-1",
 		[]byte("[]"), 3, "none", 0,
 		wfInstance, wfNodeKey,
-		[]byte("null"), "", "", "", "", "", "",
+		[]byte("null"), "", "", "", "", "", "", "",
 	)
 }
 

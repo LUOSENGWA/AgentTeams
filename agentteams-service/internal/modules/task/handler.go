@@ -449,7 +449,8 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	if hasMore {
 		body["next_offset"] = offset + NormalizeListLimit(limit)
 	}
-	writeJSON(w, http.StatusOK, body)}
+	writeJSON(w, http.StatusOK, body)
+}
 
 // taskRelatedToActor reports whether the task is "self-related" for the D11
 // Worker list: the principal created it, is its assignee, or currently holds

@@ -11,8 +11,8 @@ import (
 )
 
 // TestTaskListOffsetPagination makes the adapter's >200-row path concrete:
-// the list endpoint returns one bounded page plus next_offset until the final
-// page has fewer rows than the effective limit.
+// an explicit offset request probes one row past the page and returns both
+// has_more and next_offset until the final page.
 func TestTaskListOffsetPagination(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	if err != nil {
@@ -25,19 +25,21 @@ func TestTaskListOffsetPagination(t *testing.T) {
 
 	type response struct {
 		Tasks      []taskView `json:"tasks"`
+		HasMore    bool       `json:"has_more"`
 		NextOffset *int       `json:"next_offset"`
 	}
 
 	expectProjectRow(mock, "p1")
 	mock.ExpectQuery(regexp.QuoteMeta("FROM tasks WHERE 1=1 AND project_uid = ? ORDER BY updated_at DESC, id DESC LIMIT ?")).
-		WithArgs("p1", 2).
+		WithArgs("p1", 3).
 		WillReturnRows(taskListMockRows(
 			taskListMockSpec{id: "t1", title: "one"},
 			taskListMockSpec{id: "t2", title: "two"},
+			taskListMockSpec{id: "t3", title: "three"},
 		))
 
 	first := httptest.NewRecorder()
-	mux.ServeHTTP(first, taskListRequest("?project_uid=p1&limit=2", "system", "svc", ""))
+	mux.ServeHTTP(first, taskListRequest("?project_uid=p1&limit=2&offset=0", "system", "svc", ""))
 	if first.Code != http.StatusOK {
 		t.Fatalf("first status=%d body=%s", first.Code, first.Body.String())
 	}
@@ -45,13 +47,13 @@ func TestTaskListOffsetPagination(t *testing.T) {
 	if err := json.Unmarshal(first.Body.Bytes(), &page1); err != nil {
 		t.Fatalf("decode first page: %v", err)
 	}
-	if len(page1.Tasks) != 2 || page1.NextOffset == nil || *page1.NextOffset != 2 {
+	if len(page1.Tasks) != 2 || !page1.HasMore || page1.NextOffset == nil || *page1.NextOffset != 2 {
 		t.Fatalf("first page=%s", first.Body.String())
 	}
 
 	expectProjectRow(mock, "p1")
 	mock.ExpectQuery(regexp.QuoteMeta("FROM tasks WHERE 1=1 AND project_uid = ? ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?")).
-		WithArgs("p1", 2, 2).
+		WithArgs("p1", 3, 2).
 		WillReturnRows(taskListMockRows(taskListMockSpec{id: "t3", title: "three"}))
 
 	second := httptest.NewRecorder()
@@ -63,7 +65,7 @@ func TestTaskListOffsetPagination(t *testing.T) {
 	if err := json.Unmarshal(second.Body.Bytes(), &page2); err != nil {
 		t.Fatalf("decode second page: %v", err)
 	}
-	if len(page2.Tasks) != 1 || page2.NextOffset != nil {
+	if len(page2.Tasks) != 1 || page2.HasMore || page2.NextOffset != nil {
 		t.Fatalf("second page=%s", second.Body.String())
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
