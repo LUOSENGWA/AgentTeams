@@ -136,6 +136,11 @@ func (g *Gateway) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/knowledge/{scope}/content", g.forward("GET", "/internal/v1/knowledge/%s/content"))
 	mux.HandleFunc("GET /api/v1/knowledge/{scope}/search", g.forward("GET", "/internal/v1/knowledge/%s/search"))
 	mux.HandleFunc("POST /api/v1/knowledge/{scope}/reindex", g.forward("POST", "/internal/v1/knowledge/%s/reindex"))
+	// Per-human workbench project organization (groups/assignments/archive/
+	// sort, If-Match CAS on PUT). The service derives the owner from the
+	// signed claims; the controller only forwards the generic request.
+	mux.HandleFunc("GET /api/v1/project-org", g.forward("GET", "/internal/v1/project-org"))
+	mux.HandleFunc("PUT /api/v1/project-org", g.forward("PUT", "/internal/v1/project-org"))
 	mux.HandleFunc("GET /api/v1/projects/{id}/nodes", g.forward("GET", "/internal/v1/projects/%s/nodes"))
 	mux.HandleFunc("POST /api/v1/projects/{id}/nodes", g.forward("POST", "/internal/v1/projects/%s/nodes"))
 	mux.HandleFunc("DELETE /api/v1/projects/{id}/nodes/{nodeId}", g.forward("DELETE", "/internal/v1/projects/%s/nodes/%s"))
