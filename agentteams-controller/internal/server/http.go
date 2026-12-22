@@ -40,14 +40,15 @@ type ServerDeps struct {
 	// APIReader reads CRs straight from the API server (uncached). Write-path
 	// reference validation uses it so a reference created moments earlier in
 	// the same request chain is visible; nil falls back to Client.
-	APIReader client.Reader
-	Backend   *backend.Registry
-	Gateway   gateway.Client
-	OSS       oss.StorageClient
-	STS       *credentials.STSService
-	AuthMw    *authpkg.Middleware
+	APIReader             client.Reader
+	Backend               *backend.Registry
+	DefaultBackendRuntime string
+	Gateway               gateway.Client
+	OSS                   oss.StorageClient
+	STS                   *credentials.STSService
+	AuthMw                *authpkg.Middleware
 	// AuthCache invalidates cached token validation after credential changes.
-	AuthCache             interface{ InvalidateCache() }
+	AuthCache interface{ InvalidateCache() }
 	KubeMode              string
 	Version               string // controller version for /api/v1/version (stamped at build time; empty falls back to "dev")
 	Namespace             string
@@ -262,6 +263,9 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("POST "+chatContextPath+"/cancel", chatContext)
 	mux.Handle("GET /api/v1/assistant/context", mw.Authenticate(http.HandlerFunc(assistant.Context)))
 	mux.Handle("GET /api/v1/assistant/conversation", mw.Authenticate(http.HandlerFunc(assistant.Conversation)))
+	for _, method := range []string{"GET", "POST", "PATCH", "DELETE"} {
+		mux.Handle(method+" /api/v1/assistant/conversations", mw.Authenticate(http.HandlerFunc(assistant.Topics)))
+	}
 	mux.Handle("PUT /api/v1/assistant/context", mw.Authenticate(http.HandlerFunc(assistant.Context)))
 	mux.Handle("GET /api/v1/assistant/business", mw.Authenticate(http.HandlerFunc(assistant.Business)))
 	mux.Handle("PUT /api/v1/assistant/business", mw.Authenticate(http.HandlerFunc(assistant.Business)))
@@ -286,6 +290,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// identities; scoped Humans, Leaders and Workers cannot read host logs.
 	monitoring := newMonitoringHandler(deps)
 	mux.Handle("GET /api/v1/monitoring", mw.RequireAuthz(authpkg.ActionGet, "monitoring", nil)(http.HandlerFunc(monitoring.snapshot)))
+	mux.Handle("GET /api/v1/monitoring/worker/{name}", mw.RequireAuthz(authpkg.ActionGet, "monitoring", nil)(http.HandlerFunc(monitoring.workerDetail)))
 	mux.Handle("GET /api/v1/monitoring/{kind}/{name}/logs", mw.RequireAuthz(authpkg.ActionGet, "monitoring", nil)(http.HandlerFunc(monitoring.logs)))
 
 	// --- Status / health (no auth) ---
@@ -298,6 +303,13 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("GET /api/v1/status", mw.RequireAuthz(authpkg.ActionGet, "status", nil)(http.HandlerFunc(sh.ClusterStatus)))
 	mux.Handle("GET /api/v1/files/policy", mw.Authenticate(http.HandlerFunc(getFilePolicy)))
 	mux.Handle("GET /api/v1/version", mw.Authenticate(httputil.ETagMiddleware(http.HandlerFunc(sh.Version))))
+	avatarAPI := avatarHandler{dir: "/data/avatars", matrix: deps.MatrixConfig.ServerURL}
+	avatars := mw.Authenticate(avatarAPI)
+	mux.Handle("PUT /api/v1/avatars/agent/{name}", mw.Authenticate(avatarAPI.updateAgent(deps)))
+	mux.Handle("GET /api/v1/avatars/presets", avatars)
+	mux.Handle("GET /api/v1/avatars/{kind}/{name}", avatars)
+	mux.Handle("PUT /api/v1/avatars/human/{name}", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { r.SetPathValue("kind", "human"); avatars.ServeHTTP(w, r) }))
+
 	mux.Handle("GET /api/v1/me", mw.Authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		caller := authpkg.CallerFromContext(r.Context())
 		if caller == nil || caller.MatrixUserID == "" {
@@ -344,7 +356,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	if deps.Provisioner != nil {
 		avatarTokens = deps.Provisioner
 	}
-	avatar := newAvatarHandler(deps.Client, deps.Namespace, deps.OSS, deps.MatrixConfig.ServerURL, avatarTokens)
+	avatar := newWorkerAvatarHandler(deps.Client, deps.Namespace, deps.OSS, deps.MatrixConfig.ServerURL, avatarTokens)
 	mux.Handle("GET /api/v1/workers/{name}/avatar", mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(http.HandlerFunc(avatar.GetWorker)))
 	mux.Handle("PUT /api/v1/workers/{name}/avatar", mw.RequireAuthz(authpkg.ActionUpdate, "worker", nameFn)(http.HandlerFunc(avatar.PutWorker)))
 
@@ -649,6 +661,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	projh.SetTaskForgeReader(deps.TaskForgeMetaReader, deps.TaskForgeClaimsAudience)
 	projh.SetStopMetaWrites(deps.TaskForgeStopMetaWrites)
 	projh.requireMatrixReady = deps.TaskDispatchRequireMatrixReady
+	projh.archives = archives
 	// Knowledge navigation hierarchy (read-only relationship tree). This is a
 	// controller-owned endpoint (not part of the TaskForge gateway): it joins
 	// CR relations (Human/Team/Worker), project metadata and — when the task
@@ -1036,6 +1049,9 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("POST /api/v1/tasks/{id}/recover-review", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(projh.ReviewIntervention("recover-review")))
 	mux.Handle("POST /api/v1/tasks/{id}/approve", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(projh.ReviewIntervention("approve")))
 	mux.Handle("POST /api/v1/tasks/{id}/review-decision", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(projh.ReviewIntervention("review-decision")))
+	mux.Handle("POST /api/v1/tasks/{id}/accept", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(projh.ReviewTask(true)))
+	mux.Handle("POST /api/v1/tasks/{id}/retry-handoff", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(projh.RetryTaskHandoff)))
+	mux.Handle("POST /api/v1/tasks/{id}/retry-execution", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(projh.RetryTaskExecution)))
 	mux.Handle("POST /api/v1/tasks/{id}/plan", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(projh.PlanTask)))
 	mux.Handle("POST /api/v1/tasks/{id}/begin", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(projh.BeginTask)))
 	mux.Handle("POST /api/v1/tasks/{id}/amend", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(projh.AmendTask)))
@@ -1064,7 +1080,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("GET /api/v1/gateway/manager-mcp/mcpServer/consumers", managerMCPHandler)
 	mux.Handle("PUT /api/v1/gateway/manager-mcp/mcpServer/consumers", managerMCPHandler)
 	assets := &gatewayAssets{gateway: deps.Gateway, resources: rh, gatewayURL: deps.GatewayURL, workerKey: probe.key, modelProbeKey: managerProbe.key}
-	secure := newSecureInputs(assets)
+	secure := newSecureInputs(assets, assistant.reader(), deps.Namespace)
 	mux.Handle("POST /api/v1/secure-inputs", mw.RequireAuthz(authpkg.ActionUpdate, "gateway", nil)(secure))
 	mux.Handle("GET /api/v1/secure-inputs/{id}", mw.RequireAuthz(authpkg.ActionGet, "gateway", nil)(secure))
 	mux.Handle("POST /api/v1/secure-inputs/{id}/{action}", mw.RequireAuthz(authpkg.ActionUpdate, "gateway", nil)(secure))
@@ -1140,7 +1156,10 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 
 // RunTaskRoomAutoArchive shares the manual handler's restore guard and audit client.
 func (s *HTTPServer) RunTaskRoomAutoArchive(ctx context.Context) error {
+	done := make(chan struct{})
+	go func() { defer close(done); s.archives.runTopicArchive(ctx) }()
 	s.archives.runAutoArchive(ctx)
+	<-done
 	return nil
 }
 

@@ -91,7 +91,7 @@ func avatarTestWorker(name, team string) *v1beta1.Worker {
 	}
 }
 
-func newAvatarTestHandler(t *testing.T, workers []*v1beta1.Worker, teams []*v1beta1.Team, matrixURL string, tokens avatarTokenProvider) (*avatarHandler, *ossfake.Memory) {
+func newAvatarTestHandler(t *testing.T, workers []*v1beta1.Worker, teams []*v1beta1.Team, matrixURL string, tokens avatarTokenProvider) (*workerAvatarHandler, *ossfake.Memory) {
 	t.Helper()
 	builder := fake.NewClientBuilder().WithScheme(newServerTestScheme(t))
 	for _, worker := range workers {
@@ -101,7 +101,7 @@ func newAvatarTestHandler(t *testing.T, workers []*v1beta1.Worker, teams []*v1be
 		builder = builder.WithObjects(team)
 	}
 	store := ossfake.NewMemory()
-	return newAvatarHandler(builder.Build(), "default", store, matrixURL, tokens), store
+	return newWorkerAvatarHandler(builder.Build(), "default", store, matrixURL, tokens), store
 }
 
 func avatarRequest(method, name string) *http.Request {

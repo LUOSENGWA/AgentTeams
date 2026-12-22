@@ -967,6 +967,7 @@ func (a *App) initHTTPServer(_ context.Context) error {
 	}
 
 	a.httpServer = server.NewHTTPServer(a.cfg.HTTPAddr, server.ServerDeps{
+		DefaultBackendRuntime: a.cfg.WorkerBackendRuntime,
 		HandoffMatrix:         a.provisioner.HandoffMatrix(),
 		Client:                a.mgr.GetClient(),
 		APIReader:             a.mgr.GetAPIReader(),
