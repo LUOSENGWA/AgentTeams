@@ -12,7 +12,7 @@ func TestMigrateWithSessIntegration(t *testing.T) {
 	if res == "" || ops == "" || sess == "" {
 		t.Skip("AGENTTEAMS_TEST_RES_DSN / OPS / SESS not set")
 	}
-	if err := MigrateAllWithSess(context.Background(), res, ops, "", "", "", sess, "itest-sess", nil); err != nil {
+	if err := MigrateAllWithSess(context.Background(), res, ops, "", "", sess, "itest-sess", nil); err != nil {
 		t.Fatal(err)
 	}
 	db, err := sql.Open("mysql", sess)
