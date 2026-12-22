@@ -7,8 +7,10 @@ set -euo pipefail
 #                            [--dry-run]
 #
 # The checksum is read from the release metadata; a mismatch stops before
-# anything is installed. Installation is delegated to `qwenpaw plugin install
-# --force`, which hot-loads when QwenPaw is running.
+# anything is installed. Zip artifacts are unpacked first because the QwenPaw
+# installer expects a plugin directory (the nested QwenPaw archive has
+# plugin.json under one top-level directory). Installation is delegated to
+# `qwenpaw plugin install --force`, which hot-loads when QwenPaw is running.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ARTIFACT=""
