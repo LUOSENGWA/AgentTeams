@@ -257,7 +257,9 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 			Handler: entry.proxy("http://127.0.0.1:8080"), TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: entry.getCertificate}}
 	}
 	assistant := NewAssistantHandler(deps)
-	chatContext := mw.Authenticate(newChatContextHandler(deps))
+	ctxHandler := newChatContextHandler(deps)
+	mux.Handle("GET /api/v1/chat/usage", mw.Authenticate(http.HandlerFunc(ctxHandler.roomUsage)))
+	chatContext := mw.Authenticate(ctxHandler)
 	mux.Handle("GET "+chatContextPath, chatContext)
 	mux.Handle("POST "+chatContextPath+"/compact", chatContext)
 	mux.Handle("POST "+chatContextPath+"/cancel", chatContext)
@@ -435,7 +437,10 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	if deps.Provisioner != nil {
 		managerProbe.key = deps.Provisioner.ManagerGatewayKey
 	}
-	mux.Handle("POST /api/v1/navigation/resolve", mw.Authenticate(newVoiceNavigationHandler(deps.GatewayURL, deps.DefaultModel, deps.VoiceNavigationModel, managerProbe.key, managerVoiceModel(deps.Client, deps.Namespace))))
+	voice := &voiceSettings{resources: rh, url: deps.GatewayURL, key: managerProbe.key, manager: managerVoiceModel(deps.Client, deps.Namespace), fallback: deps.DefaultModel, legacy: deps.VoiceNavigationModel}
+	mux.Handle("GET /api/v1/navigation/model", mw.RequireAuthz(authpkg.ActionGet, "gateway", nil)(voice))
+	mux.Handle("PUT /api/v1/navigation/model", mw.RequireAuthz(authpkg.ActionUpdate, "gateway", nil)(voice))
+	mux.Handle("POST /api/v1/navigation/resolve", mw.Authenticate(http.HandlerFunc(voice.resolve)))
 	mux.Handle("POST /api/v1/managers/{name}/gateway-probe", mw.RequireAuthz(authpkg.ActionUpdate, "gateway", nil)(managerProbe))
 	workerHealth := &harnessHealth{client: deps.Client, namespace: deps.Namespace, store: deps.OSS}
 	managerHealth := &harnessHealth{client: deps.Client, namespace: deps.Namespace, store: deps.OSS, manager: true}
@@ -542,6 +547,8 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	hfh := NewHumanFilesHandler(deps.Client, deps.Namespace, deps.OSS, auditClient)
 	hfh.serviceURL = deps.ServiceURL
 	hfh.humanWriteCutover = deps.ServiceHumanWriteCutover
+	mux.Handle("PUT /api/v1/teams/{name}/shared-files/{path...}", mw.RequireAuthz(authpkg.ActionUpdate, "team", nameFn)(http.HandlerFunc(hfh.mutateTeamFile)))
+	mux.Handle("DELETE /api/v1/teams/{name}/shared-files/{path...}", mw.RequireAuthz(authpkg.ActionUpdate, "team", nameFn)(http.HandlerFunc(hfh.mutateTeamFile)))
 	// The files root is its own exact route (registered before the
 	// wildcard, which outranks it and also suppresses the wildcard's
 	// auto-redirect of the bare path): it serves the root directory
@@ -702,6 +709,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	if !taskForgeOwnsTaskCreate(deps) {
 		mux.Handle("POST /api/v1/tasks", mw.Authenticate(http.HandlerFunc(projh.CreateTask)))
 	}
+	mux.Handle("POST /api/v1/tasks/submission-check", mw.Authenticate(http.HandlerFunc(recovery.RequestSubmissionCheck)))
 	mux.Handle("GET /api/v1/tasks/recoverable", mw.Authenticate(http.HandlerFunc(recovery.ListRecoverableTasks)))
 	mux.Handle("GET /api/v1/tasks/room-context", mw.Authenticate(http.HandlerFunc(recovery.GetRoomContext)))
 	mux.Handle("GET /api/v1/runtime/leader-room-input", mw.Authenticate(http.HandlerFunc(recovery.LeaderRoomInput)))
@@ -738,6 +746,9 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	projectTaskNameFn := func(r *http.Request) string { return r.PathValue("id") + "/" + r.PathValue("taskId") }
 	if !taskForgeOwnsLegacyRoutes(deps) {
 		mux.Handle("GET /api/v1/projects", mw.RequireAuthz(authpkg.ActionList, "project", nil)(http.HandlerFunc(projh.ListProjects)))
+	}
+	for _, action := range []string{"archive", "unarchive", "delete"} {
+		mux.Handle("POST /api/v1/tasks/{id}/"+action, mw.Authenticate(projh.unboundTaskAction(action)))
 	}
 	if !taskForgeOwnsTaskList(deps) {
 		mux.Handle("GET /api/v1/tasks", mw.RequireAuthz(authpkg.ActionList, "project", nil)(http.HandlerFunc(projh.ListTasks)))

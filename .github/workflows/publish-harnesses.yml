@@ -35,7 +35,7 @@ concurrency:
 
 env:
   REGISTRY: higress-registry.cn-hangzhou.cr.aliyuncs.com
-  CODEX_REF: 168befb2cec0b421b43fa548e35688a93acccee4
+  CODEX_REF: fb1bb45ced94c5c4e0418d58befcba7e3f133195
   CLAUDECODE_REF: 519d3932e2d3f24963f5b71e608f89032d61588f
   # Pinned Pi harness runtime. The commit must exist in
   # agentteams-group/agentteams-harness-pi; bump it together with the
