@@ -126,6 +126,11 @@ type Config struct {
 	TaskForgeDualWriteRequired bool
 	// TaskForgeStopMetaWrites freezes task meta commits (stop window,).
 	TaskForgeStopMetaWrites bool
+	// TaskDispatchRequireMatrixReady gates task handoff creation and Matrix
+	// assignment delivery on the recipient Harness having reported
+	// matrixSyncReady for its current runtime start (#1819 R1/R2 gate).
+	// Off by default: legacy runtimes never report it.
+	TaskDispatchRequireMatrixReady bool
 	// AuditDenyEnabled installs the controller authorization-deny audit hook
 	// (audit action "authz_deny"). Off by default: denials keep their existing
 	// 403 response and no audit write happens unless explicitly enabled.
@@ -432,22 +437,23 @@ func LoadConfig() *Config {
 		EntryExternalURL:    os.Getenv("AGENTTEAMS_ENTRY_EXTERNAL_URL"),
 		DashboardURL:        os.Getenv("AGENTTEAMS_DASHBOARD_URL"),
 
-		TaskForgeURL:               taskForgeURL,
-		TaskForgeClaimsSecret:      taskForgeSecret,
-		TaskForgeClaimsAudience:    taskForgeAudience,
-		TaskForgeTimeout:           taskForgeTimeout,
-		TaskForgeToken:             os.Getenv("AGENTTEAMS_TASKFORGE_INTERNAL_TOKEN"),
-		TaskForgeEnabled:           taskForgeURL != "",
-		TaskForgeTaskListCutover:   envBoolDefault("AGENTTEAMS_TASKFORGE_TASK_LIST_CUTOVER", false),
-		TaskForgeDualWrite:         envBoolDefault("AGENTTEAMS_TASKFORGE_DUAL_WRITE", false),
-		TaskForgeRoutesCutover:     envBoolDefault("AGENTTEAMS_TASKFORGE_ROUTES_CUTOVER", false),
-		TaskForgeReadCutover:       envBoolDefault("AGENTTEAMS_TASKFORGE_READ_CUTOVER", false),
-		TaskForgeMetaCutover:       envBoolDefault("AGENTTEAMS_TASKFORGE_META_CUTOVER", false),
-		TaskForgeTaskV1Backend:     envOrDefault("AGENTTEAMS_TASKFORGE_TASK_V1_BACKEND", "file"),
-		TaskForgeDualWriteRequired: envBoolDefault("AGENTTEAMS_TASKFORGE_DUAL_WRITE_REQUIRED", false),
-		TaskForgeStopMetaWrites:    envBoolDefault("AGENTTEAMS_TASKFORGE_STOP_META_WRITES", false),
-		AuditDenyEnabled:           envBoolDefault("AGENTTEAMS_AUDIT_DENY_ENABLED", false),
-		TaskForgeRecoveryCutover:   envBoolDefault("AGENTTEAMS_TASKFORGE_RECOVERY_CUTOVER", false),
+		TaskForgeURL:                   taskForgeURL,
+		TaskForgeClaimsSecret:          taskForgeSecret,
+		TaskForgeClaimsAudience:        taskForgeAudience,
+		TaskForgeTimeout:               taskForgeTimeout,
+		TaskForgeToken:                 os.Getenv("AGENTTEAMS_TASKFORGE_INTERNAL_TOKEN"),
+		TaskForgeEnabled:               taskForgeURL != "",
+		TaskForgeTaskListCutover:       envBoolDefault("AGENTTEAMS_TASKFORGE_TASK_LIST_CUTOVER", false),
+		TaskForgeDualWrite:             envBoolDefault("AGENTTEAMS_TASKFORGE_DUAL_WRITE", false),
+		TaskForgeRoutesCutover:         envBoolDefault("AGENTTEAMS_TASKFORGE_ROUTES_CUTOVER", false),
+		TaskForgeReadCutover:           envBoolDefault("AGENTTEAMS_TASKFORGE_READ_CUTOVER", false),
+		TaskForgeMetaCutover:           envBoolDefault("AGENTTEAMS_TASKFORGE_META_CUTOVER", false),
+		TaskForgeTaskV1Backend:         envOrDefault("AGENTTEAMS_TASKFORGE_TASK_V1_BACKEND", "file"),
+		TaskForgeDualWriteRequired:     envBoolDefault("AGENTTEAMS_TASKFORGE_DUAL_WRITE_REQUIRED", false),
+		TaskForgeStopMetaWrites:        envBoolDefault("AGENTTEAMS_TASKFORGE_STOP_META_WRITES", false),
+		TaskDispatchRequireMatrixReady: envBoolDefault("AGENTTEAMS_TASK_DISPATCH_REQUIRE_MATRIX_READY", false),
+		AuditDenyEnabled:               envBoolDefault("AGENTTEAMS_AUDIT_DENY_ENABLED", false),
+		TaskForgeRecoveryCutover:       envBoolDefault("AGENTTEAMS_TASKFORGE_RECOVERY_CUTOVER", false),
 
 		GatewayProvider: envOrDefault("AGENTTEAMS_GATEWAY_PROVIDER", "higress"),
 		StorageProvider: envOrDefault("AGENTTEAMS_STORAGE_PROVIDER", "minio"),
@@ -627,6 +633,16 @@ func LoadConfig() *Config {
 		if cfg.MatrixAppServiceHSToken == "" {
 			panic("AGENTTEAMS_MATRIX_APPSERVICE_HS_TOKEN is required when AppService mode is enabled; run install script or set env var")
 		}
+	}
+
+	// The TeamHarness kernel adapter writes tasks through the controller's
+	// route-cutover gateway. Its create payload is not the task/v1 R1
+	// protocol (R1 requires Matrix provenance headers and a different
+	// create contract), so the mixed configuration would fail every
+	// delegate/create and split the authority plane. Fail at startup instead
+	// of silently running an incompatible pair.
+	if cfg.WorkerEnv.KernelTaskForge && strings.EqualFold(strings.TrimSpace(cfg.TaskForgeTaskV1Backend), "r1") {
+		panic("AGENTTEAMS_KERNEL_TASKFORGE=1 is incompatible with AGENTTEAMS_TASKFORGE_TASK_V1_BACKEND=r1; use the file task/v1 backend for the TeamHarness kernel adapter")
 	}
 
 	return cfg
