@@ -83,7 +83,7 @@ func (h *ProjectHandler) RetryTaskHandoff(w http.ResponseWriter, r *http.Request
 	}
 	ctx := r.Context()
 	for range 8 {
-		data, err := h.oss.GetObject(ctx, key)
+		data, _, err := h.taskState.ReadTask(ctx, key)
 		var record map[string]any
 		if err != nil || json.Unmarshal(data, &record) != nil {
 			writeError(w, http.StatusServiceUnavailable, "task state unavailable")
