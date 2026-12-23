@@ -1690,6 +1690,10 @@ func (h *ProjectHandler) validateMainTaskAuthority(w http.ResponseWriter, r *htt
 	var old, next map[string]any
 	_ = json.Unmarshal(before, &old)
 	_ = json.Unmarshal(after, &next)
+	if !reflect.DeepEqual(old["persist"], next["persist"]) {
+		writeError(w, 403, "use the dedicated persist action to change monitoring")
+		return false
+	}
 	if old != nil {
 		if coordinationString(old, "task_kind") != coordinationString(next, "task_kind") {
 			writeError(w, 403, "task plan membership is immutable")

@@ -215,6 +215,7 @@ func (h *ProjectHandler) recoverTaskNotifications(ctx context.Context) {
 	if err != nil {
 		return
 	}
+	active := make(map[string]bool)
 	settled := make(map[string]string, len(previous))
 	complete := true
 	for _, prefix := range prefixes {
@@ -251,6 +252,9 @@ func (h *ProjectHandler) recoverTaskNotifications(ctx context.Context) {
 				}
 				if len(task["task_cancellation"]) > 0 || string(task["task_cancellation_applied"]) == "false" {
 					_ = h.reconcileTaskCancellation(ctx, key)
+				}
+				if len(task["persist"]) > 0 {
+					active[key] = true
 				}
 				if len(task["task_plan"]) > 0 {
 					plans[key] = struct{}{}
@@ -312,6 +316,7 @@ func (h *ProjectHandler) recoverTaskNotifications(ctx context.Context) {
 	defer h.settledTaskMu.Unlock()
 	if complete && ctx.Err() == nil && scan == h.settledTaskScan {
 		h.settledTaskVersions = settled
+		h.persistKeys = active
 	}
 }
 
