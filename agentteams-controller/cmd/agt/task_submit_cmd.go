@@ -34,25 +34,30 @@ func taskSubmitCmd() *cobra.Command {
 		default:
 			return fmt.Errorf("invalid result status")
 		}
-		shared := taskSharedDir(args[0])
-		if shared == "" {
-			return fmt.Errorf("shared task workspace unavailable")
+		// Recreated workers may have no local workspace when reporting an
+		// unresolved operation. Only file publication needs the output root.
+		var outputs string
+		if len(files) > 0 {
+			shared := taskSharedDir(args[0])
+			if shared == "" {
+				return fmt.Errorf("shared task workspace unavailable")
+			}
+			root, err := filepath.Abs(shared)
+			if err != nil {
+				return err
+			}
+			root, err = filepath.EvalSymlinks(root)
+			if err != nil {
+				return err
+			}
+			outputs = filepath.Join(root, "tasks", args[0], "workspace")
+			realOutputs, err := filepath.EvalSymlinks(outputs)
+			if err != nil {
+				return err
+			}
+			if realOutputs != outputs {
+				return fmt.Errorf("task output directory is redirected")
 		}
-		root, err := filepath.Abs(shared)
-		if err != nil {
-			return err
-		}
-		root, err = filepath.EvalSymlinks(root)
-		if err != nil {
-			return err
-		}
-		outputs := filepath.Join(root, "tasks", args[0], "workspace")
-		realOutputs, err := filepath.EvalSymlinks(outputs)
-		if err != nil {
-			return err
-		}
-		if realOutputs != outputs {
-			return fmt.Errorf("task output directory is redirected")
 		}
 		type output struct {
 			name string
@@ -79,6 +84,7 @@ func taskSubmitCmd() *cobra.Command {
 		}
 		var limit int64
 		if len(files) > 0 {
+			var err error
 			limit, err = client.taskFileLimit(cmd.Context())
 			if err != nil {
 				return err
