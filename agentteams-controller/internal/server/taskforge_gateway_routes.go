@@ -302,7 +302,11 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 		}
 		mux.Handle("GET /api/v1/tasks/{id}", mw.RequireAuthz(authpkg.ActionGet, "task", id)(getTask))
 		regReceipt("POST /api/v1/tasks/{id}/submit", authpkg.ActionUpdate, id, "submit")
-		regReceipt("POST /api/v1/tasks/{id}/complete", authpkg.ActionTaskApprove, id, "complete")
+		// Completion may reference accepted artifacts that live on the completed
+		// execution children; register them on the task before the service
+		// validates the completion, then rewrite the references.
+		completeHandler := withTaskForgeClaims(completeWithAcceptedArtifacts(gw.Handler(), project, gw), claimsAudience)
+		mux.Handle("POST /api/v1/tasks/{id}/complete", mw.RequireAuthz(authpkg.ActionTaskApprove, "task", id)(canonicalReceiptRoute(completeHandler, project, "complete")))
 		regReceipt("POST /api/v1/tasks/{id}/accept", authpkg.ActionTaskApprove, id, "accept")
 		regReceipt("POST /api/v1/tasks/{id}/reject", authpkg.ActionTaskApprove, id, "reject")
 		// Main-task cancellation keeps the controller fence: CancelMainTask
