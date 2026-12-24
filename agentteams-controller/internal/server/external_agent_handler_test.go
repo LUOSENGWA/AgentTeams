@@ -236,6 +236,42 @@ func TestExternalAgentDeleteRemovesAgent(t *testing.T) {
 	}
 }
 
+func TestExternalAgentDeletePrunesTeamRoster(t *testing.T) {
+	team := &v1beta1.Team{
+		ObjectMeta: metav1.ObjectMeta{Name: "team1", Namespace: "ns"},
+		Spec: v1beta1.TeamSpec{
+			WorkerMembers: []v1beta1.TeamWorkerRef{{Name: "lead", Role: "team_leader"}},
+			ExternalAgentMembers: []v1beta1.TeamExternalAgentRef{
+				{Name: "agent-delete", Role: "worker"},
+				{Name: "agent-keep", Role: "worker"},
+			},
+		},
+	}
+	h, k8s, _, _ := newExternalAgentTestKit(t, nil, team)
+	for _, name := range []string{"agent-delete", "agent-keep"} {
+		if rec := extCreateAgent(t, h, name, "team1", ""); rec.Code != http.StatusCreated {
+			t.Fatalf("create %s: status=%d body=%s", name, rec.Code, rec.Body.String())
+		}
+	}
+	req := extRequest(http.MethodDelete, "/api/v1/agents/agent-delete", "")
+	req.SetPathValue("id", "agent-delete")
+	rec := httptest.NewRecorder()
+	h.DeleteExternalAgent(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var updated v1beta1.Team
+	if err := k8s.Get(context.Background(), types.NamespacedName{Name: "team1", Namespace: "ns"}, &updated); err != nil {
+		t.Fatalf("get team: %v", err)
+	}
+	if len(updated.Spec.ExternalAgentMembers) != 1 || updated.Spec.ExternalAgentMembers[0].Name != "agent-keep" {
+		t.Fatalf("roster not pruned: %#v", updated.Spec.ExternalAgentMembers)
+	}
+	if h.getAgent(context.Background(), "agent-delete") != nil {
+		t.Fatalf("external agent still exists after delete")
+	}
+}
+
 func extIssueCode(t *testing.T, h *ExternalAgentHandler, agent string, ttlHours int) (string, string) {
 	t.Helper()
 	rec := httptest.NewRecorder()

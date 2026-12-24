@@ -355,6 +355,64 @@ func (h *ExternalAgentHandler) addWorkerToTeamRoster(ctx context.Context, teamNa
 	return fmt.Errorf("update team %q roster: too many conflicts", teamName)
 }
 
+// removeAgentFromTeamRosters drops agentName from every Team's
+// externalAgentMembers roster. Deleting the ExternalAgent CR first would
+// leave dangling roster references that the TeamReconciler reports as
+// `ExternalAgent "<name>" not found` on every retry, so the roster is
+// pruned before the CR is deleted. Team updates retry on optimistic
+// concurrency conflicts, matching addWorkerToTeamRoster.
+func (h *ExternalAgentHandler) removeAgentFromTeamRosters(ctx context.Context, agentName string) (int, error) {
+	list := &v1beta1.TeamList{}
+	if err := h.client.List(ctx, list, client.InNamespace(h.namespace)); err != nil {
+		return 0, err
+	}
+	pruned := 0
+	for i := range list.Items {
+		teamName := list.Items[i].Name
+		updated, err := h.removeAgentFromTeamRoster(ctx, teamName, agentName)
+		if err != nil {
+			return pruned, err
+		}
+		if updated {
+			pruned++
+		}
+	}
+	return pruned, nil
+}
+
+// removeAgentFromTeamRoster removes one roster entry with conflict retries.
+// It reports whether the roster changed.
+func (h *ExternalAgentHandler) removeAgentFromTeamRoster(ctx context.Context, teamName, agentName string) (bool, error) {
+	for attempt := 0; attempt < 5; attempt++ {
+		var team v1beta1.Team
+		if err := h.client.Get(ctx, types.NamespacedName{Name: teamName, Namespace: h.namespace}, &team); err != nil {
+			if apierrors.IsNotFound(err) {
+				return false, nil
+			}
+			return false, err
+		}
+		refs := team.Spec.ExternalAgentMembers
+		kept := make([]v1beta1.TeamExternalAgentRef, 0, len(refs))
+		for _, ref := range refs {
+			if ref.Name != agentName {
+				kept = append(kept, ref)
+			}
+		}
+		if len(kept) == len(refs) {
+			return false, nil
+		}
+		team.Spec.ExternalAgentMembers = kept
+		if err := h.client.Update(ctx, &team); err != nil {
+			if apierrors.IsConflict(err) {
+				continue
+			}
+			return false, err
+		}
+		return true, nil
+	}
+	return false, fmt.Errorf("update team %q roster: too many conflicts", teamName)
+}
+
 // GetExternalAgent handles GET /api/v1/agents/{id}.
 func (h *ExternalAgentHandler) GetExternalAgent(w http.ResponseWriter, r *http.Request) {
 	obj := h.getAgent(r.Context(), r.PathValue("id"))
@@ -384,6 +442,15 @@ func (h *ExternalAgentHandler) DeleteExternalAgent(w http.ResponseWriter, r *htt
 		logger.Info("matrix revocation warning", "agent", name, "warning", warning)
 	}
 	flaggedTasks := h.flagAssignedTasks(r.Context(), obj, "deleted")
+	// Prune roster references before deleting the CR: a dangling
+	// externalAgentMembers entry makes the TeamReconciler retry
+	// `ExternalAgent "<name>" not found` forever.
+	prunedTeams, err := h.removeAgentFromTeamRosters(r.Context(), name)
+	if err != nil {
+		logger.Error(err, "prune team rosters for external agent", "agent", name)
+		writeExternalAgentError(w, http.StatusInternalServerError, "prune team rosters failed")
+		return
+	}
 	if err := h.client.Delete(r.Context(), obj); err != nil {
 		logger.Error(err, "delete external agent", "agent", name)
 		writeExternalAgentError(w, http.StatusInternalServerError, "delete external agent failed")
@@ -398,8 +465,8 @@ func (h *ExternalAgentHandler) DeleteExternalAgent(w http.ResponseWriter, r *htt
 		Action:     "external_agent_delete",
 		Before:     []string{beforeState},
 		After:      []string{"DELETED"},
-		Detail: fmt.Sprintf("revokedRooms=%d matrixWarnings=%d flaggedTasks=%d",
-			revokedRooms, len(warnings), flaggedTasks),
+		Detail: fmt.Sprintf("revokedRooms=%d matrixWarnings=%d flaggedTasks=%d prunedTeams=%d",
+			revokedRooms, len(warnings), flaggedTasks, prunedTeams),
 	})
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{
@@ -407,6 +474,7 @@ func (h *ExternalAgentHandler) DeleteExternalAgent(w http.ResponseWriter, r *htt
 		"agentId":      name,
 		"revokedRooms": revokedRooms,
 		"flaggedTasks": flaggedTasks,
+		"prunedTeams":  prunedTeams,
 		"warnings":     len(warnings),
 	})
 }
