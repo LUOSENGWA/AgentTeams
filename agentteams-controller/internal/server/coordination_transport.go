@@ -791,7 +791,9 @@ func coordinationMatrixNotification(e coordinationEvent, p map[string]any) map[s
 		caption = "请整理关注信息，并通过公共助手接口提交本期提醒。"
 	case "handoff":
 		caption = "请接收这项需求，创建主任务并安排执行。"
-		if ids := coordinationHandoffTaskIDs(e); ids != "" {
+		if len(e.Tasks) == 1 && e.Tasks[0].TaskID != "" && e.Tasks[0].Title != "" {
+			caption = "请接收需求「" + e.Tasks[0].Title + "」（taskId: " + e.Tasks[0].TaskID + "），创建主任务并安排执行。"
+		} else if ids := coordinationHandoffTaskIDs(e); ids != "" {
 			caption = "任务 " + ids + " 已交接；完整要求见任务元数据（task get），请接收并规划执行。"
 		}
 	case "task_submitted":
