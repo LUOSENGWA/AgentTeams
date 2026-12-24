@@ -13,6 +13,7 @@ import (
 )
 
 type taskNotificationIntent struct {
+	ProgressEvidence  string            `json:"progress_evidence,omitempty"`
 	ReadyAt           string            `json:"ready_at,omitempty"`
 	CheckedGeneration uint64            `json:"checked_generation,omitempty"`
 	CheckedReply      string            `json:"checked_reply,omitempty"`
@@ -305,6 +306,7 @@ func (h *ProjectHandler) recoverTaskNotifications(ctx context.Context) {
 					continue
 				}
 				checked := h.checkTaskSubmission(ctx, key, body, task, intents)
+				checked = h.checkStalledExecution(ctx, key, body, task, intents, time.Now()) && checked
 				if submitted, ok := intents["submitted"]; ok && (submitted.ReviewCard != nil || string(task["status"]) == `"submitted"` && (string(task["decision_class"]) == `"r1"` || string(task["decisionClass"]) == `"r1"`)) {
 					checked = h.reconcileReviewCard(ctx, key, body, submitted) && checked
 				}
