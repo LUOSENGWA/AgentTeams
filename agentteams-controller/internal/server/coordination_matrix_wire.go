@@ -13,11 +13,11 @@ import (
 // Matrix event envelope, signatures and progress_only metadata.
 const (
 	matrixPDULimitBytes           = 65535
-	matrixNotificationBudgetBytes = 60000
+	matrixNotificationBudgetBytes = 48000
 )
 
 // matrixSendError preserves the HTTP-level cause that used to be collapsed
-// into a generic "notification unavailable" error (F-044c).
+// into a generic "notification unavailable" error.
 type matrixSendError struct {
 	StatusCode int
 	ErrCode    string
@@ -49,21 +49,20 @@ func matrixContentBytes(content map[string]any) int {
 	return len(b)
 }
 
-// matrixCoordinationPayload keeps the fields the managed Matrix runtime reads
-// directly from the wire (especially control.input[0].content[0].text, which
-// the channel uses as the model-visible prompt) while removing the second,
-// duplicate copy of the task specs in channel_meta.teamharness_main_tasks.
-// The full payload remains in the authenticated receipt for verification.
-// E-H's largest handoff (task spec 41,298 bytes) shrinks from ~89.7 KB to
-// ~44 KB, comfortably under the 65,535-byte Matrix PDU limit (F-044a).
+// matrixCoordinationPayload keeps the Matrix wire compact: routing/session
+// metadata only, no input text, task specs, final report or candidate results.
+// The full payload remains in the authenticated receipt; the managed runtime
+// fetches it from GET /api/v1/coordination/events/{id} (task_coordination
+// .notification) and uses the receipt's canonical input as the prompt.
+// This closes the M_TOO_LARGE class: the previous compact form still kept
+// control.input, so a 59 KB spec produced a ~68.7 KB content (PDU 413).
 func matrixCoordinationPayload(e coordinationEvent) map[string]any {
 	payload := coordinationPayload(e)
 	meta := coordinationMap(payload, "channel_meta")
-	// teamharness_main_tasks duplicates the task specs already embedded in
-	// control.input; the runtime verifies against the receipt and reads the
-	// prompt from input. final_report similarly duplicates input text.
 	delete(meta, "teamharness_main_tasks")
 	delete(meta, "teamharness_final_report")
+	delete(payload, "input")
+	payload["text"] = "Notification payload omitted from the Matrix message for PDU safety. Full coordination payload is available from GET /api/v1/coordination/events/" + e.ID + "."
 	return payload
 }
 

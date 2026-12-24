@@ -476,7 +476,12 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 					d.HTTPStatus = me.StatusCode
 				}
 				d.Error = "Matrix coordination notification failed: " + sendErr.Error()
+				// A failed intent is terminal. Leave it queued while the outbox
+				// can still deliver this same event on a later attempt.
 				if matrixSendFailurePermanent(sendErr) {
+					if h.taskNotifications != nil {
+						h.taskNotifications.updateTaskNotificationState(ctx, e, "failed", d.Error)
+					}
 					d.FailureKind = "permanent"
 					d.Status = "failed"
 				} else {
@@ -492,6 +497,9 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 				d.HandoffCheckAt = time.Now().UTC().Add(handoffReceiptTimeout)
 				if e.Kind == "main_task_ready" {
 					d.CompletionCheckAt = time.Now().UTC().Add(time.Minute)
+				}
+				if e.Kind == "handoff" && h.taskNotifications != nil {
+					h.taskNotifications.updateTaskNotificationState(ctx, e, "delivered", "")
 				}
 			}
 			d.Status, d.Error = "running", ""
@@ -739,6 +747,19 @@ func coordinationMatrixAssignment(e coordinationEvent, p map[string]any) map[str
 	// Matrix PDU limit (F-044a).
 	return map[string]any{"msgtype": "m.text", "body": body, "format": "org.matrix.custom.html", "formatted_body": formatted, "m.mentions": map[string]any{"user_ids": []string{e.Recipient}}, "org.agentteams.coordination": matrixCoordinationPayload(e)}
 }
+func coordinationHandoffTaskIDs(e coordinationEvent) string {
+	ids := make([]string, 0, len(e.Tasks))
+	for _, task := range e.Tasks {
+		if task.TaskID != "" {
+			ids = append(ids, task.TaskID)
+		}
+	}
+	if len(ids) == 0 && e.MainTaskID != "" {
+		ids = append(ids, e.MainTaskID)
+	}
+	return strings.Join(ids, ", ")
+}
+
 func coordinationMatrixNotification(e coordinationEvent, p map[string]any) map[string]any {
 	content := coordinationMatrixAssignment(e, p)
 	if e.Kind == "handoff" && e.Protocol == "task/v1" && e.Actor == e.Recipient {
@@ -759,12 +780,8 @@ func coordinationMatrixNotification(e coordinationEvent, p map[string]any) map[s
 		caption = "请整理关注信息，并通过公共助手接口提交本期提醒。"
 	case "handoff":
 		caption = "请接收这项需求，创建主任务并安排执行。"
-		if len(e.Tasks) > 0 && e.Tasks[0].TaskID != "" {
-			title := e.Tasks[0].Title
-			if title == "" {
-				title = "未命名需求"
-			}
-			caption = "请接收需求「" + title + "」（taskId: " + e.Tasks[0].TaskID + "），创建主任务并安排执行。"
+		if ids := coordinationHandoffTaskIDs(e); ids != "" {
+			caption = "任务 " + ids + " 已交接；完整要求见任务元数据（task get），请接收并规划执行。"
 		}
 	case "task_submitted":
 		caption = "「" + coordinationTaskTitle(e, p) + "」已提交结果，请检查本次提交并验收。"
