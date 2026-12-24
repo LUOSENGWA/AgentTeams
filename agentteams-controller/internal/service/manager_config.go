@@ -279,8 +279,7 @@ func (l *ManagerConfigStore) updateManagerRuntimeAllowFrom(ctx context.Context, 
 			changed = updateHumanDMAllowFrom(transport, matrixID, add && !l.memberDenied(matrixID, policy.DmDenyExtra)) || changed
 		}
 	}
-	_ = changed
-	changed, err := preserveRuntimeConfigGeneration(ctx, l.OSS, key, &doc)
+	changed, err = preserveRuntimeConfigGeneration(ctx, l.OSS, key, &doc)
 	if err != nil {
 		return true, err
 	}
