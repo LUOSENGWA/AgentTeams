@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
@@ -189,6 +191,29 @@ func (l *ManagerConfigStore) PreserveChannelPolicy(ctx context.Context, doc *mem
 	return nil
 }
 
+// Channel policy accepts local names as well as full Matrix IDs.
+func (l *ManagerConfigStore) memberDenied(id string, deny []string) bool {
+	for _, entry := range deny {
+		if entry == id || (!strings.HasPrefix(entry, "@") && l.MatrixUserID(entry) == id) {
+			return true
+		}
+	}
+	return false
+}
+
+func updateManagerMember(ids *[]string, id string, add bool) bool {
+	if add {
+		if containsString(*ids, id) {
+			return false
+		}
+		*ids = append(*ids, id)
+		return true
+	}
+	before := len(*ids)
+	*ids = slices.DeleteFunc(*ids, func(current string) bool { return current == id })
+	return len(*ids) != before
+}
+
 func (l *ManagerConfigStore) updateManagerRuntimeAllowFrom(ctx context.Context, matrixID string, add, human bool) (bool, error) {
 	key := memberRuntimeConfigObjectKey(l.ManagerName)
 	data, err := l.OSS.GetObject(ctx, key)
@@ -237,28 +262,24 @@ func (l *ManagerConfigStore) updateManagerRuntimeAllowFrom(ctx context.Context, 
 			return backend.UsesMemberRuntimeConfig(doc.Member.Runtime), nil
 		}
 	}
-	next := make([]string, 0, len(ids)+1)
-	for _, id := range ids {
-		if id != matrixID {
-			next = append(next, id)
-		}
+	policy := doc.Desired.ChannelPolicy
+	// Keep the live transport and desired membership in the same write.
+	// Older documents without transport are populated at the next deploy.
+	var transport map[string]any
+	if doc.Matrix != nil {
+		transport = doc.Matrix.Transport
 	}
-	if add {
-		next = append(next, matrixID)
+	changed := updateManagerMember(&policy.GroupAllowExtra, matrixID, add)
+	if transport != nil {
+		changed = updateGroupAllowFrom(transport, matrixID, add && !l.memberDenied(matrixID, policy.GroupDenyExtra)) || changed
 	}
-	doc.Desired.ChannelPolicy.GroupAllowExtra = next
 	if human {
-		dmNext := make([]string, 0, len(dmIDs)+1)
-		for _, id := range dmIDs {
-			if id != matrixID {
-				dmNext = append(dmNext, id)
-			}
+		changed = updateManagerMember(&policy.DmAllowExtra, matrixID, add) || changed
+		if transport != nil {
+			changed = updateHumanDMAllowFrom(transport, matrixID, add && !l.memberDenied(matrixID, policy.DmDenyExtra)) || changed
 		}
-		if add {
-			dmNext = append(dmNext, matrixID)
-		}
-		doc.Desired.ChannelPolicy.DmAllowExtra = dmNext
 	}
+	_ = changed
 	changed, err := preserveRuntimeConfigGeneration(ctx, l.OSS, key, &doc)
 	if err != nil {
 		return true, err
