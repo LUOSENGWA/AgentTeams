@@ -873,7 +873,26 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		SkillScanner:          a.skillScanner,
 	})
 	// The manager runs this job only on the elected controller replica.
-	return a.mgr.Add(manager.RunnableFunc(a.httpServer.RunTaskRoomAutoArchive))
+	// The manager runs this job only on the elected controller replica.
+	if err := a.mgr.Add(manager.RunnableFunc(a.httpServer.RunTaskRoomAutoArchive)); err != nil {
+		return err
+	}
+
+	// ReMe wiring refresh for existing workers. CreateWorker / UpdateWorker
+	// only converge workers touched through the API; a worker recreated by the
+	// reconciler (raw CR patch, image rollout) or left running across a ReMe
+	// service-URL cutover keeps the endpoint baked into its durable
+	// profile-patch object. Converge every DSH worker onto the live
+	// ReMeServiceURL once at controller start (leader replica only).
+	if a.cfg.ReMeServiceURL != "" && a.cfg.InternalToken != "" && a.oss != nil {
+		replayer := server.NewReMeReplayer(a.cfg.ReMeServiceURL, a.cfg.InternalToken, a.oss, a.cfg.ReMeAutoProvision, nil)
+		refresher := server.NewReMeWiringRefresher(a.mgr.GetClient(), a.namespace, replayer, a.registry, a.cfg.KubeMode)
+		if err := a.mgr.Add(refresher); err != nil {
+			return fmt.Errorf("setup reme wiring refresher: %w", err)
+		}
+	}
+	return nil
+}
 }
 
 // =========================================================================
