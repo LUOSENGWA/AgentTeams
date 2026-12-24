@@ -1262,7 +1262,7 @@ func (s *Store) Artifacts(ctx context.Context, id string) ([]Artifact, error) {
 // (scope_kind='project', scope_id=project_uid). The caller resolves the
 // project ref and enforces the project read ACL before calling this.
 func (s *Store) ArtifactsByProject(ctx context.Context, projectUID string, limit, offset int) ([]Artifact, error) {
-	limit = EffectiveListLimit(limit)
+	limit = NormalizeListLimit(limit)
 	if offset < 0 {
 		offset = 0
 	}
