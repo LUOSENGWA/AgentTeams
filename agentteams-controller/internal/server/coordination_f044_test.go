@@ -39,17 +39,15 @@ func TestMatrixHandoffNotificationStaysBelowPDULimit(t *testing.T) {
 	if _, ok := meta["teamharness_main_tasks"]; ok {
 		t.Fatal("wire payload must not duplicate full task specs")
 	}
-	input, _ := wire["input"].([]any)
-	if len(input) != 1 {
-		t.Fatal("wire payload lost the canonical input used as the model prompt")
+	if _, ok := wire["input"]; ok {
+		t.Fatal("wire payload must not embed control.input; the runtime must use the receipt's canonical input")
 	}
-	contentItems, _ := input[0].(map[string]any)["content"].([]any)
-	if len(contentItems) != 1 {
-		t.Fatal("wire payload lost the canonical input content")
+	pointer, _ := wire["text"].(string)
+	if !strings.Contains(pointer, e.ID) {
+		t.Fatalf("wire payload lost the receipt pointer: %q", pointer)
 	}
-	prompt, _ := contentItems[0].(map[string]any)["text"].(string)
-	if !strings.Contains(prompt, "main-1") || len(prompt) < len(e.Tasks[0].Spec) {
-		t.Fatal("wire input lost the task spec; the runtime reads control.input as its prompt")
+	if body, _ := content["body"].(string); !strings.Contains(body, "main-1") {
+		t.Fatalf("handoff body lost the task pointer: %q", body)
 	}
 	if coordinationString(wire, "session_id") != coordinationSession(e) {
 		t.Fatal("wire payload lost session_id")
