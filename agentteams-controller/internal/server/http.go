@@ -48,7 +48,7 @@ type ServerDeps struct {
 	STS                   *credentials.STSService
 	AuthMw                *authpkg.Middleware
 	// AuthCache invalidates cached token validation after credential changes.
-	AuthCache interface{ InvalidateCache() }
+	AuthCache             interface{ InvalidateCache() }
 	KubeMode              string
 	Version               string // controller version for /api/v1/version (stamped at build time; empty falls back to "dev")
 	Namespace             string
@@ -472,7 +472,9 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// Teams
 	var teamWriteProxy http.Handler
 	if deps.ServiceTeamWriteCutover {
-		teamWriteProxy = newServiceResourceProxy(deps.ServiceURL)
+		// The service cannot see ExternalAgent CRs, so the roster is
+		// validated here before the write is forwarded.
+		teamWriteProxy = newTeamWriteProxy(rh, deps.ServiceURL)
 	}
 	teamWrite := func(local http.HandlerFunc) http.Handler {
 		if teamWriteProxy != nil {
