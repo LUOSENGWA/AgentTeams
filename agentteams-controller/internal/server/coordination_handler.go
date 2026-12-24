@@ -77,6 +77,13 @@ type coordinationEvent struct {
 }
 
 var coordinationSafeID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+
+// errCoordinationTaskAbsent marks a task document that neither the task-state
+// backend nor the classic object store can serve. Unlike a transient read
+// failure, retrying the delivery cannot resolve it: the queue archives such
+// deliveries as ignored instead of retrying them forever.
+var errCoordinationTaskAbsent = errors.New("coordination: referenced task does not exist")
+
 var errCoordinationRejected = errors.New("coordination event does not match current task ownership or execution identity")
 
 func coordinationStorageTeamSafe(team string) bool {
@@ -127,7 +134,13 @@ func (h *CoordinationHandler) readTaskDocument(ctx context.Context, storageTeam,
 			return nil, err
 		}
 	}
-	return h.read(ctx, key)
+	doc, err := h.read(ctx, key)
+	if errors.Is(err, os.ErrNotExist) {
+		// Keep os.ErrNotExist in the chain: callers outside the outbox still
+		// branch on it for optional documents.
+		return nil, fmt.Errorf("%w: %s: %w", errCoordinationTaskAbsent, taskID, err)
+	}
+	return doc, err
 }
 func coordinationString(x map[string]any, key string) string { v, _ := x[key].(string); return v }
 func coordinationMap(x map[string]any, key string) map[string]any {
