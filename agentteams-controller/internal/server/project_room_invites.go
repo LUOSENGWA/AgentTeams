@@ -15,8 +15,10 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/go-logr/logr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -45,7 +47,15 @@ type ProjectRoomInviteSyncer struct {
 	// the direct-human-only behavior.
 	Reader    client.Reader
 	Namespace string
+
+	mu      sync.Mutex
+	blocked map[string]time.Time
 }
+
+// inviterJoinCooldown is how long a room is skipped after an invite failed
+// because the controller's Matrix user is not in the room. Only a room
+// member can add it, so per-cycle retries cannot succeed.
+const inviterJoinCooldown = 10 * time.Minute
 
 // NewProjectRoomInviteSyncer builds the sync runnable with the controller's
 // existing Matrix client and service endpoint/token pair.
@@ -171,11 +181,14 @@ func (s *ProjectRoomInviteSyncer) SyncOnce(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if s.roomBlocked(roomID) {
+			continue
+		}
 		if err := s.Matrix.InviteToRoom(ctx, roomID, matrixUserID); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			logger.Error(err, "project room invite failed", "room_id", roomID, "matrix_user_id", matrixUserID)
+			s.inviteFailed(logger.WithValues("matrix_user_id", matrixUserID), roomID, "project room invite failed", err)
 		}
 	}
 	return s.inviteExternalAgents(ctx, seen)
@@ -283,16 +296,70 @@ func (s *ProjectRoomInviteSyncer) inviteExternalAgents(ctx context.Context, seen
 			if err := ctx.Err(); err != nil {
 				return err
 			}
+			if s.roomBlocked(roomID) {
+				continue
+			}
 			if err := s.Matrix.InviteToRoom(ctx, roomID, matrixUserID); err != nil {
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
-				logger.Error(err, "project room external agent invite failed",
-					"room_id", roomID, "matrix_user_id", matrixUserID, "agent", agent.Name)
+				s.inviteFailed(logger.WithValues("matrix_user_id", matrixUserID, "agent", agent.Name), roomID,
+					"project room external agent invite failed", err)
 			}
 		}
 	}
 	return nil
+}
+
+// roomBlocked reports whether invites into roomID are paused because the
+// controller's Matrix user is not a room member yet.
+func (s *ProjectRoomInviteSyncer) roomBlocked(roomID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	until, ok := s.blocked[roomID]
+	return ok && s.now().Before(until)
+}
+
+// blockRoom pauses invites into roomID for inviterJoinCooldown and reports
+// whether this call started the pause, so the cause is logged once.
+func (s *ProjectRoomInviteSyncer) blockRoom(roomID string) (time.Time, bool) {
+	now := s.now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.blocked == nil {
+		s.blocked = map[string]time.Time{}
+	}
+	if existing, ok := s.blocked[roomID]; ok && now.Before(existing) {
+		return existing, false
+	}
+	until := now.Add(inviterJoinCooldown)
+	s.blocked[roomID] = until
+	return until, true
+}
+
+// inviterNotJoined reports whether an invite failed because the controller's
+// Matrix user is not in the room. Matrix requires the inviter to be joined.
+func inviterNotJoined(err error) bool {
+	if err == nil {
+		return false
+	}
+	message := strings.ToLower(err.Error())
+	return strings.Contains(message, "must be joined in the room") ||
+		strings.Contains(message, "are not in the room")
+}
+
+// inviteFailed records one failed invite: an inviter that is not joined
+// pauses the room and is reported once, other failures keep the per-cycle
+// retry with the original error log.
+func (s *ProjectRoomInviteSyncer) inviteFailed(logger logr.Logger, roomID, message string, err error) {
+	if inviterNotJoined(err) {
+		if until, first := s.blockRoom(roomID); first {
+			logger.Info("project room invites paused: controller is not a room member",
+				"room_id", roomID, "retry_after", until.UTC().Format(time.RFC3339))
+		}
+		return
+	}
+	logger.Error(err, message, "room_id", roomID)
 }
 
 // matrixLocalpart returns the localpart of @localpart:server.

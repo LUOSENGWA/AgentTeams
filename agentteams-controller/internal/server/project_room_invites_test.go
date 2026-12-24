@@ -232,3 +232,48 @@ func TestProjectRoomInviteSyncStartStopsWithContext(t *testing.T) {
 		t.Fatal("sync did not stop with context")
 	}
 }
+
+// A project room created by an identity other than the controller's Matrix
+// user (for example the Manager) rejects invites until that user becomes a
+// member. The room is paused and reported once instead of failing every
+// cycle; other rooms and the retry after the cooldown keep working.
+func TestProjectRoomInviteSyncPausesRoomWhenInviterNotJoined(t *testing.T) {
+	svc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"invites":[
+			{"room_id":"!room-a:mtx","matrix_user_id":"@alice:mtx"},
+			{"room_id":"!room-b:mtx","matrix_user_id":"@bob:mtx"}
+		]}`))
+	}))
+	defer svc.Close()
+
+	matrixClient := newInviteSyncTestMatrix()
+	matrixClient.errors["!room-a:mtx\x00@alice:mtx"] = errors.New(
+		`invite @alice:mtx to !room-a:mtx: HTTP 403 M_FORBIDDEN M_FORBIDDEN: You must be joined in the room you are trying to invite from.`)
+	fixed := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	syncer := NewProjectRoomInviteSyncer(matrixClient, svc.URL, "internal-token")
+	syncer.Now = func() time.Time { return fixed }
+	ctx := context.Background()
+
+	if err := syncer.SyncOnce(ctx); err != nil {
+		t.Fatalf("first SyncOnce: %v", err)
+	}
+	calls, _ := matrixClient.snapshot()
+	if len(calls) != 2 {
+		t.Fatalf("first cycle calls = %+v, want both rooms attempted", calls)
+	}
+	if err := syncer.SyncOnce(ctx); err != nil {
+		t.Fatalf("second SyncOnce: %v", err)
+	}
+	calls, _ = matrixClient.snapshot()
+	if len(calls) != 3 || calls[2].roomID != "!room-b:mtx" {
+		t.Fatalf("second cycle calls = %+v, want room-a paused and room-b retried", calls)
+	}
+	fixed = fixed.Add(inviterJoinCooldown + time.Second)
+	if err := syncer.SyncOnce(ctx); err != nil {
+		t.Fatalf("third SyncOnce: %v", err)
+	}
+	calls, _ = matrixClient.snapshot()
+	if len(calls) != 5 || calls[3].roomID != "!room-a:mtx" || calls[4].roomID != "!room-b:mtx" {
+		t.Fatalf("after cooldown calls = %+v, want both rooms retried", calls)
+	}
+}
