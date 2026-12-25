@@ -12,6 +12,8 @@ ROOT = Path(__file__).resolve().parents[5]
 
 
 def test_packaged_manager_and_leader_can_load_shared_diagnosis(tmp_path, monkeypatch):
+    if shutil.which("ruby") is None:
+        pytest.skip("Ruby is required for the real plugin packager")
     source = ROOT / "plugins/teamharness"
     result = subprocess.run(
         ["ruby", str(ROOT / "qwenpaw/adapters/teamharness/scripts/build-qwenpaw-plugin.rb"), str(source / "plugin.yaml")],

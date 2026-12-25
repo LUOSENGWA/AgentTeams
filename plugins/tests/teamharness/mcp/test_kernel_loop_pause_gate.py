@@ -163,7 +163,10 @@ class _Stub(BaseHTTPRequestHandler):
         body = self._record()
         path = self.path.partition("?")[0]
         payload = json.loads(body or b"{}")
-        if path == "/api/v1/tasks":
+        # The kernel adapter creates through its dedicated lane
+        # (POST /api/v1/taskforge/kernel/tasks, KERNEL_TASKS), not the
+        # task/v1 protocol create at /api/v1/tasks; serve both shapes.
+        if path in ("/api/v1/tasks", "/api/v1/taskforge/kernel/tasks"):
             task_id = str(payload.get("id") or "")
             row = _task(
                 task_id,
@@ -340,7 +343,7 @@ def test_active_loop_leaves_delegation_unchanged(stub: Any) -> None:
     assert out["task"]["task_id"] == "task-a"
     assert out["task"]["status"] == "assigned"
     assert "notification" in out and out["notification"].get("sent") is False
-    assert len(_calls(stub, "POST", "/api/v1/tasks")) == 1
+    assert len(_calls(stub, "POST", "/api/v1/taskforge/kernel/tasks")) == 1
     assert len(_calls(stub, "PUT", "/api/v1/tasks/task-a/meta")) == 1
 
 
@@ -488,5 +491,5 @@ def test_plan_loop_active_loop_delegates_anchor_unchanged(stub: Any) -> None:
     out = _delegate(stub, "task-b")
     assert out["ok"] is True
     assert out["task"]["task_id"] == "task-b" and out["task"]["status"] == "assigned"
-    assert _calls(stub, "POST", "/api/v1/tasks") == []
+    assert _calls(stub, "POST", "/api/v1/taskforge/kernel/tasks") == []
     assert len(_calls(stub, "POST", "/api/v1/tasks/task-b/assign")) == 1
