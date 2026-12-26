@@ -58,6 +58,7 @@ func (h *Handler) RegisterAt(m *http.ServeMux, prefix string) {
 	add("GET "+prefix+"/templates/{tid}/versions", h.listTemplateVersions)
 	add("GET "+prefix+"/templates/{tid}/versions/{v}/diff", h.diffTemplateVersion)
 	add("POST "+prefix+"/workflows/templates/{tid}/publish", h.publishTemplate)
+	add("POST "+prefix+"/templates/{tid}/versions/{v}/restore-draft", h.restoreTemplateDraft)
 	add("POST "+prefix+"/workflows/{uid}/instantiate", h.instantiateWorkflow)
 	add("POST "+prefix+"/workflows/{uid}/upgrade-template", h.upgradeTemplate)
 	add("GET "+prefix+"/workflows/{uid}/workstreams", h.listWorkstreams)
@@ -1550,6 +1551,62 @@ func (h *Handler) getTemplateVersion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"template_id": t.ID, "key": t.Key, "name": t.Name, "scope": t.Scope, "version": t.Version, "definition": t.Definition})
+}
+
+// restoreTemplateDraft appends a new draft version carrying the
+// definition of an older version (POST /templates/{tid}/versions/{v}/
+// restore-draft). Versions are immutable and new versions start as
+// drafts; restoring the current definition is a no-op (changed=false).
+// Same write authorization as publishTemplate.
+func (h *Handler) restoreTemplateDraft(w http.ResponseWriter, r *http.Request) {
+	tid := r.PathValue("tid")
+	source := 0
+	if s := r.PathValue("v"); s != "" {
+		n, err := strconv.Atoi(s)
+		if err != nil || n < 1 {
+			writeTaskError(w, invalidRequest("task: template version must be a positive integer"))
+			return
+		}
+		source = n
+	}
+	caller := CallerFromRequest(r)
+	var hdr *WorkflowTemplate
+	if !caller.IsAdmin() {
+		var err error
+		hdr, err = h.Store.GetWorkflowTemplateHeader(r.Context(), tid)
+		if err != nil {
+			writeTaskError(w, err)
+			return
+		}
+		if err := h.authorizeTemplateWrite(r.Context(), caller, hdr.Scope, hdr.OwnerTeamUID, hdr.OwnerProjectUID); err != nil {
+			writeTaskError(w, err)
+			return
+		}
+	} else {
+		var err error
+		hdr, err = h.Store.GetWorkflowTemplateHeader(r.Context(), tid)
+		if err != nil {
+			writeTaskError(w, err)
+			return
+		}
+	}
+	src, err := h.Store.GetWorkflowTemplate(r.Context(), tid, source)
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	restored, err := h.Store.UpsertWorkflowTemplateScoped(r.Context(), tid, hdr.Key, hdr.Name, hdr.Scope, hdr.OwnerTeamUID, hdr.OwnerProjectUID, src.Definition, actorOf(r))
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"template_id":    tid,
+		"source_version": source,
+		"version":        restored.Version,
+		"status":         "draft",
+		"changed":        restored.Version != source,
+	})
 }
 
 func (h *Handler) publishTemplate(w http.ResponseWriter, r *http.Request) {

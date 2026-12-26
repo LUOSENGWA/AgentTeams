@@ -1857,6 +1857,30 @@
    ]
   },
   {
+   "name": "workflow.template.version.restore_draft",
+   "group": "workflows",
+   "method": "POST",
+   "path": "/api/v1/templates/{tid}/versions/{v}/restore-draft",
+   "action": "create",
+   "kind": "workflow",
+   "audit": true,
+   "description": "Append a new draft version carrying the definition of version {v} (immutable versions; no-op when identical to current)",
+   "params": [
+    {
+     "name": "tid",
+     "in": "path",
+     "required": true,
+     "description": "Template id"
+    },
+    {
+     "name": "v",
+     "in": "path",
+     "required": true,
+     "description": "Source version"
+    }
+   ]
+  },
+  {
    "name": "artifacts.list",
    "group": "artifacts",
    "method": "GET",

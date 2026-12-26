@@ -115,6 +115,7 @@ Regenerate with: go run ./cmd/gen-operations -module task
 | `workflow.template.upgrade` | POST | `/api/v1/workflows/{uid}/upgrade-template` | upgrade/workflow | yes | Explicitly re-pin the project instance to a new published template version |
 | `workflow.template.version.diff` | GET | `/api/v1/templates/{tid}/versions/{v}/diff` | get/workflow | no | Structural diff between two immutable template versions (from {v} to ?against=) |
 | `workflow.template.version.get` | GET | `/api/v1/workflows/templates/{tid}/versions/{v}` | get/workflow | no | Read one immutable template version definition (v=0 = current) |
+| `workflow.template.version.restore_draft` | POST | `/api/v1/templates/{tid}/versions/{v}/restore-draft` | create/workflow | yes | Append a new draft version carrying the definition of version {v} (immutable versions; no-op when identical to current) |
 | `workflow.template.versions.list` | GET | `/api/v1/templates/{tid}/versions` | list/workflow | no | List every immutable version of a template (version, status, published_at; ascending) |
 | `workflow.workstream.events` | GET | `/api/v1/workstreams/{project_uid}/{team_uid}/events` | list/workflow | no | Keyset-paginated workstream event timeline (B25: 16 section 4.9 workstream event read side); team-partition ACL, cross-team reads are 404 |
 | `workflow.workstream.get` | GET | `/api/v1/workflows/{project_uid}/workstreams/{team_uid}` | get/workflow | no | Read one workstream instance with team-partition ACL (cross-team reads are 404) |
@@ -504,6 +505,11 @@ Regenerate with: go run ./cmd/gen-operations -module task
 
 - `tid` (path) (required) — Template id
 - `v` (path) (required) — Version number (0 = current)
+
+### workflow.template.version.restore_draft
+
+- `tid` (path) (required) — Template id
+- `v` (path) (required) — Source version
 
 ### workflow.template.versions.list
 
