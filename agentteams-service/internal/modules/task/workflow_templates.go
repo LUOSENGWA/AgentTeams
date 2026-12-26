@@ -124,6 +124,35 @@ func (s *Store) PublishWorkflowTemplate(ctx context.Context, templateID string, 
 // team references expanded through the resources projection. An empty scope
 // returns all visible scopes; a concrete scope is applied as an additional
 // filter, never as an extra visibility branch.
+// TemplateVersionMeta is one immutable version row of a template.
+type TemplateVersionMeta struct {
+	Version     int
+	Status      string
+	PublishedAt string
+}
+
+// ListWorkflowTemplateVersions lists every version of a template,
+// ascending by version (immutable versions; status is draft/published).
+func (s *Store) ListWorkflowTemplateVersions(ctx context.Context, templateID string) ([]TemplateVersionMeta, error) {
+	rows, err := s.DB.QueryContext(ctx, "SELECT version, status, COALESCE(published_at, '') FROM workflow_template_versions WHERE template_id = ? ORDER BY version", templateID)
+	if err != nil {
+		return nil, fmt.Errorf("task: list workflow template versions: %w", err)
+	}
+	defer rows.Close()
+	out := make([]TemplateVersionMeta, 0)
+	for rows.Next() {
+		var m TemplateVersionMeta
+		if err := rows.Scan(&m.Version, &m.Status, &m.PublishedAt); err != nil {
+			return nil, fmt.Errorf("task: scan workflow template version: %w", err)
+		}
+		out = append(out, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("task: list workflow template versions: %w", err)
+	}
+	return out, nil
+}
+
 func (s *Store) ListWorkflowTemplatesVisible(ctx context.Context, scope, teamUID, projectUID string) ([]WorkflowTemplate, error) {
 	// Global templates are always visible; team/project rows only match a
 	// concrete, non-empty caller scope (an empty caller uid must not see

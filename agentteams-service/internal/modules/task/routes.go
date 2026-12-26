@@ -103,6 +103,7 @@ var Routes = []Route{
 	{Method: "GET", Pattern: "/internal/v1/workflows/templates"},
 	{Method: "POST", Pattern: "/internal/v1/workflows/templates"},
 	{Method: "GET", Pattern: "/internal/v1/workflows/templates/{tid}/versions/{v}"},
+	{Method: "GET", Pattern: "/internal/v1/templates/{tid}/versions"},
 	{Method: "POST", Pattern: "/internal/v1/workflows/templates/{tid}/publish"},
 	{Method: "POST", Pattern: "/internal/v1/workflows/{uid}/instantiate"},
 	{Method: "POST", Pattern: "/internal/v1/workflows/{uid}/upgrade-template"},

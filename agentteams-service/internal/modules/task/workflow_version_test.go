@@ -88,3 +88,27 @@ func TestGetProjectWorkflowNotFound(t *testing.T) {
 		t.Fatalf("unmet expectations: %v", err)
 	}
 }
+
+func TestListWorkflowTemplateVersions(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New: %v", err)
+	}
+	defer db.Close()
+	s := &Store{DB: db}
+	mock.ExpectQuery("SELECT version, status, COALESCE\\(published_at, ''\\) FROM workflow_template_versions WHERE template_id = \\? ORDER BY version").
+		WithArgs("tpl-1").
+		WillReturnRows(sqlmock.NewRows([]string{"version", "status", "published_at"}).
+			AddRow(1, "published", "2026-12-20T00:00:00Z").
+			AddRow(2, "draft", ""))
+	list, err := s.ListWorkflowTemplateVersions(context.Background(), "tpl-1")
+	if err != nil {
+		t.Fatalf("ListWorkflowTemplateVersions: %v", err)
+	}
+	if len(list) != 2 || list[0].Version != 1 || list[0].Status != "published" || list[0].PublishedAt != "2026-12-20T00:00:00Z" || list[1].Version != 2 || list[1].Status != "draft" || list[1].PublishedAt != "" {
+		t.Fatalf("list = %+v", list)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet expectations: %v", err)
+	}
+}

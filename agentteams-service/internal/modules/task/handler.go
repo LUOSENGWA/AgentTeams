@@ -55,6 +55,7 @@ func (h *Handler) RegisterAt(m *http.ServeMux, prefix string) {
 	add("POST "+prefix+"/workflows/templates", h.upsertTemplate)
 	add("GET "+prefix+"/workflows/templates", h.listTemplates)
 	add("GET "+prefix+"/workflows/templates/{tid}/versions/{v}", h.getTemplateVersion)
+	add("GET "+prefix+"/templates/{tid}/versions", h.listTemplateVersions)
 	add("POST "+prefix+"/workflows/templates/{tid}/publish", h.publishTemplate)
 	add("POST "+prefix+"/workflows/{uid}/instantiate", h.instantiateWorkflow)
 	add("POST "+prefix+"/workflows/{uid}/upgrade-template", h.upgradeTemplate)
@@ -1411,6 +1412,39 @@ func (h *Handler) listTemplates(w http.ResponseWriter, r *http.Request) {
 		out = append(out, map[string]any{"template_id": t.ID, "key": t.Key, "name": t.Name, "scope": t.Scope, "version": t.Version})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"templates": out})
+}
+
+// listTemplateVersions lists every immutable version of a template
+// (version, status, published_at), ascending by version. Same read
+// authorization as getTemplateVersion.
+func (h *Handler) listTemplateVersions(w http.ResponseWriter, r *http.Request) {
+	tid := r.PathValue("tid")
+	caller := CallerFromRequest(r)
+	if !caller.IsAdmin() {
+		hdr, err := h.Store.GetWorkflowTemplateHeader(r.Context(), tid)
+		if err != nil {
+			writeTaskError(w, err)
+			return
+		}
+		if err := h.authorizeTemplateRead(r.Context(), caller, hdr.Scope, hdr.OwnerTeamUID, hdr.OwnerProjectUID); err != nil {
+			writeTaskError(w, err)
+			return
+		}
+	}
+	list, err := h.Store.ListWorkflowTemplateVersions(r.Context(), tid)
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	out := make([]map[string]any, 0, len(list))
+	for _, m := range list {
+		entry := map[string]any{"version": m.Version, "status": m.Status}
+		if m.PublishedAt != "" {
+			entry["published_at"] = m.PublishedAt
+		}
+		out = append(out, entry)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"template_id": tid, "versions": out})
 }
 
 func (h *Handler) getTemplateVersion(w http.ResponseWriter, r *http.Request) {
