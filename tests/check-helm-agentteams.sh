@@ -358,3 +358,80 @@ if ! grep -qE "storage.provider=s3 requires storage.mode=existing|unsupported st
 fi
 
 echo "PASS: s3 provider failure modes fail the render with explicit errors"
+
+# External MinIO/S3-compatible backend (storage.provider=minio, mode=existing)
+# ---------------------------------------------------------------------------
+# provider=minio + mode=existing: external MinIO/RustFS with fixed admin
+# credentials; no in-cluster MinIO StatefulSet/Service/Secret renders.
+# ---------------------------------------------------------------------------
+
+MINIO_EXISTING_ARGS=(
+    "${COMMON_ARGS[@]}"
+    --set storage.provider=minio
+    --set storage.mode=existing
+    --set storage.external.endpoint=http://rustfs:9000
+)
+minio_existing_render="$(mktemp)"
+trap 'rm -f "${render}" "${copaw_render}" "${upg_render}" "${drift_err}" "${s3_render}" "${minio_existing_render}"' EXIT
+
+if ! helm template agentteams "${CHART}" "${MINIO_EXISTING_ARGS[@]}"     --set storage.external.accessKey=rustfsadmin     --set storage.external.secretKey=rustfsadmin > "${minio_existing_render}"; then
+    echo "FAIL: helm template (minio provider, existing mode, inline credentials) failed"
+    cat "${minio_existing_render}" || true
+    exit 1
+fi
+grep -q 'value: "minio"' "${minio_existing_render}" || {
+    echo "FAIL: minio provider not rendered"; exit 1;
+}
+grep -q 'value: "http://rustfs:9000"' "${minio_existing_render}" || {
+    echo "FAIL: external endpoint not rendered into AGENTTEAMS_FS_ENDPOINT"; exit 1;
+}
+grep -qF -- "name: agentteams-external" "${minio_existing_render}" || {
+    echo "FAIL: inline external credentials did not render the chart secret agentteams-external"; exit 1;
+}
+grep -qF -- "accesskey: \"rustfsadmin\"" "${minio_existing_render}" || {
+    echo "FAIL: external access key missing from rendered secret"; exit 1;
+}
+if grep -qE '^kind: (StatefulSet|Service|Secret)' -A3 "${minio_existing_render}" | grep -qi 'minio'; then
+    echo "FAIL: MinIO resources must not render when storage.mode=existing"
+    exit 1
+fi
+echo "PASS: external MinIO backend (inline credentials) renders endpoint + secret, no MinIO resources"
+
+if ! helm template agentteams "${CHART}" "${MINIO_EXISTING_ARGS[@]}"     --set storage.external.existingSecret=my-rustfs-creds     --set storage.external.accessKeySecretKey=ak     --set storage.external.secretKeySecretKey=sk > "${minio_existing_render}"; then
+    echo "FAIL: helm template (minio provider, existing mode, existingSecret) failed"
+    cat "${minio_existing_render}" || true
+    exit 1
+fi
+grep -qF -- "name: my-rustfs-creds" "${minio_existing_render}" || {
+    echo "FAIL: minio existing deployment does not reference the user-supplied existingSecret"; exit 1;
+}
+grep -qF -- "key: ak" "${minio_existing_render}" || {
+    echo "FAIL: custom external access key secret key not honoured"; exit 1;
+}
+if grep -qF -- "name: agentteams-external" "${minio_existing_render}"; then
+    echo "FAIL: chart external secret must not render when existingSecret is set"
+    exit 1
+fi
+echo "PASS: external MinIO backend honours existingSecret + custom key names"
+
+if helm template agentteams "${CHART}" "${MINIO_EXISTING_ARGS[@]}"     --set storage.external.endpoint=     --set storage.external.accessKey=a --set storage.external.secretKey=b > /dev/null 2> "${drift_err}"; then
+    echo "FAIL: minio existing without endpoint must not render"; exit 1
+fi
+grep -qF "storage.external.endpoint is required" "${drift_err}" || {
+    echo "FAIL: minio existing missing-endpoint error is not explicit:"; cat "${drift_err}" || true; exit 1;
+}
+
+if helm template agentteams "${CHART}" "${MINIO_EXISTING_ARGS[@]}" > /dev/null 2> "${drift_err}"; then
+    echo "FAIL: minio existing without credentials must not render"; exit 1
+fi
+grep -qF "storage.external.existingSecret or storage.external.accessKey" "${drift_err}" || {
+    echo "FAIL: minio existing missing-credentials error is not explicit:"; cat "${drift_err}" || true; exit 1;
+}
+
+if helm template agentteams "${CHART}" "${COMMON_ARGS[@]}"     --set storage.provider=minio --set storage.mode=existing     --set storage.external.endpoint=http://rustfs:9000     --set storage.external.accessKey=a --set storage.external.secretKey=b     --set storage.mode=other > /dev/null 2> "${drift_err}"; then
+    echo "FAIL: minio provider with unsupported mode must not render"; exit 1
+fi
+if ! grep -qE "storage.provider=minio requires storage.mode=managed or existing|unsupported storage combination minio/other" "${drift_err}"; then
+    echo "FAIL: minio unsupported-mode error is not explicit:"; cat "${drift_err}" || true; exit 1;
+fi
+echo "PASS: minio existing failure modes fail the render with explicit errors"

@@ -1,4 +1,4 @@
-{{- if eq .Values.storage.provider "minio" }}
+{{- if and (eq .Values.storage.provider "minio") (eq .Values.storage.mode "managed") }}
 {{- $comp := dict "root" . "component" "minio" }}
 apiVersion: apps/v1
 kind: StatefulSet

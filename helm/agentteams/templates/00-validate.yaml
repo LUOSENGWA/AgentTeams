@@ -6,6 +6,7 @@ Validate public values at render time. Supported combinations:
   gateway.provider=higress    gateway.mode=managed    → deploy Higress subchart
   gateway.provider=ai-gateway gateway.mode=existing   → external APIG, consumers only
   storage.provider=minio      storage.mode=managed    → deploy MinIO StatefulSet
+  storage.provider=minio      storage.mode=existing   → external MinIO/S3-compatible backend (e.g. RustFS)
   storage.provider=oss        storage.mode=existing   → external OSS bucket
   storage.provider=s3         storage.mode=existing   → external S3 backend (e.g. RustFS)
 */ -}}
@@ -55,8 +56,18 @@ Validate public values at render time. Supported combinations:
 {{- $storageProvider := .Values.storage.provider | default "" -}}
 {{- $storageMode := .Values.storage.mode | default "" -}}
 {{- if eq $storageProvider "minio" -}}
-  {{- if ne $storageMode "managed" -}}
-  {{- fail (printf "storage.provider=minio requires storage.mode=managed (got %q)" $storageMode) -}}
+  {{- if eq $storageMode "managed" -}}
+  {{- /* in-cluster MinIO StatefulSet */ -}}
+  {{- else if eq $storageMode "existing" -}}
+    {{- if not (.Values.storage.external.endpoint | default "") -}}
+      {{- fail "storage.external.endpoint is required when storage.provider=minio and storage.mode=existing" -}}
+    {{- end -}}
+    {{- $extHasInline := and (.Values.storage.external.accessKey | default "") (.Values.storage.external.secretKey | default "") -}}
+    {{- if not (or (.Values.storage.external.existingSecret | default "") $extHasInline) -}}
+      {{- fail "storage.provider=minio with mode=existing requires storage.external.existingSecret or storage.external.accessKey + storage.external.secretKey" -}}
+    {{- end -}}
+  {{- else -}}
+    {{- fail (printf "storage.provider=minio requires storage.mode=managed or existing (got %q)" $storageMode) -}}
   {{- end -}}
 {{- else if eq $storageProvider "oss" -}}
   {{- if ne $storageMode "existing" -}}

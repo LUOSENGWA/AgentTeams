@@ -58,6 +58,8 @@ materialized condition flag.
 {{- define "agentteams.storage.endpoint" -}}
 {{- if and (eq .Values.storage.provider "minio") (eq .Values.storage.mode "managed") -}}
 {{- include "agentteams.minio.internalURL" . -}}
+{{- else if and (eq .Values.storage.provider "minio") (eq .Values.storage.mode "existing") -}}
+{{- .Values.storage.external.endpoint -}}
 {{- else if eq .Values.storage.provider "oss" -}}
 {{/* External OSS: the authoritative endpoint is returned by the
      credential-provider sidecar alongside each STS token. If the chart
@@ -77,6 +79,22 @@ materialized condition flag.
 {{/* S3 provider: name of the Secret holding the root/admin credentials
      (user-supplied existingSecret, or the chart-rendered one for inline
      dev credentials). */}}
+{{- define "agentteams.storage.external.secretName" -}}
+{{- if .Values.storage.external.existingSecret -}}
+{{- .Values.storage.external.existingSecret -}}
+{{- else -}}
+{{- printf "%s-external" (include "agentteams.fullname" .) | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+{{- end }}
+
+{{- define "agentteams.storage.external.accessKeyKey" -}}
+{{- .Values.storage.external.accessKeySecretKey | default "accesskey" -}}
+{{- end }}
+
+{{- define "agentteams.storage.external.secretKeyKey" -}}
+{{- .Values.storage.external.secretKeySecretKey | default "secretkey" -}}
+{{- end }}
+
 {{- define "agentteams.storage.s3.secretName" -}}
 {{- if .Values.storage.s3.existingSecret -}}
 {{- .Values.storage.s3.existingSecret -}}

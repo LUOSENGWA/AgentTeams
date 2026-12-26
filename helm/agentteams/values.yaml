@@ -128,6 +128,15 @@ storage:
     secretKey: ""             # inline (dev only; prefer existingSecret)
     accessKeySecretKey: "accesskey"
     secretKeySecretKey: "secretkey"
+  # Required when provider=minio + mode=existing (external MinIO/S3-compatible
+  # backend, e.g. RustFS): fixed admin credentials, no in-cluster MinIO.
+  external:
+    endpoint: ""            # e.g. "http://rustfs:9000"
+    existingSecret: ""      # Secret name holding the keys below
+    accessKey: ""           # inline (dev only; prefer existingSecret)
+    secretKey: ""           # inline (dev only; prefer existingSecret)
+    accessKeySecretKey: "accesskey"
+    secretKeySecretKey: "secretkey"
   minio:
     image:
       repository: higress-registry.cn-hangzhou.cr.aliyuncs.com/higress/minio
