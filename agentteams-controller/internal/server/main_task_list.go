@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"strings"
 	"sync"
@@ -32,8 +33,10 @@ func (h *ProjectHandler) appendMainTasks(ctx context.Context, tasks []teamTask, 
 		}
 		records := map[string]map[string]any{}
 		type readResult struct {
-			record map[string]any
-			err    error
+			key     string
+			record  map[string]any
+			err     error
+			corrupt bool // JSON decode failed: skip this task, never fail the list
 		}
 		results := make([]readResult, len(children))
 		var wg sync.WaitGroup
@@ -51,6 +54,7 @@ func (h *ProjectHandler) appendMainTasks(ctx context.Context, tasks []teamTask, 
 			go func(i int, key string) {
 				defer wg.Done()
 				defer func() { <-sem }()
+				results[i].key = key
 				b, err := h.oss.GetObject(ctx, key)
 				if errors.Is(err, os.ErrNotExist) {
 					return
@@ -59,12 +63,21 @@ func (h *ProjectHandler) appendMainTasks(ctx context.Context, tasks []teamTask, 
 					results[i].err = err
 					return
 				}
-				results[i].err = json.Unmarshal(b, &results[i].record)
+				if err := json.Unmarshal(b, &results[i].record); err != nil {
+					results[i].err = err
+					results[i].corrupt = true
+				}
 			}(i, key)
 		}
 		wg.Wait()
 		for _, result := range results {
 			if result.err != nil {
+				if result.corrupt {
+					// One truncated/legacy meta.json must not take down the
+					// whole task list (previously every read failed 503).
+					slog.Warn("task list: skipping corrupt task metadata", "key", result.key, "err", result.err)
+					continue
+				}
 				return nil, fmt.Errorf("read task metadata: %w", result.err)
 			}
 			id := coordinationString(result.record, "task_id")

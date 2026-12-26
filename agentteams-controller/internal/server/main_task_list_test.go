@@ -74,3 +74,30 @@ func TestMainTaskIndexUsesCurrentPlanDependenciesAfterReplacement(t *testing.T) 
 	}
 	t.Fatal("planned execution missing from task index")
 }
+
+func TestMainTaskIndexSkipsCorruptMetadata(t *testing.T) {
+	store := ossfake.NewMemory()
+	putProject(store, "teams/alpha/shared/tasks/main/meta.json", map[string]any{
+		"task_id": "main", "task_kind": "main", "team_id": "alpha", "status": "in_progress",
+		"tasks": []any{map[string]any{"task_id": "good", "status": "assigned"}},
+	})
+	putProject(store, "teams/alpha/shared/tasks/good/meta.json", map[string]any{
+		"task_id": "good", "main_task_id": "main", "status": "assigned",
+	})
+	// A truncated legacy meta.json must be skipped, not fail the whole list.
+	if err := store.PutObject(context.Background(), "teams/alpha/shared/tasks/bad/meta.json", []byte(`{"task_id":"bad",`)); err != nil {
+		t.Fatal(err)
+	}
+	h := &ProjectHandler{oss: store}
+	tasks, err := h.appendMainTasks(context.Background(), nil, []string{"teams/alpha/shared/projects/"}, nil, "")
+	if err != nil {
+		t.Fatalf("corrupt meta must not fail the task index: %v", err)
+	}
+	seen := map[string]bool{}
+	for _, task := range tasks {
+		seen[task.TaskID] = true
+	}
+	if len(tasks) != 2 || !seen["main"] || !seen["good"] || seen["bad"] {
+		t.Fatalf("want main+good only, got %+v", tasks)
+	}
+}

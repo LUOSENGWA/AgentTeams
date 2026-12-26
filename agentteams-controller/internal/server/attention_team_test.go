@@ -111,7 +111,7 @@ func TestGetTeamAttention_AggregatesAndShape(t *testing.T) {
 		"attention": []any{map[string]any{
 			"kind": "approval", "question": "Proceed with deploy?", "attempt": 1,
 			"requestedAt": "2026-11-02T09:00:00Z", "timeoutAt": "2099-01-01T00:00:00Z",
-			"resolved": false, "eventId": "ev_a1",
+			"resolved": false, "eventId": "ev_a1", "submissionId": "sub-team-1",
 			"options": []any{
 				map[string]any{"id": "yes", "label": "Yes", "description": "ship it"},
 				map[string]any{"id": "no", "label": "No"},
@@ -154,6 +154,9 @@ func TestGetTeamAttention_AggregatesAndShape(t *testing.T) {
 	}
 	if row.Overdue || row.Resolved || row.Freeform {
 		t.Fatalf("booleans: overdue=%v resolved=%v freeform=%v", row.Overdue, row.Resolved, row.Freeform)
+	}
+	if row.SubmissionID != "sub-team-1" {
+		t.Fatalf("submissionId passthrough: %q", row.SubmissionID)
 	}
 	if row.ResolvedVia != nil || row.ResolvedBy != nil || row.ResolvedAt != nil || row.Resolution != nil {
 		t.Fatalf("unresolved provenance must be null: %+v", row)

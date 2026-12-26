@@ -72,22 +72,25 @@ type teamAttentionRow struct {
 	// row so (project, eventId) — the identity the docs promise — is
 	// visible to the API/dashboard consumer: two records that differ only
 	// in the stored event id must not serialize identically.
-	EventID     *string                `json:"eventId"`
-	TeamID      string                 `json:"teamId"`
-	ProjectID   string                 `json:"projectId"`
-	Kind        string                 `json:"kind"`
-	Question    string                 `json:"question"`
-	Options     []teamAttentionOption  `json:"options"`
-	RequestedAt string                 `json:"requestedAt"`
-	TimeoutAt   string                 `json:"timeoutAt"`
-	Overdue     bool                   `json:"overdue"`
-	Resolved    bool                   `json:"resolved"`
-	ResolvedVia *string                `json:"resolvedVia"`
-	ResolvedBy  *string                `json:"resolvedBy"`
-	ResolvedAt  *string                `json:"resolvedAt"`
-	Resolution  *string                `json:"resolution"`
-	Freeform    bool                   `json:"freeform"`
-	Notified    *teamAttentionNotified `json:"notified"`
+	EventID   *string `json:"eventId"`
+	TeamID    string  `json:"teamId"`
+	ProjectID string  `json:"projectId"`
+	Kind      string  `json:"kind"`
+	// SubmissionID binds a task-review approval to its immutable submission;
+	// the workbench uses it to route the item to the task-room review card.
+	SubmissionID string                 `json:"submissionId,omitempty"`
+	Question     string                 `json:"question"`
+	Options      []teamAttentionOption  `json:"options"`
+	RequestedAt  string                 `json:"requestedAt"`
+	TimeoutAt    string                 `json:"timeoutAt"`
+	Overdue      bool                   `json:"overdue"`
+	Resolved     bool                   `json:"resolved"`
+	ResolvedVia  *string                `json:"resolvedVia"`
+	ResolvedBy   *string                `json:"resolvedBy"`
+	ResolvedAt   *string                `json:"resolvedAt"`
+	Resolution   *string                `json:"resolution"`
+	Freeform     bool                   `json:"freeform"`
+	Notified     *teamAttentionNotified `json:"notified"`
 	// NMH is the optional machine-readable NMH envelope stored on the
 	// record (TeamHarness request_attention nmh); NMHLock is the task-level
 	// terminal lock marker (task meta nmhLock) on every row of that task.
@@ -400,27 +403,28 @@ func (h *ProjectHandler) readTaskAttentionRows(ctx context.Context, proj teamAtt
 		resolved := m["resolved"] == true
 		overdue := !resolved && attentionOverdue(timeoutAt, now)
 		row := teamAttentionRow{
-			TaskID:      node.TaskID,
-			EventID:     optionalString(m["eventId"]),
-			TeamID:      proj.meta.TeamID,
-			ProjectID:   proj.meta.ProjectID,
-			Kind:        str(m["kind"]),
-			Question:    str(m["question"]),
-			Options:     teamAttentionOptions(m["options"]),
-			RequestedAt: str(m["requestedAt"]),
-			TimeoutAt:   timeoutAt,
-			Overdue:     overdue,
-			Resolved:    resolved,
-			ResolvedVia: optionalString(m["resolvedVia"]),
-			ResolvedBy:  optionalString(m["resolvedBy"]),
-			ResolvedAt:  optionalString(m["resolvedAt"]),
-			Resolution:  optionalString(m["resolution"]),
-			Freeform:    m["freeform"] == true,
-			Notified:    teamAttentionNotifiedFrom(m["notification_log"]),
-			NMH:         attentionNMH(m["nmh"]),
-			NMHLock:     nmhLock,
-			RoomID:      roomID,
-			URL:         "/projects/" + proj.meta.ProjectID + "/tasks/" + node.TaskID,
+			TaskID:       node.TaskID,
+			EventID:      optionalString(m["eventId"]),
+			TeamID:       proj.meta.TeamID,
+			ProjectID:    proj.meta.ProjectID,
+			Kind:         str(m["kind"]),
+			SubmissionID: str(m["submissionId"]),
+			Question:     str(m["question"]),
+			Options:      teamAttentionOptions(m["options"]),
+			RequestedAt:  str(m["requestedAt"]),
+			TimeoutAt:    timeoutAt,
+			Overdue:      overdue,
+			Resolved:     resolved,
+			ResolvedVia:  optionalString(m["resolvedVia"]),
+			ResolvedBy:   optionalString(m["resolvedBy"]),
+			ResolvedAt:   optionalString(m["resolvedAt"]),
+			Resolution:   optionalString(m["resolution"]),
+			Freeform:     m["freeform"] == true,
+			Notified:     teamAttentionNotifiedFrom(m["notification_log"]),
+			NMH:          attentionNMH(m["nmh"]),
+			NMHLock:      nmhLock,
+			RoomID:       roomID,
+			URL:          "/projects/" + proj.meta.ProjectID + "/tasks/" + node.TaskID,
 		}
 		if row.Overdue {
 			h.emitAttentionOverdue(ctx, proj, node.TaskID, m, row)

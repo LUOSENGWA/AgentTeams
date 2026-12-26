@@ -40,19 +40,22 @@ type attentionOption struct {
 }
 
 type attentionItem struct {
-	TaskID      string            `json:"task_id"`
-	TaskTitle   string            `json:"task_title"`
-	TaskStatus  string            `json:"task_status"`
-	RoomID      string            `json:"room_id,omitempty"`
-	Kind        string            `json:"kind"`
-	Question    string            `json:"question"`
-	Attempt     int               `json:"attempt"`
-	RequestedAt string            `json:"requested_at"`
-	Resolved    bool              `json:"resolved"`
-	EventID     string            `json:"event_id,omitempty"`
-	Options     []attentionOption `json:"options,omitempty"`
-	Suggested   string            `json:"suggested,omitempty"`
-	ExpiresAt   string            `json:"expires_at,omitempty"`
+	TaskID     string `json:"task_id"`
+	TaskTitle  string `json:"task_title"`
+	TaskStatus string `json:"task_status"`
+	RoomID     string `json:"room_id,omitempty"`
+	// SubmissionID binds a task-review approval to its immutable submission;
+	// the workbench uses it to route the item to the task-room review card.
+	SubmissionID string            `json:"submissionId,omitempty"`
+	Kind         string            `json:"kind"`
+	Question     string            `json:"question"`
+	Attempt      int               `json:"attempt"`
+	RequestedAt  string            `json:"requested_at"`
+	Resolved     bool              `json:"resolved"`
+	EventID      string            `json:"event_id,omitempty"`
+	Options      []attentionOption `json:"options,omitempty"`
+	Suggested    string            `json:"suggested,omitempty"`
+	ExpiresAt    string            `json:"expires_at,omitempty"`
 	// NMH structured envelope (#NMH): the optional machine-readable Q/A
 	// metadata written by TeamHarness request_attention (kind=nmh_question,
 	// node/index/total/phase). Passed through verbatim — the controller never
@@ -226,21 +229,22 @@ func (h *ProjectHandler) readTaskAttention(ctx context.Context, node projectTask
 				expires = str(m["expiresAt"])
 			}
 			out = append(out, attentionItem{
-				TaskID:      node.TaskID,
-				TaskTitle:   title,
-				TaskStatus:  status,
-				RoomID:      roomID,
-				Kind:        str(m["kind"]),
-				Question:    str(m["question"]),
-				Attempt:     intFromAny(m["attempt"]),
-				RequestedAt: str(m["requestedAt"]),
-				Resolved:    m["resolved"] == true,
-				EventID:     str(m["eventId"]),
-				Options:     attentionOptions(m["options"]),
-				Suggested:   str(m["suggested"]),
-				ExpiresAt:   expires,
-				NMH:         attentionNMH(m["nmh"]),
-				NMHLock:     nmhLock,
+				TaskID:       node.TaskID,
+				TaskTitle:    title,
+				TaskStatus:   status,
+				RoomID:       roomID,
+				SubmissionID: str(m["submissionId"]),
+				Kind:         str(m["kind"]),
+				Question:     str(m["question"]),
+				Attempt:      intFromAny(m["attempt"]),
+				RequestedAt:  str(m["requestedAt"]),
+				Resolved:     m["resolved"] == true,
+				EventID:      str(m["eventId"]),
+				Options:      attentionOptions(m["options"]),
+				Suggested:    str(m["suggested"]),
+				ExpiresAt:    expires,
+				NMH:          attentionNMH(m["nmh"]),
+				NMHLock:      nmhLock,
 			})
 		}
 		return out

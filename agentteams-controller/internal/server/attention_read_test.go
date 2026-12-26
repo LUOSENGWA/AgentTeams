@@ -369,3 +369,38 @@ func TestGetProjectAttention_RoomIDPassthrough(t *testing.T) {
 		t.Fatalf("t3 wire must omit room_id (omitempty): %v", wire["t3"])
 	}
 }
+
+func TestGetProjectAttention_SubmissionIDPassthrough(t *testing.T) {
+	store, h := seedAttentionProject(t)
+	putProject(store, "teams/alpha-team/shared/tasks/t1/meta.json", map[string]any{
+		"task_id": "t1", "project_id": "p1", "title": "Task One", "status": "submitted",
+		"attention": []any{
+			map[string]any{
+				"kind": "approval", "question": "Approve submission?", "attempt": 1,
+				"requestedAt": "2026-12-26T00:00:00Z", "resolved": false,
+				"submissionId": "sub-123",
+			},
+			map[string]any{
+				"kind": "decision", "question": "No submission binding", "attempt": 1,
+				"requestedAt": "2026-12-26T00:00:00Z", "resolved": false,
+			},
+		},
+	})
+	rec := getAttention(t, h, "p1", "")
+	resp := decodeAttention(t, rec)
+	if resp.Count != 2 || resp.Items[0].SubmissionID != "sub-123" || resp.Items[1].SubmissionID != "" {
+		t.Fatalf("submissionId passthrough: %+v", resp.Items)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+		t.Fatalf("wire decode: %v", err)
+	}
+	items := raw["items"].([]any)
+	first := items[0].(map[string]any)
+	if first["submissionId"] != "sub-123" {
+		t.Fatalf("wire submissionId missing: %v", first)
+	}
+	if _, present := items[1].(map[string]any)["submissionId"]; present {
+		t.Fatalf("absent submissionId must be omitted: %v", items[1])
+	}
+}
