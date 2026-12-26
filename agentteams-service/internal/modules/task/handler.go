@@ -1213,6 +1213,7 @@ func (h *Handler) getWorkflow(w http.ResponseWriter, r *http.Request) {
 	}
 	out := map[string]any{
 		"instance_id": view.InstanceID, "status": view.Status, "version": view.Version, "nodes": nodes, "edges": edges,
+		"template_id": view.TemplateID, "template_version": view.TemplateVersion,
 	}
 	if view.Values != nil {
 		// F1: the project-level fields plus the five-tuple exactly as the

@@ -19,9 +19,9 @@ func TestGetProjectWorkflowExposesVersion(t *testing.T) {
 	defer db.Close()
 	s := &Store{DB: db}
 
-	mock.ExpectQuery("SELECT instance_id, status, version FROM workflow_instances").
+	mock.ExpectQuery("SELECT instance_id, status, version, COALESCE\\(template_id, ''\\), COALESCE\\(template_version, 0\\) FROM workflow_instances").
 		WithArgs("p1").
-		WillReturnRows(sqlmock.NewRows([]string{"instance_id", "status", "version"}).AddRow("inst-1", "active", int64(7)))
+		WillReturnRows(sqlmock.NewRows([]string{"instance_id", "status", "version", "template_id", "template_version"}).AddRow("inst-1", "active", int64(7), "tpl-1", int64(3)))
 	mock.ExpectQuery("FROM workflow_nodes").
 		WithArgs("inst-1").
 		WillReturnRows(sqlmock.NewRows([]string{"node_key", "title", "status", "task_id", "config_json", "node_type", "child_instance_id"}).
@@ -43,6 +43,9 @@ func TestGetProjectWorkflowExposesVersion(t *testing.T) {
 	}
 	if view.Version != 7 {
 		t.Fatalf("version = %d, want 7", view.Version)
+	}
+	if view.TemplateID != "tpl-1" || view.TemplateVersion != 3 {
+		t.Fatalf("template pin = %q/%d, want tpl-1/3", view.TemplateID, view.TemplateVersion)
 	}
 	if view.InstanceID != "inst-1" || view.Status != "active" {
 		t.Fatalf("view = %+v, want inst-1/active", view)
@@ -75,7 +78,7 @@ func TestGetProjectWorkflowNotFound(t *testing.T) {
 	}
 	defer db.Close()
 	s := &Store{DB: db}
-	mock.ExpectQuery("SELECT instance_id, status, version FROM workflow_instances").
+	mock.ExpectQuery("SELECT instance_id, status, version, COALESCE\\(template_id, ''\\), COALESCE\\(template_version, 0\\) FROM workflow_instances").
 		WithArgs("nope").
 		WillReturnError(sql.ErrNoRows)
 	if _, err := s.GetProjectWorkflow(context.Background(), "nope"); err != ErrNotFound {

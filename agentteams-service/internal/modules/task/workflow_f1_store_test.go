@@ -90,9 +90,9 @@ func TestGetProjectWorkflowForTeam(t *testing.T) {
 		mock.ExpectQuery("FROM workflow_instances wi JOIN projects").
 			WithArgs("p1").
 			WillReturnRows(sqlmock.NewRows([]string{"instance_id", "owner"}).AddRow("inst-1", "team-a"))
-		mock.ExpectQuery("SELECT status, version FROM workflow_instances").
+		mock.ExpectQuery("SELECT status, version, COALESCE\\(template_id, ''\\), COALESCE\\(template_version, 0\\) FROM workflow_instances").
 			WithArgs("inst-1").
-			WillReturnRows(sqlmock.NewRows([]string{"status", "version"}).AddRow("active", int64(1)))
+			WillReturnRows(sqlmock.NewRows([]string{"status", "version", "template_id", "template_version"}).AddRow("active", int64(1), "tpl-9", int64(2)))
 		mock.ExpectQuery("FROM workflow_nodes").
 			WithArgs("inst-1").
 			WillReturnRows(sqlmock.NewRows([]string{"node_key", "title", "status", "task_id", "config_json", "node_type", "child_instance_id"}))

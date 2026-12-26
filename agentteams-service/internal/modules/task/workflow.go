@@ -215,6 +215,10 @@ type WorkflowView struct {
 	// service-backed readers can anchor consistency checks the same
 	// way the legacy meta path anchors on the object ETag.
 	Version int64
+	// TemplateID/TemplateVersion pin the template version this
+	// instance was instantiated from (empty/0 when not template-bound).
+	TemplateID      string
+	TemplateVersion int64
 
 	// F1: the project-level fields the five-tuple projection reports
 	// (the file-mode top-level response fields).
@@ -259,7 +263,7 @@ type WorkflowEdge struct {
 // ProjectWorkflowView from the node facts, project row and loop row).
 func (s *Store) GetProjectWorkflow(ctx context.Context, projectUID string) (*WorkflowView, error) {
 	view := &WorkflowView{}
-	err := s.DB.QueryRowContext(ctx, "SELECT instance_id, status, version FROM workflow_instances WHERE project_uid = ? AND scope = 'project' AND instance_key = 'default'", projectUID).Scan(&view.InstanceID, &view.Status, &view.Version)
+	err := s.DB.QueryRowContext(ctx, "SELECT instance_id, status, version, COALESCE(template_id, ''), COALESCE(template_version, 0) FROM workflow_instances WHERE project_uid = ? AND scope = 'project' AND instance_key = 'default'", projectUID).Scan(&view.InstanceID, &view.Status, &view.Version, &view.TemplateID, &view.TemplateVersion)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -281,7 +285,7 @@ func (s *Store) GetProjectWorkflowForTeam(ctx context.Context, projectUID, teamU
 		return nil, err
 	}
 	view := &WorkflowView{InstanceID: instanceID}
-	if err := s.DB.QueryRowContext(ctx, "SELECT status, version FROM workflow_instances WHERE instance_id = ?", instanceID).Scan(&view.Status, &view.Version); err != nil {
+	if err := s.DB.QueryRowContext(ctx, "SELECT status, version, COALESCE(template_id, ''), COALESCE(template_version, 0) FROM workflow_instances WHERE instance_id = ?", instanceID).Scan(&view.Status, &view.Version, &view.TemplateID, &view.TemplateVersion); err != nil {
 		return nil, fmt.Errorf("task: get team workflow instance: %w", err)
 	}
 	return s.readProjectWorkflow(ctx, projectUID, view)
