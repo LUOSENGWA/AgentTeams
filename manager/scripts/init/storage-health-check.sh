@@ -4,7 +4,9 @@
 # Checks (no writes, no state changes):
 #   1. Source reachability: `mc admin info` on the source alias.
 #   2. Destination reachability: `mc admin info` on the destination alias.
-#   3. Capacity: `mc du` on each configured bucket (report only).
+#   3. Capacity: `mc du` on each configured bucket (report only);
+#      when CAPACITY_BUDGET_BYTES is set, warn (not red) at
+#      CAPACITY_WARN_PCT (default 80) of the budget.
 #   4. IAM drift hint: list users on both aliases; report counts only
 #      (no policy comparison — that needs the migration baseline).
 #   5. RustFS readiness: GET $DST_ENDPOINT/health/ready when curl exists
@@ -55,13 +57,38 @@ check "source reachable (mc admin info)" mc admin info health-src
 check "destination reachable (mc admin info)" mc admin info health-dst
 
 echo "--- capacity (mc du, report only) ---"
+# Watermark: only when CAPACITY_BUDGET_BYTES is set (operator budget);
+# warn (not red) at CAPACITY_WARN_PCT of the budget. Unset = report only.
+CAPACITY_WARN_PCT="${CAPACITY_WARN_PCT:-80}"
+size_to_bytes() { # human size -> bytes (python3; empty on parse failure)
+    command -v python3 >/dev/null 2>&1 || return 0
+    python3 -c '
+import sys
+s = sys.argv[1].strip().split()
+if len(s) != 2: sys.exit(0)
+n = float(s[0]); u = s[1].upper()
+mult = {"B": 1, "KB": 10**3, "MB": 10**6, "GB": 10**9, "TB": 10**12,
+        "KIB": 1024, "MIB": 1024**2, "GIB": 1024**3, "TIB": 1024**4}
+print(int(n * mult.get(u, 0)))' "$1" 2>/dev/null || true
+}
+watermark_check() { # <label> <du output>
+    [ -n "${CAPACITY_BUDGET_BYTES:-}" ] || return 0
+    local bytes
+    bytes="$(size_to_bytes "$2")"
+    [ -n "$bytes" ] || return 0
+    if [ "$bytes" -ge $((CAPACITY_BUDGET_BYTES * CAPACITY_WARN_PCT / 100)) ]; then
+        echo "WARN: $1 capacity ${bytes}B >= ${CAPACITY_WARN_PCT}% of budget ${CAPACITY_BUDGET_BYTES}B"
+    fi
+}
 if du_src="$(mc du "health-src/$SRC_BUCKET" 2>&1)"; then
     echo "source $SRC_BUCKET: $du_src"
+    watermark_check "source $SRC_BUCKET" "$du_src"
 else
     echo "RED: source mc du failed" >&2; RED=1
 fi
 if du_dst="$(mc du "health-dst/$DST_BUCKET" 2>&1)"; then
     echo "destination $DST_BUCKET: $du_dst"
+    watermark_check "destination $DST_BUCKET" "$du_dst"
 else
     echo "RED: destination mc du failed" >&2; RED=1
 fi

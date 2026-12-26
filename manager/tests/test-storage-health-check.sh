@@ -72,6 +72,12 @@ if [ $rc -eq 4 ]; then pass "arguments rejected"; else fail "arguments rejected"
 export STUB_ADMIN_FAIL=1; out=$(run_check 2>&1); rc=$?; unset STUB_ADMIN_FAIL
 if [ $rc -eq 2 ] && echo "$out" | grep -q 'RED'; then pass "admin info failure is red"; else fail "admin info failure is red" "exit 2 + RED" "rc=$rc out=$out"; fi
 
+out=$(CAPACITY_BUDGET_BYTES=1610612736 CAPACITY_WARN_PCT=80 run_check 2>&1); rc=$?
+if [ $rc -eq 0 ] && echo "$out" | grep -q 'WARN: source agentteams-storage capacity'; then pass "capacity watermark warns at budget"; else fail "capacity watermark warns" "exit 0 + WARN" "rc=$rc out=$out"; fi
+
+out=$(CAPACITY_BUDGET_BYTES=2147483648 CAPACITY_WARN_PCT=80 run_check 2>&1); rc=$?
+if [ $rc -eq 0 ] && ! echo "$out" | grep -q 'WARN: source'; then pass "below watermark stays quiet"; else fail "below watermark quiet" "exit 0, no WARN" "rc=$rc out=$out"; fi
+
 out=$(STUB_POLICY_DRIFT=1 run_check 2>&1); rc=$?
 if [ $rc -eq 0 ] && echo "$out" | grep -q 'IAM policy sets differ'; then pass "policy set drift warns (not red)"; else fail "policy set drift warns" "exit 0 + policy sets differ" "rc=$rc out=$out"; fi
 
