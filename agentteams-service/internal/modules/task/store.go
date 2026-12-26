@@ -1261,6 +1261,45 @@ func (s *Store) Artifacts(ctx context.Context, id string) ([]Artifact, error) {
 // task-scope rows carried by project_uid plus project-scope rows
 // (scope_kind='project', scope_id=project_uid). The caller resolves the
 // project ref and enforces the project read ACL before calling this.
+// ArtifactsForProjects returns the newest-first, offset-paginated artifact
+// page across the given project UIDs (project_uid or project-scope rows).
+// An empty UID set returns an empty page (caller visibility resolved by
+// the handler via ListProjectsForCaller).
+func (s *Store) ArtifactsForProjects(ctx context.Context, projectUIDs []string, limit, offset int) ([]Artifact, error) {
+	limit = NormalizeListLimit(limit)
+	if offset < 0 {
+		offset = 0
+	}
+	if len(projectUIDs) == 0 {
+		return []Artifact{}, nil
+	}
+	ph := sqlPlaceholders(len(projectUIDs))
+	args := make([]any, 0, 2*len(projectUIDs)+2)
+	for _, uid := range projectUIDs {
+		args = append(args, uid)
+	}
+	for _, uid := range projectUIDs {
+		args = append(args, uid)
+	}
+	args = append(args, limit, offset)
+	rows, err := s.DB.QueryContext(ctx,
+		"SELECT "+artifactColumns+" FROM task_artifacts WHERE project_uid IN ("+ph+") OR (scope_kind = 'project' AND scope_id IN ("+ph+")) ORDER BY created_at DESC, artifact_id DESC LIMIT ? OFFSET ?",
+		args...)
+	if err != nil {
+		return nil, fmt.Errorf("task: global artifacts: %w", err)
+	}
+	defer rows.Close()
+	out := make([]Artifact, 0, limit)
+	for rows.Next() {
+		a, err := scanArtifact(rows)
+		if err != nil {
+			return nil, fmt.Errorf("task: global artifacts scan: %w", err)
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) ArtifactsByProject(ctx context.Context, projectUID string, limit, offset int) ([]Artifact, error) {
 	limit = NormalizeListLimit(limit)
 	if offset < 0 {

@@ -52,6 +52,7 @@ var Routes = []Route{
 	{Method: "GET", Pattern: "/internal/v1/projects/{uid}/events"},
 	// R3 artifact registry: project-scope + task-scope declarations.
 	{Method: "GET", Pattern: "/internal/v1/projects/{uid}/artifacts"},
+	{Method: "GET", Pattern: "/internal/v1/artifacts"},
 	// C① new feature: project lifecycle history (service-plane snapshots).
 	{Method: "GET", Pattern: "/internal/v1/projects/{uid}/history"},
 	// generic CAS commit of the project meta document.

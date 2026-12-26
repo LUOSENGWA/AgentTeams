@@ -1,6 +1,7 @@
 package task
 
 import (
+	"time"
 	"context"
 	"database/sql"
 	"testing"
@@ -106,6 +107,35 @@ func TestListWorkflowTemplateVersions(t *testing.T) {
 		t.Fatalf("ListWorkflowTemplateVersions: %v", err)
 	}
 	if len(list) != 2 || list[0].Version != 1 || list[0].Status != "published" || list[0].PublishedAt != "2026-12-20T00:00:00Z" || list[1].Version != 2 || list[1].Status != "draft" || list[1].PublishedAt != "" {
+		t.Fatalf("list = %+v", list)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet expectations: %v", err)
+	}
+}
+
+func TestArtifactsForProjectsEmptyAndQuery(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New: %v", err)
+	}
+	defer db.Close()
+	s := &Store{DB: db}
+	// Empty UID set: no query, empty page.
+	list, err := s.ArtifactsForProjects(context.Background(), nil, 0, 0)
+	if err != nil || len(list) != 0 {
+		t.Fatalf("empty set: list=%v err=%v", list, err)
+	}
+	// Two UIDs: IN placeholders duplicated (project_uid + scope_id), then limit/offset.
+	mock.ExpectQuery("SELECT .+ FROM task_artifacts WHERE project_uid IN \\(\\?,\\?\\) OR \\(scope_kind = 'project' AND scope_id IN \\(\\?,\\?\\)\\) ORDER BY created_at DESC, artifact_id DESC LIMIT \\? OFFSET \\?").
+		WithArgs("p1", "p2", "p1", "p2", 50, 0).
+		WillReturnRows(sqlmock.NewRows([]string{"artifact_id", "name", "object_key", "provider", "bucket", "version_id", "etag", "snapshot_id", "size", "version", "sha256", "created_at", "task_id", "project_uid", "content_type", "source", "scope_kind", "scope_id", "kind", "state", "content_ref_json", "provenance_json", "declared_flag"}).
+			AddRow("a1", "doc", "shared/doc.md", "", "", "", "", "", int64(10), int64(1), "", time.Date(2026, 12, 26, 0, 0, 0, 0, time.UTC), "", "p1", "", "", "project", "p1", "file", "active", "", "", int64(0)))
+	list, err = s.ArtifactsForProjects(context.Background(), []string{"p1", "p2"}, 0, 0)
+	if err != nil {
+		t.Fatalf("ArtifactsForProjects: %v", err)
+	}
+	if len(list) != 1 || list[0].ArtifactID != "a1" || list[0].ScopeID != "p1" {
 		t.Fatalf("list = %+v", list)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {

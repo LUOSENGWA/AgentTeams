@@ -27,6 +27,53 @@ type projectArtifactsResponse struct {
 	NextOffset *int       `json:"next_offset,omitempty"`
 }
 
+// listArtifactsGlobal serves the global artifact registry read face:
+// GET /artifacts — newest-first, offset-paginated across every project
+// visible to the caller (ListProjectsForCaller). Non-visible projects
+// contribute nothing; no per-row ACL needed beyond project visibility.
+func (h *Handler) listArtifactsGlobal(w http.ResponseWriter, r *http.Request) {
+	limit := 0
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		n, perr := strconv.Atoi(raw)
+		if perr != nil || n < 1 {
+			writeTaskError(w, invalidRequest("task: limit must be a positive integer"))
+			return
+		}
+		limit = n
+	}
+	offset := 0
+	if raw := strings.TrimSpace(r.URL.Query().Get("offset")); raw != "" {
+		n, perr := strconv.Atoi(raw)
+		if perr != nil || n < 0 {
+			writeTaskError(w, invalidRequest("offset must be a non-negative integer"))
+			return
+		}
+		offset = n
+	}
+	projects, err := h.Store.ListProjectsForCaller(r.Context(), CallerFromRequest(r), "", "", "", 200)
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	uids := make([]string, 0, len(projects))
+	for _, p := range projects {
+		if p != nil && p.UID != "" {
+			uids = append(uids, p.UID)
+		}
+	}
+	list, err := h.Store.ArtifactsForProjects(r.Context(), uids, limit, offset)
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	body := map[string]any{"artifacts": list}
+	if len(list) == NormalizeListLimit(limit) {
+		next := offset + len(list)
+		body["next_offset"] = next
+	}
+	writeJSON(w, http.StatusOK, body)
+}
+
 func (h *Handler) getProjectArtifacts(w http.ResponseWriter, r *http.Request) {
 	ref := strings.TrimSpace(r.PathValue("uid"))
 	if ref == "" {
