@@ -56,6 +56,7 @@ func (h *Handler) RegisterAt(m *http.ServeMux, prefix string) {
 	add("GET "+prefix+"/workflows/templates", h.listTemplates)
 	add("GET "+prefix+"/workflows/templates/{tid}/versions/{v}", h.getTemplateVersion)
 	add("GET "+prefix+"/templates/{tid}/versions", h.listTemplateVersions)
+	add("GET "+prefix+"/templates/{tid}/versions/{v}/diff", h.diffTemplateVersion)
 	add("POST "+prefix+"/workflows/templates/{tid}/publish", h.publishTemplate)
 	add("POST "+prefix+"/workflows/{uid}/instantiate", h.instantiateWorkflow)
 	add("POST "+prefix+"/workflows/{uid}/upgrade-template", h.upgradeTemplate)
@@ -1446,6 +1447,78 @@ func (h *Handler) listTemplateVersions(w http.ResponseWriter, r *http.Request) {
 		out = append(out, entry)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"template_id": tid, "versions": out})
+}
+
+// diffTemplateVersion serves the structural diff between two immutable
+// versions of a template: GET /templates/{tid}/versions/{v}/diff?against=<n>
+// diffs version {v} (from) against version <n> (to). Same read
+// authorization as getTemplateVersion.
+func (h *Handler) diffTemplateVersion(w http.ResponseWriter, r *http.Request) {
+	tid := r.PathValue("tid")
+	from := 0
+	if s := r.PathValue("v"); s != "" {
+		n, err := strconv.Atoi(s)
+		if err != nil || n < 0 {
+			writeTaskError(w, invalidRequest("task: template version must be a non-negative integer"))
+			return
+		}
+		from = n
+	}
+	toRaw := strings.TrimSpace(r.URL.Query().Get("against"))
+	if toRaw == "" {
+		writeTaskError(w, invalidRequest("task: against is required"))
+		return
+	}
+	to, err := strconv.Atoi(toRaw)
+	if err != nil || to < 0 {
+		writeTaskError(w, invalidRequest("task: against must be a non-negative integer"))
+		return
+	}
+	caller := CallerFromRequest(r)
+	if !caller.IsAdmin() {
+		hdr, err := h.Store.GetWorkflowTemplateHeader(r.Context(), tid)
+		if err != nil {
+			writeTaskError(w, err)
+			return
+		}
+		if err := h.authorizeTemplateRead(r.Context(), caller, hdr.Scope, hdr.OwnerTeamUID, hdr.OwnerProjectUID); err != nil {
+			writeTaskError(w, err)
+			return
+		}
+	}
+	fromTpl, err := h.Store.GetWorkflowTemplate(r.Context(), tid, from)
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	toTpl, err := h.Store.GetWorkflowTemplate(r.Context(), tid, to)
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	fromGraph, err := parseTemplateDefinition(fromTpl.Definition)
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	toGraph, err := parseTemplateDefinition(toTpl.Definition)
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	d := diffTemplateGraphs(fromGraph, toGraph)
+	body := map[string]any{
+		"template_id":  tid,
+		"from_version": fromTpl.Version,
+		"to_version":   toTpl.Version,
+	}
+	for k, v := range map[string]any{
+		"nodes_added": d.NodesAdded, "nodes_removed": d.NodesRemoved, "nodes_changed": d.NodesChanged,
+		"edges_added": d.EdgesAdded, "edges_removed": d.EdgesRemoved, "edges_changed": d.EdgesChanged,
+	} {
+		body[k] = v
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 func (h *Handler) getTemplateVersion(w http.ResponseWriter, r *http.Request) {

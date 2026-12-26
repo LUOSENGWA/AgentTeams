@@ -1827,6 +1827,36 @@
    ]
   },
   {
+   "name": "workflow.template.version.diff",
+   "group": "workflows",
+   "method": "GET",
+   "path": "/api/v1/templates/{tid}/versions/{v}/diff",
+   "action": "get",
+   "kind": "workflow",
+   "audit": false,
+   "description": "Structural diff between two immutable template versions (from {v} to ?against=)",
+   "params": [
+    {
+     "name": "tid",
+     "in": "path",
+     "required": true,
+     "description": "Template id"
+    },
+    {
+     "name": "v",
+     "in": "path",
+     "required": true,
+     "description": "From version"
+    },
+    {
+     "name": "against",
+     "in": "query",
+     "required": true,
+     "description": "To version"
+    }
+   ]
+  },
+  {
    "name": "artifacts.list",
    "group": "artifacts",
    "method": "GET",
