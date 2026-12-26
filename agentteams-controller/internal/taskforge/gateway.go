@@ -53,6 +53,7 @@ var queryWhitelist = map[string]bool{
 	"assignee_id": true, "parent_task_id": true, "main_task_id": true,
 	"task_kind": true, "team_id": true,
 	"roots_only": true, "task_id": true, "team_uid": true, "recursive": true,
+	"against": true, // template version diff target (T-59)
 	"include_depends": true,
 	"group":           true, "depth": true, "kinds": true, "path": true, "q": true, "mode": true,
 	"tasks": true, "caller_team_uid": true, "cursor": true,
@@ -233,6 +234,10 @@ func (g *Gateway) Handler() http.Handler {
 	// workflow/workstream surface (89-op catalog parity). The service
 	// enforces the project ACL and team partition end to end; the controller
 	// gate stays team-level.
+	// T-59 workflow template versions: list, structural diff, restore-draft.
+	mux.HandleFunc("GET /api/v1/templates/{id}/versions", g.forward("GET", "/internal/v1/templates/%s/versions"))
+	mux.HandleFunc("GET /api/v1/templates/{id}/versions/{v}/diff", g.forward("GET", "/internal/v1/templates/%s/versions/%s/diff"))
+	mux.HandleFunc("POST /api/v1/templates/{id}/versions/{v}/restore-draft", g.forward("POST", "/internal/v1/templates/%s/versions/%s/restore-draft"))
 	mux.HandleFunc("GET /api/v1/workflows/{id}", g.forward("GET", "/internal/v1/workflows/%s"))
 	mux.HandleFunc("GET /api/v1/workflows/{id}/events", g.forward("GET", "/internal/v1/workflows/%s/events"))
 	mux.HandleFunc("GET /api/v1/workflows/{id}/workstreams", g.forward("GET", "/internal/v1/workflows/%s/workstreams"))
