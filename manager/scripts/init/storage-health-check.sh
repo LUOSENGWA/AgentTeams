@@ -66,7 +66,15 @@ else
     echo "RED: destination mc du failed" >&2; RED=1
 fi
 
-echo "--- IAM drift hint (counts only) ---"
+echo "--- IAM drift hint (counts + policy sets) ---"
+policy_list() {
+    mc admin policy list "$1" 2>/dev/null | sort || true
+}
+src_policies="$(policy_list health-src)"
+dst_policies="$(policy_list health-dst)"
+if [ -n "$src_policies" ] && [ -n "$dst_policies" ] && [ "$src_policies" != "$dst_policies" ]; then
+    echo "WARN: IAM policy sets differ (source=$(echo "$src_policies" | grep -c .) destination=$(echo "$dst_policies" | grep -c .)); compare against the IAM snapshot before cutover"
+fi
 src_users="$(mc admin user list health-src 2>/dev/null | grep -c . || true)"
 dst_users="$(mc admin user list health-dst 2>/dev/null | grep -c . || true)"
 echo "source users: $src_users; destination users: $dst_users"

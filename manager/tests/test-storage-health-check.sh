@@ -32,6 +32,14 @@ case "$1" in
       for _ in $(seq 1 "${STUB_USER_COUNT:-3}"); do echo "user$RANDOM"; done
       exit 0
     fi
+    if [ "$2" = "policy" ] && [ "$3" = "list" ]; then
+      if [ "$4" = "health-dst" ] && [ -n "${STUB_POLICY_DRIFT:-}" ]; then
+        printf 'worker-a\n'
+      else
+        printf 'worker-a\nworker-b\n'
+      fi
+      exit 0
+    fi
     exit 0 ;;
   du) echo "1.5 GiB"; exit 0 ;;
 esac
@@ -63,6 +71,9 @@ if [ $rc -eq 4 ]; then pass "arguments rejected"; else fail "arguments rejected"
 
 export STUB_ADMIN_FAIL=1; out=$(run_check 2>&1); rc=$?; unset STUB_ADMIN_FAIL
 if [ $rc -eq 2 ] && echo "$out" | grep -q 'RED'; then pass "admin info failure is red"; else fail "admin info failure is red" "exit 2 + RED" "rc=$rc out=$out"; fi
+
+out=$(STUB_POLICY_DRIFT=1 run_check 2>&1); rc=$?
+if [ $rc -eq 0 ] && echo "$out" | grep -q 'IAM policy sets differ'; then pass "policy set drift warns (not red)"; else fail "policy set drift warns" "exit 0 + policy sets differ" "rc=$rc out=$out"; fi
 
 echo
 echo "storage-health-check tests: PASS=${PASS} FAIL=${FAIL}"
