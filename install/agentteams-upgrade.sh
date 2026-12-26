@@ -546,8 +546,24 @@ unsupported_boundary() {
     [ -n "${v}" ] && out="${out}dns_options "
     v="$(inspect_fmt '{{range .HostConfig.DnsSearch}}{{println .}}{{end}}' "${ctr}")"
     [ -n "${v}" ] && out="${out}dns_search "
+    # A log driver equal to the daemon default (e.g. local on Docker Desktop)
+    # is recreated with the default when no explicit log options are set, so it
+    # is preserved in effect. Only an explicit non-default driver (or options
+    # that would be dropped) is refused. Probe the daemon once per call.
     v="$(inspect_fmt '{{.HostConfig.LogConfig.Type}}' "${ctr}")"
-    case "${v}" in ''|json-file|none) : ;; *) out="${out}log_config " ;; esac
+    local log_opts default_log_driver
+    log_opts="$(inspect_fmt '{{range $k, $v := .HostConfig.LogConfig.Config}}{{printf "%s=%s\n" $k $v}}{{end}}' "${ctr}")"
+    default_log_driver="$("${DOCKER_CMD}" info --format '{{.LoggingDriver}}' 2>/dev/null | head -n 1 | tr -d '\r')"
+    case "${v}" in
+        ''|json-file|none) : ;;
+        *)
+            if [ -z "${log_opts}" ] && [ -n "${default_log_driver}" ] && [ "${v}" = "${default_log_driver}" ]; then
+                :
+            else
+                out="${out}log_config "
+            fi
+            ;;
+    esac
     v="$(inspect_fmt '{{.HostConfig.OomScoreAdj}}' "${ctr}")"
     case "${v}" in ''|0) : ;; *) out="${out}oom_score_adj " ;; esac
     v="$(inspect_fmt '{{.HostConfig.Runtime}}' "${ctr}")"
@@ -1193,6 +1209,18 @@ build_run_args() {
     net="$(inspect_fmt '{{.HostConfig.NetworkMode}}' "${CONTROLLER_NAME}")"
     restart="$(inspect_fmt '{{.HostConfig.RestartPolicy.Name}}' "${CONTROLLER_NAME}")"
     [ -n "${net}" ] && RUN_ARGS+=(--network "${net}")
+    # Preserve user-defined network aliases (e.g. matrix-local.agentteams.io),
+    # which docker does not carry over when a container is recreated. Built-in
+    # network modes and container: joins do not support --network-alias.
+    case "${net}" in
+        ''|bridge|host|none|default|container:*) : ;;
+        *)
+            local alias
+            while IFS= read -r alias; do
+                [ -n "${alias}" ] && RUN_ARGS+=(--network-alias "${alias}")
+            done < <(inspect_fmt '{{range $k, $v := .NetworkSettings.Networks}}{{if eq $k "'"${net}"'"}}{{range $v.Aliases}}{{println .}}{{end}}{{end}}{{end}}' "${CONTROLLER_NAME}")
+            ;;
+    esac
     [ -n "${restart}" ] && RUN_ARGS+=(--restart "${restart}")
     if [ -n "${EFFECTIVE_ENV_FILE}" ] && { [ -f "${EFFECTIVE_ENV_FILE}" ] || [ "${ENV_FROM_CONTAINER}" = "1" ]; }; then
         RUN_ARGS+=(--env-file "${EFFECTIVE_ENV_FILE}")

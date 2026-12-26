@@ -53,6 +53,15 @@ shm_value() {
 }
 case "$1" in
     info)
+        case "$*" in
+            *LoggingDriver*)
+                case "${STUB_SCENARIO:-ok}" in
+                    log_local) echo local ;;
+                    log_syslog) echo json-file ;;
+                    *) echo "" ;;
+                esac
+                ;;
+        esac
         exit 0
         ;;
     image)
@@ -165,6 +174,14 @@ case "$1" in
             *"json .Config.Entrypoint"*) echo '["/entrypoint.sh"]' ;;
             *Config.Entrypoint*) echo "/entrypoint.sh" ;;
             *Config.Cmd*) printf 'arg1\n' ;;
+            *"NetworkSettings.Networks"*) printf 'matrix-local.agentteams.io\nfs-local.agentteams.io\n' ;;
+            *LogConfig.Type*)
+                case "${STUB_SCENARIO:-ok}" in
+                    log_local) echo local ;;
+                    log_syslog) echo syslog ;;
+                    *) echo json-file ;;
+                esac
+                ;;
             *NetworkMode*) echo "agentteams-net" ;;
             *RestartPolicy.Name*) echo "unless-stopped" ;;
             *"len .Config.Env"*) echo 2 ;;
@@ -526,6 +543,8 @@ assert_eq "${RC}" "0" "controller dry rc"
 assert_not_contains '^run ' "${REC}" "controller dry no run"
 assert_not_contains '^rename ' "${REC}" "controller dry no rename"
 assert_contains '--entrypoint /entrypoint.sh' "${OUT}" "controller dry entrypoint"
+assert_contains_fixed '--network-alias matrix-local.agentteams.io' "${OUT}" "controller dry network alias 1"
+assert_contains_fixed '--network-alias fs-local.agentteams.io' "${OUT}" "controller dry network alias 2"
 
 # 7. controller health failure: auto rollback
 run_case health_fail controller --yes --controller-image example/controller:new --env-file "${ENV_FILE}" --backup-dir "${TMP}/b7" --state-file "${TMP}/b7/state.json" --timeout 4
@@ -675,6 +694,15 @@ assert_contains_fixed '-p [::]:18080:8080/tcp ' "${REC}.create" "dual-stack IPv6
 assert_contains_fixed '-p [::]:19090:9090/tcp ' "${REC}.create" "IPv6-only wildcard preserved"
 assert_contains_fixed '-p [::1]:19000:9000/tcp ' "${REC}.create" "IPv6 loopback bracketed"
 assert_contains_fixed '-p 127.0.0.1::9001/tcp ' "${REC}.create" "empty host port keeps explicit address"
+
+# 7.21 Docker Desktop's default log driver (local) with no options must not
+# block the upgrade; an explicit non-default driver still fails closed.
+run_case log_local controller --dry-run --controller-image example/controller:new --env-file "${ENV_FILE}" --backup-dir "${TMP}/loglocal"
+assert_eq "${RC}" "0" "local log driver dry rc"
+assert_not_contains 'log_config' "${OUT}" "local default log driver accepted"
+run_case log_syslog controller --dry-run --controller-image example/controller:new --env-file "${ENV_FILE}" --backup-dir "${TMP}/logsyslog"
+assert_eq "${RC}" "3" "syslog log driver dry rc"
+assert_contains 'log_config' "${OUT}" "non-default log driver refused"
 
 # Plugin warnings must stay out of the numeric result in normal (non-JSON) mode.
 plugin_result="$(bash -c 'upgrade_script="$1"; set --; export AGENTTEAMS_UPGRADE_FUNCTIONS_ONLY=1; source "${upgrade_script}"; higress_plugin_check' bash "${UPGRADE}" 2> "${TMP}/plugin.err")"

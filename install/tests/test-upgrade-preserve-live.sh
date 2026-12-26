@@ -27,14 +27,18 @@ fi
 TMP="$(mktemp -d)"
 FA="atc-boundary-a-$$"
 FB="atc-boundary-b-$$"
+FD="atc-boundary-d-$$"
+NET_D="atc-boundary-net-$$"
 VOL_A="atc-boundary-vol-a-$$"
 VOL_B="atc-boundary-vol-b-$$"
+VOL_D="atc-boundary-vol-d-$$"
 cleanup() {
     local n
-    for n in $(docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E "^(${FA}|${FB}|${FC})" || true); do
+    for n in $(docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E "^(${FA}|${FB}|${FC}|${FD})" || true); do
         docker rm -f "${n}" >/dev/null 2>&1 || true
     done
-    docker volume rm "${VOL_A}" "${VOL_B}" "${VOL_C}" >/dev/null 2>&1 || true
+    docker network rm "${NET_D}" >/dev/null 2>&1 || true
+    docker volume rm "${VOL_A}" "${VOL_B}" "${VOL_C}" "${VOL_D}" >/dev/null 2>&1 || true
     rm -rf "${TMP}"
 }
 trap cleanup EXIT
@@ -142,6 +146,40 @@ grep -qF 'shm_size' "${TMP}/last.out" || fail "prepare C shm summary"
 [ "$(docker inspect --format '{{.HostConfig.ShmSize}}' "${FC}")" = "${FC_SHM}" ] || fail "prepare C shm changed"
 docker rm -f "${FC}" >/dev/null 2>&1 || true
 docker volume rm "${VOL_C}" >/dev/null 2>&1 || true
+
+# ---------------------------------------------------------------------------
+# Fixture D: user-defined network aliases plus the daemon's default log driver
+# (local on Docker Desktop). Recreating the container must carry the aliases
+# with --network-alias and must not refuse the default log driver.
+# ---------------------------------------------------------------------------
+docker network create "${NET_D}" >/dev/null || fail "network D create"
+docker volume create "${VOL_D}" >/dev/null || fail "volume D"
+DEFAULT_LOG="$(docker info --format '{{.LoggingDriver}}' 2>/dev/null | head -n 1)"
+[ -n "${DEFAULT_LOG}" ] || DEFAULT_LOG="json-file"
+docker create --name "${FD}" --network "${NET_D}" \
+    --network-alias matrix-local.agentteams.io \
+    --network-alias fs-local.agentteams.io \
+    --log-driver "${DEFAULT_LOG}" \
+    -v "${VOL_D}:/data" busybox:latest sleep 300 >/dev/null || fail "fixture D create"
+FD_ID="$(docker inspect --format '{{.Id}}' "${FD}")"
+docker stop "${FD}" >/dev/null 2>&1 || true
+ENV_D="${TMP}/env-d"
+printf 'AGENTTEAMS_DATA_DIR=%s\nAGENTTEAMS_VERSION=latest\n' "${VOL_D}" > "${ENV_D}"
+run_live dryD controller --dry-run --prepare-only \
+    --controller-image busybox:latest --env-file "${ENV_D}" --allow-env-drift \
+    --backup-dir "${TMP}/d" --controller-name "${FD}"
+[ "${RC}" = "0" ] || fail "dry D rc=${RC}"
+grep -qF -- '--network-alias matrix-local.agentteams.io' "${TMP}/last.out" || fail "dry D alias 1"
+grep -qF -- '--network-alias fs-local.agentteams.io' "${TMP}/last.out" || fail "dry D alias 2"
+run_live prepareD controller --yes --prepare-only --allow-storage-split \
+    --controller-image busybox:latest --env-file "${ENV_D}" --allow-env-drift \
+    --backup-dir "${TMP}/d" --controller-name "${FD}"
+[ "${RC}" = "0" ] || fail "prepare D rc=${RC}"
+grep -qF 'boundary preserved:' "${TMP}/last.out" || fail "prepare D preserved line"
+[ "$(docker inspect --format '{{.Id}}' "${FD}")" = "${FD_ID}" ] || fail "prepare D id changed"
+docker rm -f "${FD}" >/dev/null 2>&1 || true
+docker volume rm "${VOL_D}" >/dev/null 2>&1 || true
+docker network rm "${NET_D}" >/dev/null 2>&1 || true
 
 # ---------------------------------------------------------------------------
 # Fixture B: an unsupported runtime setting (sysctl) — the upgrade must
