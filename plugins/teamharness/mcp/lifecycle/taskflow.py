@@ -81,6 +81,7 @@ _project_id_for_pull = refs.proxy("_project_id_for_pull")
 _task_result_digest = refs.proxy("_task_result_digest")
 _validate_task_redelegation = refs.proxy("_validate_task_redelegation")
 _publish_task_artifacts = refs.proxy("_publish_task_artifacts")
+_register_deferred_task_artifacts = refs.proxy("_register_deferred_task_artifacts")
 _pull_project = refs.proxy("_pull_project")
 _pull_project_missing = refs.proxy("_pull_project_missing")
 _pull_task = refs.proxy("_pull_task")
@@ -1795,6 +1796,7 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                 task_id,
                 deliverables,
                 _attachment_parent_event_id(payload, arguments),
+                defer_registration=True,
             )
             # P0 ordering (PR review 2026-09-05): the completion event is
             # an attention signal, not a receipt. Sync shared storage
@@ -1832,6 +1834,7 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                 result["warnings"] = conclusions_warnings
             if not synced:
                 return _sync_failure_result(result, "submit_task")
+            _register_deferred_task_artifacts(arguments, task_id, published_artifacts)
             result["notification"] = _task_completion_notification(
                 arguments,
                 task,

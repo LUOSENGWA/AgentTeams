@@ -713,6 +713,7 @@ def _publish_workspace_artifact(
     task_id: str = "",
     room_reply: tuple[str, str] | None = None,
     outbox: Path | None = None,
+    defer_registration: bool = False,
 ) -> dict[str, Any]:
     parent_event_id = str(parent_event_id or "").strip()
     result = _artifact_publish_result(str(source_path), filename, parent_event_id)
@@ -844,6 +845,18 @@ def _publish_workspace_artifact(
     result["mxcUri"] = mxc_uri
     result["eventId"] = event_id
     result["status"] = "published"
+    if defer_registration:
+        # Register only after the shared-storage sync has placed the
+        # bytes in the bucket (see _register_deferred_task_artifacts);
+        # registering first would point the registry at unsynced bytes.
+        result["_pending_registration"] = {
+            "normalized": normalized,
+            "path": str(path),
+            "filename": filename,
+            "size": size,
+            "content_type": mimetype,
+        }
+        return result
     # Storage-ref registration (best-effort): the file already left the
     # workspace, so a failed task-service registration must not fail the
     # publish — it degrades to a warning + registrationError on the result.
@@ -1005,6 +1018,7 @@ def _publish_task_artifacts(
     task_id: str,
     deliverables: list[Any],
     parent_event_id: str = "",
+    defer_registration: bool = False,
 ) -> list[dict[str, Any]]:
     room_id = str(task.get("room_id") or "")
     expected_prefix = f"shared/tasks/{task_id}"
@@ -1045,12 +1059,44 @@ def _publish_task_artifacts(
             parent_event_id=parent_event_id,
             summary="" if is_result else None,
             task_id=task_id,
+            defer_registration=defer_registration,
         )
         for source, filename, is_result in artifacts
     ]
 
 
 refs.define("_publish_task_artifacts", _publish_task_artifacts)
+
+
+def _register_deferred_task_artifacts(
+    arguments: dict[str, Any],
+    task_id: str,
+    published_artifacts: list[dict[str, Any]],
+) -> None:
+    """Register deferred storage refs after the shared-storage sync.
+
+    Only artifacts whose publish succeeded carry a pending registration;
+    failures stay unregistered (best-effort, same contract as the
+    inline registration path).
+    """
+    for result in published_artifacts:
+        pending = result.pop("_pending_registration", None) if isinstance(result, dict) else None
+        if not pending or result.get("status") != "published":
+            continue
+        registration = _task_artifact_registration(
+            arguments,
+            task_id=task_id,
+            normalized=pending["normalized"],
+            path=Path(pending["path"]),
+            filename=pending["filename"],
+            size=pending["size"],
+            content_type=pending["content_type"],
+        )
+        if registration is not None:
+            result.update(registration)
+
+
+refs.define("_register_deferred_task_artifacts", _register_deferred_task_artifacts)
 
 
 def _project_artifact_room(project: dict[str, Any], task: dict[str, Any]) -> str:
