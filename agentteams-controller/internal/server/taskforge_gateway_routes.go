@@ -483,6 +483,13 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 		reg("POST /api/v1/workflows/templates", authpkg.ActionUpdate, "project", nil)
 		reg("GET /api/v1/workflows/templates/{id}/versions/{name}", authpkg.ActionGet, "project", nil)
 		reg("POST /api/v1/workflows/templates/{id}/publish", authpkg.ActionUpdate, "project", nil)
+		// T-59 template versions: list / diff / restore-draft (caller-visible
+		// template authorization is enforced service-side).
+		reg("GET /api/v1/templates/{id}/versions", authpkg.ActionList, "project", nil)
+		reg("GET /api/v1/templates/{id}/versions/{v}/diff", authpkg.ActionGet, "project", nil)
+		reg("POST /api/v1/templates/{id}/versions/{v}/restore-draft", authpkg.ActionUpdate, "project", nil)
+		// T-56 global artifact registry (caller-visible projects only, service ACL).
+		reg("GET /api/v1/artifacts", authpkg.ActionList, "project", nil)
 		// loop write surface + occurrences (CreateLoop parity).
 		// pause/resume replace the legacy loop control plane (http.go) under
 		// cutover: the service loop row is the authoritative store.
