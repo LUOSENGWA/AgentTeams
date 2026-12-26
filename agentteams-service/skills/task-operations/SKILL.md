@@ -9,6 +9,7 @@ Regenerate with: go run ./cmd/gen-operations -module task
 | `approval.decide` | POST | `/api/v1/approvals/{id}:decide` | update/task | yes | Approve or reject |
 | `approval.get` | GET | `/api/v1/approvals/{id}` | get/task | no | Get one approval |
 | `approval.list` | GET | `/api/v1/approvals` | list/task | no | List approvals |
+| `artifacts.list` | GET | `/api/v1/artifacts` | list/artifact | no | Global artifact registry read: newest-first, offset-paginated across projects visible to the caller |
 | `event.list` | GET | `/api/v1/events` | list/task | no | Task event feed |
 | `event.publish` | POST | `/api/v1/events` | publish/event | yes | Publish one domain event into the transactional outbox (controller dual write) |
 | `import.conflicts.list` | GET | `/api/v1/imports/{id}/conflicts` | list/import | no | List import conflicts for one batch |
@@ -113,6 +114,7 @@ Regenerate with: go run ./cmd/gen-operations -module task
 | `workflow.template.publish` | POST | `/api/v1/workflows/templates/{tid}/publish` | publish/workflow | yes | Publish a template version (direct publish; definition bytes immutable) |
 | `workflow.template.upgrade` | POST | `/api/v1/workflows/{uid}/upgrade-template` | upgrade/workflow | yes | Explicitly re-pin the project instance to a new published template version |
 | `workflow.template.version.get` | GET | `/api/v1/workflows/templates/{tid}/versions/{v}` | get/workflow | no | Read one immutable template version definition (v=0 = current) |
+| `workflow.template.versions.list` | GET | `/api/v1/templates/{tid}/versions` | list/workflow | no | List every immutable version of a template (version, status, published_at; ascending) |
 | `workflow.workstream.events` | GET | `/api/v1/workstreams/{project_uid}/{team_uid}/events` | list/workflow | no | Keyset-paginated workstream event timeline (B25: 16 section 4.9 workstream event read side); team-partition ACL, cross-team reads are 404 |
 | `workflow.workstream.get` | GET | `/api/v1/workflows/{project_uid}/workstreams/{team_uid}` | get/workflow | no | Read one workstream instance with team-partition ACL (cross-team reads are 404) |
 | `workflow.workstream.list` | GET | `/api/v1/workflows/{project_uid}/workstreams` | list/workflow | no | List the project's workstream instances (team-partitioned by caller_team_uid; the owner team sees all) |
@@ -129,6 +131,11 @@ Regenerate with: go run ./cmd/gen-operations -module task
 - `subject_type` (query) — Filter
 - `subject_id` (query) — Filter
 - `status` (query) — pending|approved|rejected
+
+### artifacts.list
+
+- `limit` (query) — Page size (1..200, default 50)
+- `offset` (query) — Page offset (default 0)
 
 ### event.list
 
@@ -490,6 +497,10 @@ Regenerate with: go run ./cmd/gen-operations -module task
 
 - `tid` (path) (required) — Template id
 - `v` (path) (required) — Version number (0 = current)
+
+### workflow.template.versions.list
+
+- `tid` (path) (required) — Template id
 
 ### workflow.workstream.events
 

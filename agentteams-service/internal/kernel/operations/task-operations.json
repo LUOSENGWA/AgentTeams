@@ -1809,6 +1809,48 @@
    ]
   },
   {
+   "name": "workflow.template.versions.list",
+   "group": "workflows",
+   "method": "GET",
+   "path": "/api/v1/templates/{tid}/versions",
+   "action": "list",
+   "kind": "workflow",
+   "audit": false,
+   "description": "List every immutable version of a template (version, status, published_at; ascending)",
+   "params": [
+    {
+     "name": "tid",
+     "in": "path",
+     "required": true,
+     "description": "Template id"
+    }
+   ]
+  },
+  {
+   "name": "artifacts.list",
+   "group": "artifacts",
+   "method": "GET",
+   "path": "/api/v1/artifacts",
+   "action": "list",
+   "kind": "artifact",
+   "audit": false,
+   "description": "Global artifact registry read: newest-first, offset-paginated across projects visible to the caller",
+   "params": [
+    {
+     "name": "limit",
+     "in": "query",
+     "required": false,
+     "description": "Page size (1..200, default 50)"
+    },
+    {
+     "name": "offset",
+     "in": "query",
+     "required": false,
+     "description": "Page offset (default 0)"
+    }
+   ]
+  },
+  {
    "name": "workflow.template.publish",
    "group": "workflows",
    "method": "POST",
