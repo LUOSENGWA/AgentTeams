@@ -2443,6 +2443,17 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                     record["expiresAt"] = expires_at
                 if nmh_envelope:
                     record["nmh"] = nmh_envelope
+                if kind == "approval":
+                    # Task-review approvals are bound to the submitted
+                    # candidate. The workbench uses this binding to route the
+                    # item to the task-room review card instead of treating a
+                    # text reply as a valid decision.
+                    submission_id = _first_text(
+                        task.get("submission_id"),
+                        task.get("submissionId"),
+                    )
+                    if submission_id:
+                        record["submissionId"] = submission_id
                 attention.append(record)
                 task["attention"] = attention
                 _write_task(arguments, task)

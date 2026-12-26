@@ -346,3 +346,24 @@ def test_new_attempt_appends_entry(tmp_path, monkeypatch):
     assert records[0]["notification_log"][0]["attempt"] == 1
     assert records[1]["notification_log"][0]["attempt"] == 2
     assert records[1]["notification_log"][0]["room_accepted"] is True
+
+def test_task_review_approval_carries_submission_id(tmp_path, monkeypatch):
+    workspace, _, _, capture = _prepare(tmp_path, monkeypatch)
+    meta = _read_task(workspace, TASK_ID)
+    meta["status"] = "submitted"
+    meta["submission_id"] = "sub-review-1"
+    _write_task(workspace, TASK_ID, meta)
+    result = _request(workspace, taskId=TASK_ID, kind="approval", question="Approve submission?")
+    assert result["ok"] is True, result
+    record = result["task"]["attention"][-1]
+    assert record["submissionId"] == "sub-review-1"
+    _, content = capture.requests[0]
+    assert content["submissionId"] == "sub-review-1"
+
+    # A non-approval attention on the same submitted task must not claim a
+    # review binding (the workbench treats submissionId as authoritative).
+    decision = _request(workspace, taskId=TASK_ID, kind="decision", question="Which option?")
+    assert decision["ok"] is True, decision
+    assert "submissionId" not in decision["task"]["attention"][-1]
+    _, content2 = capture.requests[-1]
+    assert "submissionId" not in content2

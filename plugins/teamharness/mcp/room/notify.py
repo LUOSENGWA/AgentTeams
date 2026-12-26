@@ -597,6 +597,11 @@ def _send_attention_notification(
         if human and human != leader and human not in mentions:
             mentions.append(human)
     content = _matrix_content(notification_text, mentions)
+    submission_id = str((record or {}).get("submissionId") or "").strip()
+    if submission_id:
+        # Additive content field: old clients ignore it; the workbench's SSE
+        # minimal payload reads it to bind the approval to the exact candidate.
+        content["submissionId"] = submission_id
 
     room_enc = urllib.parse.quote(matrix_room_id, safe="")
     txn = urllib.parse.quote(f"attention-{task_id}-{kind}-{attempt}", safe="")
