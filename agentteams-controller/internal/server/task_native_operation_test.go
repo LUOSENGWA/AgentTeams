@@ -695,3 +695,297 @@ func TestResumeAfterUnpublishedTaskProbe(t *testing.T) {
 		})
 	}
 }
+
+// nativeCompleteReadyFixture models the A3 r3 main task after the dev, writer
+// and critic nodes completed: a committed plan with every node accepted,
+// status in_progress, and no completion receipt yet.
+func nativeCompleteReadyFixture(t *testing.T) (*ProjectHandler, *ossfake.Memory, *authpkg.CallerIdentity, []string) {
+	t.Helper()
+	h, store, leader := taskCompleteFixture(t)
+	const key = "teams/alpha/shared/tasks/main/meta.json"
+	main, err := h.coordination.read(t.Context(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	main["task_plan"] = map[string]any{"id": "committed-plan", "actor_name": "lead-cr", "request": map[string]any{"overview": "Committed plan"}}
+	putTask(store, key, main)
+	worker, err := h.coordination.worker(t.Context(), leader.Username)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := (&service.WorkerMatrixStore{Storage: store}).Start(t.Context(), worker.Spec.EffectiveWorkerName(worker.Name), service.WorkerStart{InstanceID: "native-instance", ProcessID: "canonical-process", Runtime: "openclaw"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	data, err := store.GetObject(t.Context(), "teams/alpha/shared/tasks/t1/meta.json")
+	var child map[string]any
+	if err != nil || json.Unmarshal(data, &child) != nil {
+		t.Fatal("completed child fixture unavailable", err)
+	}
+	var artifacts []string
+	for _, file := range publicTaskCandidate(child).Artifacts {
+		artifacts = append(artifacts, file.ArtifactID)
+	}
+	if len(artifacts) == 0 {
+		t.Fatal("completed child artifacts unavailable")
+	}
+	return h, store, leader, artifacts
+}
+
+func conflictingPlanArguments() map[string]any {
+	return map[string]any{
+		"action": "plan", "taskId": "main", "overview": "Conflicting second plan",
+		"nodes": []any{map[string]any{"id": "A", "title": "Parser A", "assignedTo": "worker-cr", "spec": "Produce A", "dependsOn": []any{}}},
+	}
+}
+
+// seedUncertainRejectedPlan reproduces the A3 r3 poisoning: a second plan
+// attempt is started, rejected by PlanTask because a different plan is already
+// committed, then marked unknown by the Harness adapter.
+func seedUncertainRejectedPlan(t *testing.T, h *ProjectHandler, caller *authpkg.CallerIdentity) {
+	t.Helper()
+	args := conflictingPlanArguments()
+	w, begun := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": args})
+	if w.Code != http.StatusOK || begun["mode"] != "execute" {
+		t.Fatalf("conflicting plan admission: %d %s", w.Code, w.Body.String())
+	}
+	conflict := callPlan(h, caller, taskPlanRequest{Overview: "Conflicting second plan", Nodes: []taskPlanNode{{ID: "A", Title: "Parser A", AssignedTo: "worker-cr", Spec: "Produce A", DependsOn: []string{}}}})
+	if conflict.Code != http.StatusConflict {
+		t.Fatalf("conflicting plan: %d %s", conflict.Code, conflict.Body.String())
+	}
+	w, marked := callNativeOperation(h, caller, map[string]any{"mode": "unknown", "operationId": begun["operationId"], "arguments": args})
+	if w.Code != http.StatusOK || marked["mode"] != "unknown" {
+		t.Fatalf("conflicting plan unknown marker: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// Regression for A3 r3: all nodes completed, main task in_progress, and a
+// stale unknown plan entry share the actor/task ledger slot. Earlier clients
+// kept returning canonical_operation_requires_verification on every complete
+// attempt; each argument variation must now open its own completion operation.
+func TestNativeCompleteAfterUncertainRejectedPlan(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args func([]string) map[string]any
+	}{
+		{"empty artifact selection", func([]string) map[string]any {
+			return map[string]any{"action": "complete", "taskId": "main", "report": "Accepted final report.", "artifacts": []any{}}
+		}},
+		{"omitted artifact selection", func([]string) map[string]any {
+			return map[string]any{"action": "complete", "taskId": "main", "report": "Accepted final report."}
+		}},
+		{"explicit accepted artifacts", func(artifacts []string) map[string]any {
+			return map[string]any{"action": "complete", "taskId": "main", "report": "Accepted final report.", "artifacts": artifacts}
+		}},
+		{"minimal report", func([]string) map[string]any {
+			return map[string]any{"action": "complete", "taskId": "main", "report": "Accepted."}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, store, leader, artifacts := nativeCompleteReadyFixture(t)
+			seedUncertainRejectedPlan(t, h, leader)
+			args := tc.args(artifacts)
+			w, begun := callNativeOperation(h, leader, map[string]any{"mode": "begin", "arguments": args})
+			if w.Code != http.StatusOK || begun["mode"] != "execute" {
+				t.Fatalf("complete after committed plan remained fenced: %d %s", w.Code, w.Body.String())
+			}
+			report, _ := args["report"].(string)
+			var complete *httptest.ResponseRecorder
+			if ids, ok := args["artifacts"].([]string); ok {
+				complete = callTaskComplete(h, leader, report, ids...)
+			} else {
+				complete = callTaskComplete(h, leader, report)
+			}
+			if complete.Code != http.StatusOK {
+				t.Fatalf("complete: %d %s", complete.Code, complete.Body.String())
+			}
+			var receipt map[string]any
+			if err := json.Unmarshal(complete.Body.Bytes(), &receipt); err != nil {
+				t.Fatal(err)
+			}
+			w, finished := callNativeOperation(h, leader, map[string]any{"mode": "finish", "arguments": args, "operationId": begun["operationId"], "result": receipt})
+			if w.Code != http.StatusOK || finished["mode"] != "verified" {
+				t.Fatalf("complete receipt: %d %s", w.Code, w.Body.String())
+			}
+			w, repeated := callNativeOperation(h, leader, map[string]any{"mode": "begin", "arguments": args})
+			if w.Code != http.StatusOK || repeated["mode"] != "recovered" || repeated["operationId"] != begun["operationId"] {
+				t.Fatalf("repeat after verified completion: %d %s", w.Code, w.Body.String())
+			}
+			saved, err := store.GetObject(t.Context(), "teams/alpha/shared/tasks/main/meta.json")
+			var task map[string]any
+			if err != nil || json.Unmarshal(saved, &task) != nil || task["status"] != "completed" || coordinationString(coordinationMap(task, "task_completion"), "id") == "" {
+				t.Fatalf("main task was not durably completed: %v %v", task, err)
+			}
+		})
+	}
+}
+
+func TestNativeCompleteAfterStartedPlanForCommittedPlan(t *testing.T) {
+	h, _, leader, _ := nativeCompleteReadyFixture(t)
+	plan := conflictingPlanArguments()
+	if w, begun := callNativeOperation(h, leader, map[string]any{"mode": "begin", "arguments": plan}); w.Code != http.StatusOK || begun["mode"] != "execute" {
+		t.Fatalf("conflicting plan admission: %d %s", w.Code, w.Body.String())
+	}
+	// A started plan cannot replace the committed plan; complete must not wait
+	// for an operation whose plan effect is already settled.
+	complete := map[string]any{"action": "complete", "taskId": "main", "report": "Accepted final report."}
+	w, begun := callNativeOperation(h, leader, map[string]any{"mode": "begin", "arguments": complete})
+	if w.Code != http.StatusOK || begun["mode"] != "execute" {
+		t.Fatalf("complete after started settled plan: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestNativeUnknownPlanStillFencesBeforeCommitAndForReplan(t *testing.T) {
+	t.Run("complete before any committed plan", func(t *testing.T) {
+		h, _, leader := nativeOperationFixture(t)
+		args := conflictingPlanArguments()
+		w, begun := callNativeOperation(h, leader, map[string]any{"mode": "begin", "arguments": args})
+		if w.Code != http.StatusOK || begun["mode"] != "execute" {
+			t.Fatalf("plan begin: %d %s", w.Code, w.Body.String())
+		}
+		w, marked := callNativeOperation(h, leader, map[string]any{"mode": "unknown", "arguments": args, "operationId": begun["operationId"]})
+		if w.Code != http.StatusOK || marked["mode"] != "unknown" {
+			t.Fatalf("plan unknown: %d %s", w.Code, w.Body.String())
+		}
+		w, blocked := callNativeOperation(h, leader, map[string]any{"mode": "begin", "arguments": map[string]any{"action": "complete", "taskId": "main", "report": "Accepted."}})
+		if w.Code != http.StatusOK || blocked["mode"] != "verify" || blocked["authority"] == nil {
+			t.Fatalf("uncommitted plan stopped fencing completion: %d %s", w.Code, w.Body.String())
+		}
+	})
+	t.Run("started plan before commit", func(t *testing.T) {
+		h, _, leader := nativeOperationFixture(t)
+		args := conflictingPlanArguments()
+		if w, begun := callNativeOperation(h, leader, map[string]any{"mode": "begin", "arguments": args}); w.Code != http.StatusOK || begun["mode"] != "execute" {
+			t.Fatalf("plan begin: %d %s", w.Code, w.Body.String())
+		}
+		w, blocked := callNativeOperation(h, leader, map[string]any{"mode": "begin", "arguments": map[string]any{"action": "complete", "taskId": "main", "report": "Accepted."}})
+		if w.Code != http.StatusOK || blocked["mode"] != "verify" {
+			t.Fatalf("started plan stopped fencing completion: %d %s", w.Code, w.Body.String())
+		}
+	})
+	t.Run("re-plan still verifies", func(t *testing.T) {
+		h, _, leader, _ := nativeCompleteReadyFixture(t)
+		seedUncertainRejectedPlan(t, h, leader)
+		replan := map[string]any{
+			"action": "plan", "taskId": "main", "overview": "Another conflicting plan",
+			"nodes": []any{map[string]any{"id": "B", "title": "Parser B", "assignedTo": "worker-cr", "spec": "Produce B", "dependsOn": []any{}}},
+		}
+		w, blocked := callNativeOperation(h, leader, map[string]any{"mode": "begin", "arguments": replan})
+		if w.Code != http.StatusOK || blocked["mode"] != "verify" {
+			t.Fatalf("re-plan after committed plan bypassed verification: %d %s", w.Code, w.Body.String())
+		}
+	})
+}
+
+func TestNativeCompleteRetryRequiresNoDurableCompletion(t *testing.T) {
+	t.Run("corrected retry after rejected selection", func(t *testing.T) {
+		h, _, leader, _ := nativeCompleteReadyFixture(t)
+		first := map[string]any{"action": "complete", "taskId": "main", "report": "Accepted final report.", "artifacts": []string{"unknown-artifact"}}
+		w, begun := callNativeOperation(h, leader, map[string]any{"mode": "begin", "arguments": first})
+		if w.Code != http.StatusOK || begun["mode"] != "execute" {
+			t.Fatalf("first complete begin: %d %s", w.Code, w.Body.String())
+		}
+		if rejected := callTaskComplete(h, leader, "Accepted final report.", "unknown-artifact"); rejected.Code != http.StatusNotFound {
+			t.Fatalf("rejected selection: %d %s", rejected.Code, rejected.Body.String())
+		}
+		w, marked := callNativeOperation(h, leader, map[string]any{"mode": "unknown", "arguments": first, "operationId": begun["operationId"]})
+		if w.Code != http.StatusOK || marked["mode"] != "unknown" {
+			t.Fatalf("complete unknown: %d %s", w.Code, w.Body.String())
+		}
+		corrected := map[string]any{"action": "complete", "taskId": "main", "report": "Accepted final report."}
+		w, retry := callNativeOperation(h, leader, map[string]any{"mode": "begin", "arguments": corrected})
+		if w.Code != http.StatusOK || retry["mode"] != "execute" || retry["operationId"] == begun["operationId"] {
+			t.Fatalf("corrected completion did not reopen: %d %s", w.Code, w.Body.String())
+		}
+		complete := callTaskComplete(h, leader, "Accepted final report.")
+		if complete.Code != http.StatusOK {
+			t.Fatalf("corrected complete: %d %s", complete.Code, complete.Body.String())
+		}
+		var receipt map[string]any
+		if err := json.Unmarshal(complete.Body.Bytes(), &receipt); err != nil {
+			t.Fatal(err)
+		}
+		w, finished := callNativeOperation(h, leader, map[string]any{"mode": "finish", "arguments": corrected, "operationId": retry["operationId"], "result": receipt})
+		if w.Code != http.StatusOK || finished["mode"] != "verified" {
+			t.Fatalf("corrected receipt: %d %s", w.Code, w.Body.String())
+		}
+	})
+	t.Run("started completion keeps fence", func(t *testing.T) {
+		h, _, leader, _ := nativeCompleteReadyFixture(t)
+		first := map[string]any{"action": "complete", "taskId": "main", "report": "Accepted final report."}
+		w, begun := callNativeOperation(h, leader, map[string]any{"mode": "begin", "arguments": first})
+		if w.Code != http.StatusOK || begun["mode"] != "execute" {
+			t.Fatalf("first complete begin: %d %s", w.Code, w.Body.String())
+		}
+		second := map[string]any{"action": "complete", "taskId": "main", "report": "Different final report."}
+		w, blocked := callNativeOperation(h, leader, map[string]any{"mode": "begin", "arguments": second})
+		if w.Code != http.StatusOK || blocked["mode"] != "verify" || blocked["operationId"] != begun["operationId"] {
+			t.Fatalf("started completion lost its fence: %d %s", w.Code, w.Body.String())
+		}
+	})
+	t.Run("incomplete plan keeps fence", func(t *testing.T) {
+		h, store, leader, _ := nativeCompleteReadyFixture(t)
+		const key = "teams/alpha/shared/tasks/main/meta.json"
+		main, err := h.coordination.read(t.Context(), key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		main["tasks"].([]any)[0].(map[string]any)["status"] = "in_progress"
+		putTask(store, key, main)
+		first := map[string]any{"action": "complete", "taskId": "main", "report": "Accepted final report."}
+		w, begun := callNativeOperation(h, leader, map[string]any{"mode": "begin", "arguments": first})
+		if w.Code != http.StatusOK || begun["mode"] != "execute" {
+			t.Fatalf("first complete begin: %d %s", w.Code, w.Body.String())
+		}
+		w, marked := callNativeOperation(h, leader, map[string]any{"mode": "unknown", "arguments": first, "operationId": begun["operationId"]})
+		if w.Code != http.StatusOK || marked["mode"] != "unknown" {
+			t.Fatalf("complete unknown: %d %s", w.Code, w.Body.String())
+		}
+		second := map[string]any{"action": "complete", "taskId": "main", "report": "Different final report."}
+		w, blocked := callNativeOperation(h, leader, map[string]any{"mode": "begin", "arguments": second})
+		if w.Code != http.StatusOK || blocked["mode"] != "verify" {
+			t.Fatalf("unfinished node lost its completion fence: %d %s", w.Code, w.Body.String())
+		}
+	})
+	t.Run("committed completion keeps fence", func(t *testing.T) {
+		h, _, leader, _ := nativeCompleteReadyFixture(t)
+		first := map[string]any{"action": "complete", "taskId": "main", "report": "Accepted final report."}
+		w, begun := callNativeOperation(h, leader, map[string]any{"mode": "begin", "arguments": first})
+		if w.Code != http.StatusOK || begun["mode"] != "execute" {
+			t.Fatalf("first complete begin: %d %s", w.Code, w.Body.String())
+		}
+		if complete := callTaskComplete(h, leader, "Accepted final report."); complete.Code != http.StatusOK {
+			t.Fatalf("completion: %d %s", complete.Code, complete.Body.String())
+		}
+		w, marked := callNativeOperation(h, leader, map[string]any{"mode": "unknown", "arguments": first, "operationId": begun["operationId"]})
+		if w.Code != http.StatusOK || marked["mode"] != "unknown" {
+			t.Fatalf("lost finish marker: %d %s", w.Code, w.Body.String())
+		}
+		second := map[string]any{"action": "complete", "taskId": "main", "report": "Different final report."}
+		w, blocked := callNativeOperation(h, leader, map[string]any{"mode": "begin", "arguments": second})
+		if w.Code != http.StatusOK || blocked["mode"] != "verify" {
+			t.Fatalf("durable completion reopened for a different report: %d %s", w.Code, w.Body.String())
+		}
+	})
+}
+
+func TestNativeForceFinishStillIndependentOfStalePlanFence(t *testing.T) {
+	h, _, leader, _ := nativeCompleteReadyFixture(t)
+	seedUncertainRejectedPlan(t, h, leader)
+	force := map[string]any{"action": "force_finish", "taskId": "main", "report": "Available findings", "reason": "Worker unavailable, C unfinished, report missing"}
+	w, begun := callNativeOperation(h, leader, map[string]any{"mode": "begin", "arguments": force})
+	if w.Code != http.StatusOK || begun["mode"] != "execute" {
+		t.Fatalf("force_finish admission with stale plan fence: %d %s", w.Code, w.Body.String())
+	}
+	done := callForceFinish(h, leader)
+	if done.Code != http.StatusOK {
+		t.Fatalf("force_finish: %d %s", done.Code, done.Body.String())
+	}
+	var receipt map[string]any
+	if err := json.Unmarshal(done.Body.Bytes(), &receipt); err != nil {
+		t.Fatal(err)
+	}
+	w, finished := callNativeOperation(h, leader, map[string]any{"mode": "finish", "arguments": force, "operationId": begun["operationId"], "result": receipt})
+	if w.Code != http.StatusOK || finished["mode"] != "verified" {
+		t.Fatalf("force_finish receipt: %d %s", w.Code, w.Body.String())
+	}
+}

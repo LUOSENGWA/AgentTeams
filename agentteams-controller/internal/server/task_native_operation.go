@@ -59,6 +59,21 @@ func canonicalNativeLedgerKey(actor []string) string {
 	return "control/task-native/" + canonicalNativeHash(actor) + ".json"
 }
 
+// canonicalTaskNodesCompleted reports whether the authoritative main task
+// stores a committed plan with every node accepted. A missing or incomplete
+// plan proves nothing and keeps the completion fence.
+func canonicalTaskNodesCompleted(task taskResource) bool {
+	if len(task.Nodes) == 0 {
+		return false
+	}
+	for _, node := range task.Nodes {
+		if node.Status != "completed" {
+			return false
+		}
+	}
+	return true
+}
+
 func (h *ProjectHandler) nativeOperationScope(w http.ResponseWriter, r *http.Request, input canonicalNativeRequest) (string, canonicalNativeOperation, bool) {
 	caller := authpkg.CallerFromContext(r.Context())
 	scope := canonicalNativeOperation{Action: coordinationString(input.Arguments, "action"), SubmissionID: coordinationString(input.Arguments, "submissionId")}
@@ -512,6 +527,28 @@ func (h *ProjectHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Requ
 			retryForceFinish := input.Mode == "begin" && scope.Action == "force_finish" &&
 				saved.Action == "force_finish" && saved.State == "unknown" && authoritativeTask.CompletionID == "" &&
 				authoritativeTask.Status != "completed" && authoritativeTask.Status != "cancelled"
+			// A normal completion can likewise be corrected after an uncertain
+			// attempt while the authoritative main task still has no completion
+			// receipt. The same main task CAS keeps a single immutable report, so
+			// a corrected retry cannot duplicate the completion. A started
+			// operation keeps its fence: only the explicit unknown marker proves
+			// the earlier CLI call finished without a recorded receipt.
+			retryComplete := saved.State == "unknown" && saved.Action == "complete" &&
+				saved.TaskKey == scope.TaskKey && saved.TaskID == scope.TaskID &&
+				input.Mode == "begin" && scope.Action == "complete" &&
+				authoritativeTask.Kind == "main" && authoritativeTask.Status == "in_progress" &&
+				authoritativeTask.CompletionID == "" && canonicalTaskNodesCompleted(authoritativeTask)
+			// The actor/task ledger slot is shared by every canonical action. A
+			// rejected or interrupted re-plan can leave it uncertain after the
+			// committed plan is already authoritative; changing the model's
+			// arguments then kept the whole task fenced forever. PlanTask can
+			// never replace an existing plan, so an authoritative planId proves
+			// there is no remaining plan effect to verify. Let a different action
+			// open its own operation instead of blocking completion (A3 r3).
+			settledPlan := (saved.State == "unknown" || saved.State == "started") &&
+				saved.Action == "plan" && saved.TaskKey == scope.TaskKey && saved.TaskID == scope.TaskID &&
+				input.Mode == "begin" && scope.Action != "plan" &&
+				authoritativeTask.Kind == "main" && authoritativeTask.PlanID != ""
 			// Legacy spec-only main amendments are rejected before mutation.
 			rejectedAmend := saved.State == "unknown" && saved.Action == "amend" && saved.CorrectionID == "" &&
 				saved.TaskKey == scope.TaskKey && saved.TaskID == scope.TaskID &&
@@ -600,7 +637,7 @@ func (h *ProjectHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Requ
 					return
 				}
 			}
-			if !retryForceFinish && !retryPlan && !rejectedAmend && !rejectedAccept && !retryGatedReview && !retryBegin && !retrySubmit {
+			if !retryForceFinish && !retryComplete && !retryPlan && !settledPlan && !rejectedAmend && !rejectedAccept && !retryGatedReview && !retryBegin && !retrySubmit {
 				httputil.WriteJSON(w, 200, map[string]any{"mode": "verify", "operationId": saved.ID, "authority": authority})
 				return
 			}
