@@ -485,3 +485,57 @@ func TestPublishWorkflowTemplateACL(t *testing.T) {
 		}
 	})
 }
+
+func TestRestoreTemplateDraft(t *testing.T) {
+	t.Run("admin restores older version as new draft", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		h := &Handler{Store: NewStore(db), ACL: NewACLEvaluator(NewStore(db))}
+		mux := http.NewServeMux()
+		h.RegisterAt(mux, "/internal/v1")
+		expectTemplateHeader(mock, "tpl", "global", "", "", 2)
+		expectTemplateRead(mock, "tpl", "global", 1, `{"nodes":[{"node_key":"a","title":"A","kind":"task"}],"edges":[]}`)
+		mock.ExpectBegin()
+		mock.ExpectQuery(regexp.QuoteMeta("SELECT current_version FROM workflow_templates WHERE template_id = ?")).
+			WithArgs("tpl").WillReturnRows(sqlmock.NewRows([]string{"current_version"}).AddRow(2))
+		mock.ExpectQuery(regexp.QuoteMeta("SELECT definition_hash FROM workflow_template_versions WHERE template_id = ? AND version = ?")).
+			WithArgs("tpl", 2).WillReturnRows(sqlmock.NewRows([]string{"definition_hash"}).AddRow("different-hash"))
+		mock.ExpectExec("UPDATE workflow_templates SET name = \\?, current_version = \\?, updated_at = \\? WHERE template_id = \\?").
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec("INSERT INTO workflow_template_versions").WillReturnResult(sqlmock.NewResult(1, 1))
+		mock.ExpectExec("INSERT INTO .*audit_events").WillReturnResult(sqlmock.NewResult(1, 1))
+		mock.ExpectCommit()
+		expectTemplateRead(mock, "tpl", "global", 3, `{"nodes":[{"node_key":"a","title":"A","kind":"task"}],"edges":[]}`)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, templateRequest(http.MethodPost, "/internal/v1/templates/tpl/versions/1/restore-draft", "", "system", "root", ""))
+		if w.Code != http.StatusOK {
+			t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+		}
+		if !strings.Contains(w.Body.String(), `"version":3`) || !strings.Contains(w.Body.String(), `"status":"draft"`) || !strings.Contains(w.Body.String(), `"changed":true`) {
+			t.Fatalf("body=%s", w.Body.String())
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("missing against version is 400", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		h := &Handler{Store: NewStore(db), ACL: NewACLEvaluator(NewStore(db))}
+		mux := http.NewServeMux()
+		h.RegisterAt(mux, "/internal/v1")
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, templateRequest(http.MethodPost, "/internal/v1/templates/tpl/versions/0/restore-draft", "", "system", "root", ""))
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+		}
+		_ = mock
+	})
+}
