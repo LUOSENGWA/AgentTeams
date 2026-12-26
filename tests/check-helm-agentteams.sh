@@ -435,3 +435,34 @@ if ! grep -qE "storage.provider=minio requires storage.mode=managed or existing|
     echo "FAIL: minio unsupported-mode error is not explicit:"; cat "${drift_err}" || true; exit 1;
 fi
 echo "PASS: minio existing failure modes fail the render with explicit errors"
+
+# MinIO metrics ServiceMonitor (managed mode only, opt-in)
+# ---------------------------------------------------------------------------
+# storage.minio.metrics.serviceMonitor.enabled=true renders a ServiceMonitor
+# scraping /minio/v2/metrics on the api port; default renders none.
+# ---------------------------------------------------------------------------
+if helm template agentteams "${CHART}" "${COMMON_ARGS[@]}"     --set storage.minio.metrics.serviceMonitor.enabled=true > "${minio_existing_render}"; then
+    grep -qF 'kind: ServiceMonitor' "${minio_existing_render}" || {
+        echo "FAIL: minio ServiceMonitor not rendered when enabled"; exit 1;
+    }
+    grep -qF 'path: /minio/v2/metrics' "${minio_existing_render}" || {
+        echo "FAIL: minio ServiceMonitor does not scrape /minio/v2/metrics"; exit 1;
+    }
+    grep -qF 'port: api' "${minio_existing_render}" || {
+        echo "FAIL: minio ServiceMonitor does not target the api port"; exit 1;
+    }
+    echo "PASS: minio metrics ServiceMonitor renders when enabled"
+else
+    echo "FAIL: helm template (minio metrics enabled) failed"; exit 1
+fi
+if helm template agentteams "${CHART}" "${COMMON_ARGS[@]}" > "${minio_existing_render}"; then
+    if grep -qF 'kind: ServiceMonitor' "${minio_existing_render}"; then
+        # Controller ServiceMonitor may render if enabled; minio one must not.
+        if grep -qF 'path: /minio/v2/metrics' "${minio_existing_render}"; then
+            echo "FAIL: minio ServiceMonitor rendered while disabled"; exit 1
+        fi
+    fi
+    echo "PASS: minio metrics ServiceMonitor not rendered by default"
+else
+    echo "FAIL: helm template (default) failed"; exit 1
+fi

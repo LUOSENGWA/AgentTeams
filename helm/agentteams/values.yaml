@@ -160,6 +160,12 @@ storage:
     auth:
       rootUser: "minioadmin"
       rootPassword: "minioadmin"
+    metrics:
+      serviceMonitor:
+        enabled: false
+        interval: 30s
+        scrapeTimeout: 10s
+        labels: {}
 
 # ── Higress subchart values (passed directly to the higress dependency) ───
 # `gateway.higress.enabled` is the materialized condition flag. The actual
