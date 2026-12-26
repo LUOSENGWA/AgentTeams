@@ -741,3 +741,14 @@ func TestServiceModelAccessTableCutoverFlag(t *testing.T) {
 		t.Fatal("ServiceModelAccessTableCutover = true with env false")
 	}
 }
+
+func TestLoadConfigTaskDispatchRequireMatrixReady(t *testing.T) {
+	t.Setenv("AGENTTEAMS_TASK_DISPATCH_REQUIRE_MATRIX_READY", "true")
+	if cfg := LoadConfig(); !cfg.TaskDispatchRequireMatrixReady {
+		t.Fatal("expected TaskDispatchRequireMatrixReady=true when env is true")
+	}
+	t.Setenv("AGENTTEAMS_TASK_DISPATCH_REQUIRE_MATRIX_READY", "false")
+	if cfg := LoadConfig(); cfg.TaskDispatchRequireMatrixReady {
+		t.Fatal("expected TaskDispatchRequireMatrixReady=false when env is false")
+	}
+}
