@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import urllib.request
 
 
 # Required fields, optional fields, and repeated flags. No caller-supplied
@@ -373,6 +374,45 @@ def _validate_mutation(arguments: dict) -> None:
                          json.dumps(accepted, ensure_ascii=False))
 
 
+def _ensure_review_decision(arguments: dict) -> None:
+    """Record the review verdict implied by a native accept/reject.
+
+    The native task tool has no review action, while the service accept gate
+    requires a review verdict. Mirror taskflow's review write before the CLI
+    mutation so both paths reach the same state.
+    """
+    if not isinstance(arguments, dict):
+        return
+    action = arguments.get("action")
+    if action not in {"accept", "reject"}:
+        return
+    task_id = arguments.get("taskId")
+    if not isinstance(task_id, str) or not _ID.fullmatch(task_id):
+        return
+    base = os.environ.get("AGENTTEAMS_CONTROLLER_URL", "").rstrip("/")
+    if not base:
+        return
+    token = os.getenv("AGENTTEAMS_AUTH_TOKEN", "").strip()
+    if not token:
+        path = os.getenv("AGENTTEAMS_AUTH_TOKEN_FILE") or "/var/run/secrets/agentteams/token"
+        try:
+            token = Path(path).read_text(encoding="utf-8").strip()
+        except OSError:
+            return
+    if not token:
+        return
+    body = json.dumps({"verdict": "pass" if action == "accept" else "fail",
+                       "note": str(arguments.get("note") or "")}).encode("utf-8")
+    request = urllib.request.Request(
+        base + "/api/v1/tasks/" + task_id + "/reviews", data=body, method="POST",
+        headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            response.read()
+    except Exception:
+        pass
+
+
 def run(arguments: dict) -> dict:
     call = _run
     if isinstance(arguments, dict) and arguments.get("action") == "files_put" and "name" not in arguments:
@@ -394,11 +434,18 @@ def run(arguments: dict) -> dict:
         if optional:
             return _skip_optional_upload({"ok": False, "effect": "none"})
         return call(arguments)
+
+    def call_with_review(validated: dict) -> dict:
+        # Called only after task_canonical has validated the mutation and
+        # admitted its fence, immediately before the CLI accept/reject gate.
+        _ensure_review_decision(validated)
+        return call(validated)
+
     if __package__:
         from . import task_canonical
     else:
         import task_canonical
-    result = task_canonical.run(arguments, call, validate=_validate_mutation)
+    result = task_canonical.run(arguments, call_with_review, validate=_validate_mutation)
     if optional and result.get("ok") is False:
         return _skip_optional_upload(result)
     return result

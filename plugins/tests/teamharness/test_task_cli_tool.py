@@ -484,3 +484,99 @@ def test_blocked_resolution_is_explicit_and_exclusive(monkeypatch):
     assert argv[-2:] == ["--resume-input", "input.pdf"]
     with pytest.raises(ValueError):
         tool.command({**reject, "replacementSpec": "retry"})
+
+
+class _ReviewResponse:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def read(self):
+        return b"{}"
+
+
+def _capture_reviews(monkeypatch, tool):
+    calls = []
+
+    def urlopen(request, timeout=10):
+        calls.append(request)
+        return _ReviewResponse()
+
+    monkeypatch.setattr(tool.urllib.request, "urlopen", urlopen)
+    return calls
+
+
+def test_native_accept_and_reject_record_the_review_verdict(monkeypatch, tmp_path):
+    tool = load(monkeypatch)
+    calls = _capture_reviews(monkeypatch, tool)
+    monkeypatch.setenv("AGENTTEAMS_CONTROLLER_URL", "http://controller.test/")
+    monkeypatch.setenv("AGENTTEAMS_AUTH_TOKEN", "test-token")
+
+    tool._ensure_review_decision({"action": "accept", "taskId": "t1", "note": "Looks good"})
+    tool._ensure_review_decision({"action": "reject", "taskId": "t2", "note": "Needs tests"})
+
+    assert [request.full_url for request in calls] == [
+        "http://controller.test/api/v1/tasks/t1/reviews",
+        "http://controller.test/api/v1/tasks/t2/reviews",
+    ]
+    assert [json.loads(request.data) for request in calls] == [
+        {"verdict": "pass", "note": "Looks good"},
+        {"verdict": "fail", "note": "Needs tests"},
+    ]
+    assert all(request.get_method() == "POST" for request in calls)
+    assert all(request.get_header("Authorization") == "Bearer test-token" for request in calls)
+
+    calls.clear()
+    token_file = tmp_path / "token"
+    token_file.write_text("file-token\n", encoding="utf-8")
+    monkeypatch.delenv("AGENTTEAMS_AUTH_TOKEN")
+    monkeypatch.setenv("AGENTTEAMS_AUTH_TOKEN_FILE", str(token_file))
+    tool._ensure_review_decision({"action": "accept", "taskId": "t3"})
+    assert len(calls) == 1
+    assert calls[0].get_header("Authorization") == "Bearer file-token"
+    assert json.loads(calls[0].data) == {"verdict": "pass", "note": ""}
+
+
+def test_non_review_or_unidentified_actions_do_not_post_a_review(monkeypatch):
+    tool = load(monkeypatch)
+    calls = _capture_reviews(monkeypatch, tool)
+    monkeypatch.setenv("AGENTTEAMS_CONTROLLER_URL", "http://controller.test")
+    monkeypatch.setenv("AGENTTEAMS_AUTH_TOKEN", "test-token")
+
+    for arguments in (
+        {"action": "submit", "taskId": "t1", "note": "Done"},
+        {"action": "accept", "taskId": "../other"},
+        {"action": "accept"},
+        "not-a-mapping",
+    ):
+        tool._ensure_review_decision(arguments)
+    assert calls == []
+
+    monkeypatch.delenv("AGENTTEAMS_AUTH_TOKEN", raising=False)
+    monkeypatch.setenv("AGENTTEAMS_AUTH_TOKEN_FILE", "/nonexistent/token")
+    tool._ensure_review_decision({"action": "accept", "taskId": "t1"})
+    assert calls == []
+
+
+def test_run_records_review_inside_the_validated_cli_call(monkeypatch):
+    tool = load(monkeypatch)
+    calls = _capture_reviews(monkeypatch, tool)
+    monkeypatch.setenv("AGENTTEAMS_CONTROLLER_URL", "http://controller.test")
+    monkeypatch.setenv("AGENTTEAMS_AUTH_TOKEN", "test-token")
+    seen = []
+
+    class Canonical:
+        @staticmethod
+        def run(arguments, call, *, validate=None, rpc=None):
+            seen.append(arguments["action"])
+            if validate:
+                validate(arguments)
+            return call(arguments)
+
+    monkeypatch.setitem(sys.modules, "task_canonical", Canonical)
+    monkeypatch.setattr(tool, "_run", lambda _arguments: {"ok": True})
+    assert tool.run({"action": "accept", "taskId": "t1", "submissionId": "s1", "note": "OK"}) == {"ok": True}
+    assert seen == ["accept"]
+    assert [request.full_url for request in calls] == ["http://controller.test/api/v1/tasks/t1/reviews"]
