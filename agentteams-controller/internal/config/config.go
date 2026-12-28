@@ -156,6 +156,12 @@ type Config struct {
 	TaskForgeClaimsAudience string
 	TaskForgeTimeout        time.Duration
 	TaskForgeToken          string
+	// TaskForgeProjectCreateCutover moves the canonical
+	// POST /api/v1/projects from the legacy controller handler
+	// (projh.CreateProject, OSS meta.json write) to the TaskForge gateway
+	// (service create transaction). Off by default; effective only when a
+	// TaskForge gateway is constructed (URL + claims secret).
+	TaskForgeProjectCreateCutover bool
 
 	// Embedded-mode Manager Agent container mounts (host paths, read from env)
 	ManagerWorkspaceDir string // e.g. ~/agentteams-manager — mounted as /root/manager-workspace
@@ -436,11 +442,12 @@ func LoadConfig() *Config {
 		EntryExternalURL:    os.Getenv("AGENTTEAMS_ENTRY_EXTERNAL_URL"),
 		DashboardURL:        os.Getenv("AGENTTEAMS_DASHBOARD_URL"),
 
-		TaskForgeURL:            taskForgeURL,
-		TaskForgeClaimsSecret:   taskForgeSecret,
-		TaskForgeClaimsAudience: taskForgeAudience,
-		TaskForgeTimeout:        taskForgeTimeout,
-		TaskForgeToken:          os.Getenv("AGENTTEAMS_TASKFORGE_INTERNAL_TOKEN"),
+		TaskForgeURL:                  taskForgeURL,
+		TaskForgeClaimsSecret:         taskForgeSecret,
+		TaskForgeClaimsAudience:       taskForgeAudience,
+		TaskForgeTimeout:              taskForgeTimeout,
+		TaskForgeToken:                os.Getenv("AGENTTEAMS_TASKFORGE_INTERNAL_TOKEN"),
+		TaskForgeProjectCreateCutover: envBoolDefault("AGENTTEAMS_TASKFORGE_PROJECT_CREATE_CUTOVER", false),
 
 		ManagerWorkspaceDir: os.Getenv("AGENTTEAMS_WORKSPACE_DIR"),
 		HostShareDir:        os.Getenv("AGENTTEAMS_HOST_SHARE_DIR"),

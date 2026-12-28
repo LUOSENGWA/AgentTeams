@@ -93,6 +93,12 @@ type ServerDeps struct {
 	// TaskForgeGateway, when non-nil, mounts the template routes
 	// (registerTaskForgeTemplateRoutes). Nil leaves them unregistered.
 	TaskForgeGateway *taskforge.Gateway
+	// TaskForgeProjectCreateCutover moves the canonical
+	// POST /api/v1/projects to the TaskForge gateway (service create
+	// transaction). The legacy registration is skipped when this flag is
+	// enabled together with a constructed gateway. Route ownership is
+	// centralized in taskForgeOwnsProjectCreate (route_ownership.go).
+	TaskForgeProjectCreateCutover bool
 }
 
 // HTTPServer serves the unified controller REST API.
@@ -747,7 +753,12 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// checkProjectAccess after resolving the owning team (middleware cannot
 	// resolve project -> team, so requireSameTeam would otherwise short-circuit
 	// on an empty ResourceTeam).
-	mux.Handle("POST /api/v1/projects", mw.RequireAuthz(authpkg.ActionCreate, "project", nil)(http.HandlerFunc(projh.CreateProject)))
+	// Project create is owned by the legacy handler unless the
+	// project-create cutover moves it to the TaskForge gateway (service
+	// create transaction); registering both would panic the mux.
+	if !taskForgeOwnsProjectCreate(deps) {
+		mux.Handle("POST /api/v1/projects", mw.RequireAuthz(authpkg.ActionCreate, "project", nil)(http.HandlerFunc(projh.CreateProject)))
+	}
 	mux.Handle("POST /api/v1/projects/{id}/pause", mw.RequireAuthz(authpkg.ActionUpdate, "project", projectNameFn)(http.HandlerFunc(projh.PauseProject)))
 	mux.Handle("POST /api/v1/projects/{id}/resume", mw.RequireAuthz(authpkg.ActionUpdate, "project", projectNameFn)(http.HandlerFunc(projh.ResumeProject)))
 	mux.Handle("POST /api/v1/projects/{id}/replan", mw.RequireAuthz(authpkg.ActionUpdate, "project", projectNameFn)(http.HandlerFunc(projh.ReplanProject)))
@@ -858,6 +869,10 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// TaskForge template routes (T-59): mounted only when a gateway is
 	// configured; these patterns have no legacy owner in http.go.
 	registerTaskForgeTemplateRoutes(mux, mw, deps.TaskForgeGateway, deps.TaskForgeClaimsAudience)
+	// Project-create cutover: the canonical POST /api/v1/projects moves to
+	// the service create transaction when the cutover flag is on and a
+	// gateway is constructed (see taskForgeOwnsProjectCreate).
+	registerTaskForgeProjectCreate(mux, mw, deps.TaskForgeGateway, deps.TaskForgeClaimsAudience, taskForgeOwnsProjectCreate(deps))
 
 	return s
 }
