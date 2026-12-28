@@ -114,7 +114,7 @@ func (h *Handler) RegisterAt(m *http.ServeMux, prefix string) {
 	add("POST "+prefix+"/projects/{uid}/nodes", h.createProjectNode)
 	add("DELETE "+prefix+"/projects/{uid}/nodes/{nodeId}", h.deleteProjectNode)
 	// SPEC-PROJECT-UID-CA v2 (C-side): the write API for the
-	// res.project_rooms bindings.
+	// work.project_rooms bindings.
 	add("PUT "+prefix+"/projects/{uid}/rooms", h.putProjectRoom)
 	// SPEC-PROJECT-UID-CA v2 (C-side): unbind one room from the project.
 	add("DELETE "+prefix+"/projects/{uid}/rooms/{roomId}", h.deleteProjectRoom)

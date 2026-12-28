@@ -639,7 +639,7 @@
    "action": "update",
    "kind": "project",
    "audit": true,
-   "description": "Bind one Matrix room to a project (res.project_rooms; room_id strict - an already-bound room or a second primary room answers 409)",
+   "description": "Bind one Matrix room to a project (work.project_rooms; room_id strict - an already-bound room or a second primary room answers 409)",
    "params": [
     {
      "name": "room_id",

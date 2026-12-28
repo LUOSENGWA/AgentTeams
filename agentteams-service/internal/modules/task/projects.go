@@ -37,7 +37,7 @@ type Project struct {
 	// the rooms endpoint reads it; no other project read needs it yet.
 	OriginRoomID string
 	// ProjectRoomID is the project-owned Matrix room registered in the
-	// create transaction (res.project_rooms role=project, is_primary=1).
+	// create transaction (work.project_rooms role=project, is_primary=1).
 	ProjectRoomID string
 	// RoomKind is the Matrix room.meta roomKind declared by the caller.
 	// role=project accepts only "project_room"; the controller gateway
@@ -215,12 +215,10 @@ func (s *Store) CreateProject(ctx context.Context, p *Project, a Actor) (*Projec
 	if err := validateProjectSeedPrincipal("actor", a.ID); err != nil {
 		return nil, err
 	}
-	// The room binding is part of the create transaction on the shared v1
-	// database instance (res and work are separate schemas, one DSN server).
-	// Keeping it inside the work transaction makes "project row + primary
-	// room" atomic; the separate-transaction branch exists only for
-	// single-schema test stores and split deployments.
-	roomInTx := p.ProjectRoomID != "" && s.ResSchema != ""
+	// The room binding is written in the same work transaction as the
+	// project row (work.project_rooms), so "project row + primary room"
+	// commits atomically. res.project_rooms is frozen read-only after the
+	// res->work backfill and is never written here.
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
 		// rooms (16-数据模型 §2.4/§4.1): origin_room_id is provenance
 		// only (the room the project was initiated from). Written ONLY on
@@ -261,7 +259,7 @@ func (s *Store) CreateProject(ctx context.Context, p *Project, a Actor) (*Projec
 		if err := s.seedProjectACLTx(ctx, tx, p, a, ownerHuman, creatorHuman, now); err != nil {
 			return err
 		}
-		if roomInTx {
+		if p.ProjectRoomID != "" {
 			if err := s.bindProjectRoomTx(ctx, tx, p, now); err != nil {
 				return err
 			}
@@ -273,11 +271,6 @@ func (s *Store) CreateProject(ctx context.Context, p *Project, a Actor) (*Projec
 	})
 	if err != nil {
 		return nil, err
-	}
-	if p.ProjectRoomID != "" && !roomInTx {
-		if err := s.bindProjectRoomSeparate(ctx, p, now); err != nil {
-			return nil, err
-		}
 	}
 	return p, nil
 }
@@ -410,40 +403,15 @@ func (s *Store) resolveTeamUIDTx(ctx context.Context, tx *sql.Tx, teamRef string
 }
 
 // bindProjectRoomTx writes the primary project-room binding inside the
-// project-create transaction (schema-qualified res.project_rooms). room_id is
+// project-create transaction (work.project_rooms, same work pool/tx). room_id is
 // the primary key, so a room already bound to any project fails the whole
 // create with a 409 at the handler.
 func (s *Store) bindProjectRoomTx(ctx context.Context, tx *sql.Tx, p *Project, now time.Time) error {
 	teamUID := s.resolveTeamUIDTx(ctx, tx, p.OwnerTeamID)
 	_, err := tx.ExecContext(ctx,
-		"INSERT INTO "+s.resTable("project_rooms")+" (room_id, project_uid, team_uid, role, is_primary, room_kind, bound_by, created_at) VALUES (?, ?, ?, 'project', 1, ?, 'api', ?)",
+		"INSERT INTO project_rooms (room_id, project_uid, team_uid, role, is_primary, room_kind, bound_by, created_at) VALUES (?, ?, ?, 'project', 1, ?, 'api', ?)",
 		p.ProjectRoomID, p.UID, nullStr(teamUID), projectRoomKind(p.RoomKind), now)
 	if err != nil {
-		return fmt.Errorf("task: create project %q: bind project room: %w", p.UID, err)
-	}
-	return nil
-}
-
-// bindProjectRoomSeparate is the fallback for stores without a Res schema
-// (unit tests, split res/work deployments): the project row is already
-// committed, so a binding failure leaves a recoverable project row instead
-// of silently reporting success. The shared v1 deployment never takes this
-// path.
-func (s *Store) bindProjectRoomSeparate(ctx context.Context, p *Project, now time.Time) error {
-	if s.Res == nil {
-		return fmt.Errorf("task: create project %q: project_rooms requires the resources schema pool", p.UID)
-	}
-	tx, err := s.Res.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("task: create project %q: bind project room: %w", p.UID, err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx,
-		"INSERT INTO project_rooms (room_id, project_uid, team_uid, role, is_primary, room_kind, bound_by, created_at) VALUES (?, ?, NULL, 'project', 1, ?, 'api', ?)",
-		p.ProjectRoomID, p.UID, projectRoomKind(p.RoomKind), now); err != nil {
-		return fmt.Errorf("task: create project %q: bind project room: %w", p.UID, err)
-	}
-	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("task: create project %q: bind project room: %w", p.UID, err)
 	}
 	return nil
@@ -580,32 +548,32 @@ func (s *Store) GetProjectByRef(ctx context.Context, ref string, scope ProjectRe
 	return &p, nil
 }
 
-// ResProjectRoom is one res.project_rooms binding row of the project (L1
-// rooms endpoint). Role is the res schema role enum value
+// ProjectRoom is one work.project_rooms binding row of the project (L1
+// rooms endpoint). Role is a work.project_rooms role value
 // (project|task|review|handoff|notification).
-type ResProjectRoom struct {
+type ProjectRoom struct {
 	RoomID string
 	Role   string
 	Kind   string
 }
 
-// ListResProjectRooms reads the res.project_rooms rows bound to the project.
-// The res pool is optional (nil Res keeps single-schema test stores): it
-// returns an empty list, never an error.
-func (s *Store) ListResProjectRooms(ctx context.Context, uid string) ([]ResProjectRoom, error) {
-	if s.Res == nil {
+// ListProjectRooms reads the work.project_rooms rows bound to the project.
+// A nil work pool (single-schema test stores) returns an empty list, never
+// an error.
+func (s *Store) ListProjectRooms(ctx context.Context, uid string) ([]ProjectRoom, error) {
+	if s.DB == nil {
 		return nil, nil
 	}
-	rows, err := s.Res.QueryContext(ctx, "SELECT room_id, role, room_kind FROM project_rooms WHERE project_uid = ? AND invalidated_at IS NULL ORDER BY is_primary DESC, created_at", uid)
+	rows, err := s.DB.QueryContext(ctx, "SELECT room_id, role, room_kind FROM project_rooms WHERE project_uid = ? AND invalidated_at IS NULL ORDER BY is_primary DESC, created_at", uid)
 	if err != nil {
-		return nil, fmt.Errorf("task: list res project rooms: %w", err)
+		return nil, fmt.Errorf("task: list project rooms: %w", err)
 	}
 	defer rows.Close()
-	out := make([]ResProjectRoom, 0, 4)
+	out := make([]ProjectRoom, 0, 4)
 	for rows.Next() {
-		var b ResProjectRoom
+		var b ProjectRoom
 		if err := rows.Scan(&b.RoomID, &b.Role, &b.Kind); err != nil {
-			return nil, fmt.Errorf("task: scan res project room: %w", err)
+			return nil, fmt.Errorf("task: scan project room: %w", err)
 		}
 		out = append(out, b)
 	}
@@ -613,15 +581,15 @@ func (s *Store) ListResProjectRooms(ctx context.Context, uid string) ([]ResProje
 }
 
 // GetProjectUIDByRoom resolves the project bound to a Matrix room
-// (res.project_rooms, room_id primary key = O(1) lookup). The room_id
+// (work.project_rooms, room_id primary key = O(1) lookup). The room_id
 // primary key admits at most one binding row per room, so an unbound
 // room resolves to ("", nil): the project stays optional (A1).
 func (s *Store) GetProjectUIDByRoom(ctx context.Context, roomID string) (string, error) {
-	if s.Res == nil {
+	if s.DB == nil {
 		return "", nil
 	}
 	var uid string
-	err := s.Res.QueryRowContext(ctx, "SELECT project_uid FROM project_rooms WHERE room_id = ? AND invalidated_at IS NULL", roomID).Scan(&uid)
+	err := s.DB.QueryRowContext(ctx, "SELECT project_uid FROM project_rooms WHERE room_id = ? AND invalidated_at IS NULL", roomID).Scan(&uid)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -631,34 +599,34 @@ func (s *Store) GetProjectUIDByRoom(ctx context.Context, roomID string) (string,
 	return uid, nil
 }
 
-// UpsertResProjectRoom writes one res.project_rooms binding (the C-side
+// UpsertProjectRoom writes one work.project_rooms binding (the C-side
 // write API; SPEC-PROJECT-UID-CA v2). Despite the name it is NOT
 // last-wins: room_id is the primary key, so a room already bound to any
 // project fails with the driver's duplicate-entry error (the handler
 // maps it to 409), and the DDL's UNIQUE uk_project_primary likewise
 // denies a project's second primary room.
-func (s *Store) UpsertResProjectRoom(ctx context.Context, projectUID, roomID, role string, isPrimary bool, roomKind string, a Actor) error {
-	if s.Res == nil {
-		return fmt.Errorf("task: bind res project room %q: the res schema pool is not configured", roomID)
+func (s *Store) UpsertProjectRoom(ctx context.Context, projectUID, roomID, role string, isPrimary bool, roomKind string, a Actor) error {
+	if s.DB == nil {
+		return fmt.Errorf("task: bind project room %q: the work schema pool is not configured", roomID)
 	}
 	primary := 0
 	if isPrimary {
 		primary = 1
 	}
 	now := s.now()
-	tx, err := s.Res.BeginTx(ctx, nil)
+	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("task: bind res project room %q: %w", roomID, err)
+		return fmt.Errorf("task: bind project room %q: %w", roomID, err)
 	}
 	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.ExecContext(ctx, "INSERT INTO project_rooms (room_id, project_uid, role, is_primary, room_kind, bound_by, created_at) VALUES (?, ?, ?, ?, ?, 'api', ?)", roomID, projectUID, role, primary, projectRoomKind(roomKind), now); err != nil {
-		return fmt.Errorf("task: bind res project room %q to project %q: %w", roomID, projectUID, err)
+		return fmt.Errorf("task: bind project room %q to project %q: %w", roomID, projectUID, err)
 	}
 	if err := auditRecordResource(ctx, tx, a, "project.bindRoom", projectUID, "", nil, now); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("task: bind res project room %q: %w", roomID, err)
+		return fmt.Errorf("task: bind project room %q: %w", roomID, err)
 	}
 	return nil
 }
@@ -721,21 +689,21 @@ func standaloneProjectKey(scope string) string {
 	return "standalone-" + clean
 }
 
-// DeleteResProjectRoom removes one room binding of the project. The bool
+// DeleteProjectRoom removes one room binding of the project. The bool
 // reports whether a row matched (false = the room was not bound).
-func (s *Store) DeleteResProjectRoom(ctx context.Context, projectUID, roomID string, a Actor) (bool, error) {
-	if s.Res == nil {
-		return false, fmt.Errorf("task: unbind res project room %q: the res schema pool is not configured", roomID)
+func (s *Store) DeleteProjectRoom(ctx context.Context, projectUID, roomID string, a Actor) (bool, error) {
+	if s.DB == nil {
+		return false, fmt.Errorf("task: unbind project room %q: the work schema pool is not configured", roomID)
 	}
 	now := s.now()
-	tx, err := s.Res.BeginTx(ctx, nil)
+	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
-		return false, fmt.Errorf("task: unbind res project room %q: %w", roomID, err)
+		return false, fmt.Errorf("task: unbind project room %q: %w", roomID, err)
 	}
 	defer func() { _ = tx.Rollback() }()
 	res, err := tx.ExecContext(ctx, "DELETE FROM project_rooms WHERE room_id = ? AND project_uid = ?", roomID, projectUID)
 	if err != nil {
-		return false, fmt.Errorf("task: unbind res project room %q from project %q: %w", roomID, projectUID, err)
+		return false, fmt.Errorf("task: unbind project room %q from project %q: %w", roomID, projectUID, err)
 	}
 	n, _ := res.RowsAffected()
 	if n > 0 {
@@ -744,7 +712,7 @@ func (s *Store) DeleteResProjectRoom(ctx context.Context, projectUID, roomID str
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return false, fmt.Errorf("task: unbind res project room %q: %w", roomID, err)
+		return false, fmt.Errorf("task: unbind project room %q: %w", roomID, err)
 	}
 	return n > 0, nil
 }
@@ -954,11 +922,11 @@ func (s *Store) TaskCountsByProject(ctx context.Context, projectUIDs []string) (
 	return out, rows.Err()
 }
 
-// PrimaryProjectRoomsForProjects batches res.project_rooms primary bindings for
-// the project list. A nil Res pool keeps single-schema test stores unchanged.
+// PrimaryProjectRoomsForProjects batches work.project_rooms primary bindings for
+// the project list. A nil work pool keeps single-schema test stores unchanged.
 func (s *Store) PrimaryProjectRoomsForProjects(ctx context.Context, projectUIDs []string) (map[string]string, error) {
 	out := make(map[string]string, len(projectUIDs))
-	if len(projectUIDs) == 0 || s.Res == nil {
+	if len(projectUIDs) == 0 || s.DB == nil {
 		return out, nil
 	}
 	args := make([]any, 0, len(projectUIDs))
@@ -967,7 +935,7 @@ func (s *Store) PrimaryProjectRoomsForProjects(ctx context.Context, projectUIDs 
 	}
 	q := "SELECT project_uid, room_id, role, is_primary FROM project_rooms WHERE project_uid IN (" +
 		sqlPlaceholders(len(projectUIDs)) + ") AND invalidated_at IS NULL"
-	rows, err := s.Res.QueryContext(ctx, q, args...)
+	rows, err := s.DB.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, fmt.Errorf("task: project primary rooms: %w", err)
 	}

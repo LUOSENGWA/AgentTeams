@@ -213,16 +213,15 @@ type Store struct {
 	// Ops is the ops pool used for the task-write Idempotency-Key ledger
 	// (ops.idempotency_keys). nil disables replay.
 	Ops *sql.DB
-	// Res is the resources-schema pool (L1 rooms endpoint reads the
-	// res.project_rooms bindings). nil keeps single-schema test stores
-	// (ListResProjectRooms then returns an empty list).
+	// Res is the resources-schema pool for res-owned projections
+	// (teams, humans). Project-room bindings live in work.project_rooms
+	// (the work pool) since the res->work migration; res.project_rooms
+	// is frozen read-only. nil keeps single-schema test stores.
 	Res *sql.DB
-	// ResSchema is the resources schema name parsed from the Res DSN.
-	// Project create binds project_rooms inside the work transaction with a
-	// schema-qualified INSERT, so the project row and its primary room
-	// binding commit together on the shared v1 database instance. Empty
-	// keeps the legacy separate-transaction fallback (tests / split
-	// deployments) where the binding runs after the project commit.
+	// ResSchema is the resources schema name parsed from the Res DSN,
+	// used only to resolve res.teams team_uids inside work transactions.
+	// Empty keeps the legacy fallback (the unresolvable ref is kept
+	// verbatim and the ACL lookup also accepts the slug form).
 	ResSchema string
 	// Policies, when set, enforces config.policy quota (kind=quota) on task
 	// creation. nil disables enforcement.
@@ -1520,12 +1519,12 @@ func (s *Store) propagateCancellation(ctx context.Context, tx *sql.Tx, cancelled
 }
 
 // resolveProjectForTask fills a missing project linkage from the room
-// bindings (res.project_rooms): intake tasks created by a Leader carry
+// bindings (work.project_rooms): intake tasks created by a Leader carry
 // source_room_id/room_id in their metadata but no project_id, so without
 // this fallback the task row (and its project feed) stays project-less.
-// Nil Res keeps single-schema test stores on the old path.
+// A nil work pool keeps single-schema test stores on the old path.
 func (s *Store) resolveProjectForTask(ctx context.Context, t *Task) {
-	if t == nil || t.ProjectUID != "" || s.Res == nil || len(t.MetadataJSON) == 0 {
+	if t == nil || t.ProjectUID != "" || s.DB == nil || len(t.MetadataJSON) == 0 {
 		return
 	}
 	var doc map[string]any
@@ -1543,7 +1542,7 @@ func (s *Store) resolveProjectForTask(ctx context.Context, t *Task) {
 	}
 	for _, room := range rooms {
 		var uid, team string
-		if err := s.Res.QueryRowContext(ctx, "SELECT project_uid, COALESCE(team_uid, '') FROM res.project_rooms WHERE room_id = ?", room).Scan(&uid, &team); err == nil && uid != "" {
+		if err := s.DB.QueryRowContext(ctx, "SELECT project_uid, COALESCE(team_uid, '') FROM project_rooms WHERE room_id = ?", room).Scan(&uid, &team); err == nil && uid != "" {
 			t.ProjectUID = uid
 			if t.TeamID == "" && team != "" {
 				t.TeamID = team

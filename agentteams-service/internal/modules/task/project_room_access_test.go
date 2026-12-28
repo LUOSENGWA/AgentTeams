@@ -22,7 +22,7 @@ func TestListProjectRoomAccessExpandsMembersAndTeams(t *testing.T) {
 	store := NewStore(workDB)
 	store.Res = resDB
 
-	resMock.ExpectQuery(regexp.QuoteMeta(projectRoomInviteRoomsQuery)).
+	workMock.ExpectQuery(regexp.QuoteMeta(projectRoomInviteRoomsQuery)).
 		WillReturnRows(sqlmock.NewRows([]string{"room_id", "project_uid"}).
 			AddRow("!room-a:mtx", "proj-a"))
 	workMock.ExpectQuery(regexp.QuoteMeta(projectRoomInviteRefsQuery)).

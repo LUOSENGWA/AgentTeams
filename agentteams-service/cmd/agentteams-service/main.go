@@ -984,8 +984,8 @@ func run(args []string) int {
 			sessTaskStore = taskStore
 			sessTaskACL = task.NewACLEvaluator(taskStore)
 			taskStore.Ops = pools.Ops
-			// L1 rooms endpoint: the res.project_rooms bindings live in the
-			// resources schema.
+			// L1 rooms endpoint: project-room bindings live in work.project_rooms
+			// (the work pool); the Res pool still serves res-owned projections.
 			taskStore.Res = pools.Res
 			if cfg.ResDSN != "" {
 				if schema, serr := db.SchemaOf(cfg.ResDSN); serr == nil {

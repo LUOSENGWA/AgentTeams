@@ -1,7 +1,7 @@
 // Command project-room-migrate is the non-destructive legacy project-room
 // backfill tool (16 数据模型 §2.4; 28 真实语料 §7.6).
 //
-// It reads work.projects / work.tasks / res.project_rooms and the Matrix
+// It reads work.projects / work.tasks / work.project_rooms and the Matrix
 // room.meta state, then reports (default dry-run) the add-only actions:
 //   - legacy project_room_id -> project_rooms(role=project) when the room is
 //     not a runtime room;
@@ -76,15 +76,17 @@ type bindingRow struct {
 
 func main() {
 	workDSN := flag.String("work-dsn", os.Getenv("AGENTTEAMS_SERVICE_WORK_DSN"), "work schema DSN")
-	resDSN := flag.String("res-dsn", os.Getenv("AGENTTEAMS_SERVICE_RES_DSN"), "res schema DSN")
+	// Deprecated: bindings now live in work.project_rooms; kept for
+	// caller compatibility and no longer required or used.
+	_ = flag.String("res-dsn", os.Getenv("AGENTTEAMS_SERVICE_RES_DSN"), "deprecated: bindings are work-only")
 	matrixURL := flag.String("matrix-url", os.Getenv("AGENTTEAMS_MATRIX_URL"), "Matrix homeserver base URL")
 	matrixToken := flag.String("matrix-token", os.Getenv("AGENTTEAMS_MATRIX_ADMIN_TOKEN"), "Matrix admin token")
 	apply := flag.Bool("apply", false, "write add-only changes (default: dry-run)")
 	createRooms := flag.Bool("create-rooms", false, "create a project_room for active non-standalone projects with no primary room (requires -apply to write)")
 	reportPath := flag.String("report", "", "report output path (.json)")
 	flag.Parse()
-	if *workDSN == "" || *resDSN == "" {
-		fmt.Fprintln(os.Stderr, "project-room-migrate: -work-dsn and -res-dsn are required")
+	if *workDSN == "" {
+		fmt.Fprintln(os.Stderr, "project-room-migrate: -work-dsn is required")
 		os.Exit(2)
 	}
 	ctx := context.Background()
@@ -93,13 +95,8 @@ func main() {
 		fatal("open work", err)
 	}
 	defer work.Close()
-	res, err := db.Open(ctx, *resDSN)
-	if err != nil {
-		fatal("open res", err)
-	}
-	defer res.Close()
 	rep := report{GeneratedAt: time.Now().UTC().Format(time.RFC3339), DryRun: !*apply, Actions: []action{}, RoomKinds: map[string]int{}}
-	if err := run(ctx, work, res, *matrixURL, *matrixToken, *apply, *createRooms, &rep); err != nil {
+	if err := run(ctx, work, *matrixURL, *matrixToken, *apply, *createRooms, &rep); err != nil {
 		fatal("migrate", err)
 	}
 	raw, _ := json.MarshalIndent(rep, "", "  ")
@@ -120,7 +117,7 @@ func fatal(what string, err error) {
 	os.Exit(1)
 }
 
-func run(ctx context.Context, work, res *sql.DB, matrixURL, matrixToken string, apply, createRooms bool, rep *report) error {
+func run(ctx context.Context, work *sql.DB, matrixURL, matrixToken string, apply, createRooms bool, rep *report) error {
 	projects, err := loadProjects(ctx, work)
 	if err != nil {
 		return err
@@ -129,7 +126,7 @@ func run(ctx context.Context, work, res *sql.DB, matrixURL, matrixToken string, 
 	if err != nil {
 		return err
 	}
-	bindings, err := loadBindings(ctx, res)
+	bindings, err := loadBindings(ctx, work)
 	if err != nil {
 		return err
 	}
@@ -182,7 +179,7 @@ func run(ctx context.Context, work, res *sql.DB, matrixURL, matrixToken string, 
 			if isRuntime(kind) {
 				add(action{Action: "invalidate", Entity: "project", EntityID: p.UID, RoomID: b.RoomID, Role: b.Role, RoomKind: kind, Reason: "runtime room cannot be a project room"})
 				if apply {
-					if err := invalidate(ctx, res, b.RoomID, p.UID, "runtime room cannot be a project room"); err != nil {
+					if err := invalidate(ctx, work, b.RoomID, p.UID, "runtime room cannot be a project room"); err != nil {
 						return err
 					}
 				}
@@ -210,7 +207,7 @@ func run(ctx context.Context, work, res *sql.DB, matrixURL, matrixToken string, 
 				if b, ok := bound[candidate]; ok && !b.Invalidated {
 					add(action{Action: "invalidate", Entity: "project", EntityID: p.UID, RoomID: candidate, Role: b.Role, RoomKind: kind, Reason: "runtime room cannot be a project room"})
 					if apply {
-						if err := invalidate(ctx, res, candidate, p.UID, "runtime room cannot be a project room"); err != nil {
+						if err := invalidate(ctx, work, candidate, p.UID, "runtime room cannot be a project room"); err != nil {
 							return err
 						}
 					}
@@ -225,7 +222,7 @@ func run(ctx context.Context, work, res *sql.DB, matrixURL, matrixToken string, 
 				isPrimary := !primary[p.UID]
 				add(action{Action: "bind", Entity: "project", EntityID: p.UID, RoomID: candidate, Role: "project", RoomKind: "project_room", Reason: "legacy project_room_id"})
 				if apply {
-					if err := bind(ctx, res, candidate, p.UID, "project", isPrimary, "legacy"); err != nil {
+					if err := bind(ctx, work, candidate, p.UID, "project", isPrimary, "legacy"); err != nil {
 						return err
 					}
 					// Keep the in-run view current: a later task bind for the
@@ -253,7 +250,7 @@ func run(ctx context.Context, work, res *sql.DB, matrixURL, matrixToken string, 
 			if err != nil {
 				return fmt.Errorf("create project room for %s: %w", p.UID, err)
 			}
-			if err := bind(ctx, res, roomID, p.UID, "project", true, "migration"); err != nil {
+			if err := bind(ctx, work, roomID, p.UID, "project", true, "migration"); err != nil {
 				return err
 			}
 			bound[roomID] = bindingRow{RoomID: roomID, ProjectUID: p.UID, Role: "project", IsPrimary: true}
@@ -278,7 +275,7 @@ func run(ctx context.Context, work, res *sql.DB, matrixURL, matrixToken string, 
 		}
 		add(action{Action: "bind", Entity: "task", EntityID: t.ID, RoomID: t.OriginRoomID, Role: "task", RoomKind: "task_room", Reason: "legacy task room"})
 		if apply {
-			if err := bind(ctx, res, t.OriginRoomID, t.ProjectUID, "task", false, "legacy"); err != nil {
+			if err := bind(ctx, work, t.OriginRoomID, t.ProjectUID, "task", false, "legacy"); err != nil {
 				return err
 			}
 			bound[t.OriginRoomID] = bindingRow{RoomID: t.OriginRoomID, ProjectUID: t.ProjectUID, Role: "task"}
@@ -371,8 +368,8 @@ func loadTasks(ctx context.Context, work *sql.DB) ([]taskRow, error) {
 	return out, rows.Err()
 }
 
-func loadBindings(ctx context.Context, res *sql.DB) ([]bindingRow, error) {
-	rows, err := res.QueryContext(ctx, "SELECT room_id, project_uid, role, COALESCE(room_kind,''), is_primary, invalidated_at IS NOT NULL FROM project_rooms")
+func loadBindings(ctx context.Context, work *sql.DB) ([]bindingRow, error) {
+	rows, err := work.QueryContext(ctx, "SELECT room_id, project_uid, role, COALESCE(room_kind,''), is_primary, invalidated_at IS NOT NULL FROM project_rooms")
 	if err != nil {
 		return nil, err
 	}
@@ -388,14 +385,14 @@ func loadBindings(ctx context.Context, res *sql.DB) ([]bindingRow, error) {
 	return out, rows.Err()
 }
 
-func bind(ctx context.Context, res *sql.DB, roomID, projectUID, role string, primary bool, source string) error {
-	_, err := res.ExecContext(ctx, "INSERT INTO project_rooms (room_id, project_uid, role, is_primary, room_kind, bound_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+func bind(ctx context.Context, work *sql.DB, roomID, projectUID, role string, primary bool, source string) error {
+	_, err := work.ExecContext(ctx, "INSERT INTO project_rooms (room_id, project_uid, role, is_primary, room_kind, bound_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
 		roomID, projectUID, role, boolInt(primary), map[string]string{"project": "project_room", "task": "task_room"}[role], source, time.Now().UTC())
 	return err
 }
 
-func invalidate(ctx context.Context, res *sql.DB, roomID, projectUID, reason string) error {
-	_, err := res.ExecContext(ctx, "UPDATE project_rooms SET is_primary = 0, invalidated_at = ?, invalid_reason = ? WHERE room_id = ? AND project_uid = ?",
+func invalidate(ctx context.Context, work *sql.DB, roomID, projectUID, reason string) error {
+	_, err := work.ExecContext(ctx, "UPDATE project_rooms SET is_primary = 0, invalidated_at = ?, invalid_reason = ? WHERE room_id = ? AND project_uid = ?",
 		time.Now().UTC(), reason, roomID, projectUID)
 	return err
 }

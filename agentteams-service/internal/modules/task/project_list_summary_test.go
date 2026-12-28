@@ -21,7 +21,7 @@ func TestPrimaryProjectRoomsForProjects(t *testing.T) {
 			AddRow("p1", "!project:test", "project", 1).
 			AddRow("p2", "!project2:test", "project", 0))
 
-	got, err := (&Store{Res: db}).PrimaryProjectRoomsForProjects(context.Background(), []string{"p1", "p2", "p3"})
+	got, err := (&Store{DB: db}).PrimaryProjectRoomsForProjects(context.Background(), []string{"p1", "p2", "p3"})
 	if err != nil {
 		t.Fatal(err)
 	}

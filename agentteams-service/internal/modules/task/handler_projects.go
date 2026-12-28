@@ -559,7 +559,7 @@ type projectRoomsResponse struct {
 // Room data comes only from the service DB's authoritative fields:
 // projects.metadata_json (the committed legacy meta document's room_id /
 // project_room_id / source_room_id), projects.origin_room_id,
-// res.project_rooms role bindings, and tasks.origin_room_id. Duplicate
+// work.project_rooms role bindings, and tasks.origin_room_id. Duplicate
 // room ids collapse first-wins in the order project > source > task. A
 // denied read of an existing project answers 404 not_found — never 403 —
 // so project refs stay non-enumerable (the hiding contract, stronger
@@ -598,11 +598,11 @@ func (h *Handler) getProjectRooms(w http.ResponseWriter, r *http.Request) {
 		seen[roomID] = true
 		rooms = append(rooms, projectRoom{RoomID: roomID, Kind: kind, TaskID: taskID, Title: title})
 	}
-	// 1. res.project_rooms role bindings (kind = role) are the ONLY project
+	// 1. work.project_rooms role bindings (kind = role) are the ONLY project
 	// rooms. Legacy meta/origin/task origin values are provenance, never a
 	// binding substitute: a project page that shows a leader DM as its room
 	// is exactly the defect this split removes.
-	if bings, berr := h.Store.ListResProjectRooms(r.Context(), p.UID); berr == nil {
+	if bings, berr := h.Store.ListProjectRooms(r.Context(), p.UID); berr == nil {
 		for _, b := range bings {
 			addRoom(b.RoomID, b.Role, "", p.Name)
 		}
@@ -637,10 +637,10 @@ func (h *Handler) getProjectRooms(w http.ResponseWriter, r *http.Request) {
 }
 
 // putProjectRoom binds one Matrix room to the project (SPEC-PROJECT-UID-
-// CA v2, C-side): the write API for the res.project_rooms bindings that
+// CA v2, C-side): the write API for the work.project_rooms bindings that
 // getProjectRooms already reads and the createTask A-side inference
 // resolves. Body = {room_id, role, is_primary}: role defaults to
-// "project" and must stay inside the res schema role enum, is_primary
+// "project" and must stay inside the work.project_rooms role set, is_primary
 // defaults to false. room_id is strict: a room already bound to any
 // project answers 409 (never last-wins), and a project's second primary
 // room answers 409 via the uk_project_primary constraint. The path
@@ -707,7 +707,7 @@ func (h *Handler) putProjectRoom(w http.ResponseWriter, r *http.Request) {
 		writeTaskError(w, err)
 		return
 	}
-	if err := h.Store.UpsertResProjectRoom(r.Context(), p.UID, roomID, body.Role, body.IsPrimary, body.RoomKind, actorOf(r)); err != nil {
+	if err := h.Store.UpsertProjectRoom(r.Context(), p.UID, roomID, body.Role, body.IsPrimary, body.RoomKind, actorOf(r)); err != nil {
 		writeTaskError(w, err)
 		return
 	}
@@ -738,7 +738,7 @@ func (h *Handler) deleteProjectRoom(w http.ResponseWriter, r *http.Request) {
 		writeTaskError(w, err)
 		return
 	}
-	deleted, derr := h.Store.DeleteResProjectRoom(r.Context(), p.UID, roomID, actorOf(r))
+	deleted, derr := h.Store.DeleteProjectRoom(r.Context(), p.UID, roomID, actorOf(r))
 	if derr != nil {
 		writeTaskError(w, derr)
 		return

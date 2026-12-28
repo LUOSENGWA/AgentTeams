@@ -66,7 +66,7 @@ type invitationHumanDocument struct {
 
 // ListProjectRoomInvites returns the direct-human invitation targets for
 // active primary project rooms. The ACL authority is work.project_members;
-// res.project_rooms supplies the room binding and res.humans supplies the
+// work.project_rooms supplies the room binding and res.humans supplies the
 // live identity. Only direct human principals that resolve to an Active
 // human with a Matrix user id are returned: team-derived grants, worker
 // principals, deleted or inactive humans, and non-primary, task, or
@@ -141,7 +141,7 @@ func (s *Store) ListProjectRoomInvites(ctx context.Context) ([]ProjectRoomInvite
 }
 
 func (s *Store) listActivePrimaryProjectRooms(ctx context.Context) ([]projectRoomInviteRoom, error) {
-	rows, err := s.Res.QueryContext(ctx,
+	rows, err := s.DB.QueryContext(ctx,
 		"SELECT room_id, project_uid FROM project_rooms WHERE role = 'project' AND is_primary = 1 AND invalidated_at IS NULL ORDER BY room_id, project_uid")
 	if err != nil {
 		return nil, fmt.Errorf("task: list project room invite rooms: %w", err)
@@ -171,7 +171,7 @@ func (s *Store) listActivePrimaryProjectRooms(ctx context.Context) ([]projectRoo
 // projection degrades to the stored identities without alias expansion.
 func (s *Store) ListProjectRoomAccess(ctx context.Context) ([]ProjectRoomAccess, error) {
 	out := make([]ProjectRoomAccess, 0)
-	if s.DB == nil || s.Res == nil {
+	if s.DB == nil {
 		return out, nil
 	}
 	rooms, err := s.listActivePrimaryProjectRooms(ctx)

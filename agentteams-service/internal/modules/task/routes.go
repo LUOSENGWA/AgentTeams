@@ -44,7 +44,7 @@ var Routes = []Route{
 	{Method: "POST", Pattern: "/internal/v1/projects/{uid}/nodes"},
 	{Method: "DELETE", Pattern: "/internal/v1/projects/{uid}/nodes/{nodeId}"},
 	// SPEC-PROJECT-UID-CA v2 (C-side): the write API for the
-	// res.project_rooms bindings (room_id strict; an already-bound room
+	// work.project_rooms bindings (room_id strict; an already-bound room
 	// answers 409, never last-wins).
 	{Method: "PUT", Pattern: "/internal/v1/projects/{uid}/rooms"},
 	// Unbind one room from the project (idempotent 404 when not bound).

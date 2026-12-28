@@ -50,7 +50,7 @@ func projectRoomInviteHumansQuery(refCount int) string {
 func TestGetProjectRoomInvitesIncludesOnlyActiveDirectHumans(t *testing.T) {
 	mux, workMock, resMock := newProjectRoomInviteTestHandler(t)
 
-	resMock.ExpectQuery(regexp.QuoteMeta(projectRoomInviteRoomsQuery)).
+	workMock.ExpectQuery(regexp.QuoteMeta(projectRoomInviteRoomsQuery)).
 		WillReturnRows(sqlmock.NewRows([]string{"room_id", "project_uid"}).
 			AddRow("!project-a:mtx", "proj-a"))
 
@@ -128,7 +128,7 @@ func TestGetProjectRoomInvitesIncludesOnlyActiveDirectHumans(t *testing.T) {
 }
 
 func TestGetProjectRoomInvitesEndpointUsesInternalAuth(t *testing.T) {
-	mux, _, resMock := newProjectRoomInviteTestHandler(t)
+	mux, workMock, resMock := newProjectRoomInviteTestHandler(t)
 	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 	token := "internal-secret"
 	guarded := httpapi.InternalAuth(token, 5*time.Minute, func() time.Time { return now }, mux)
@@ -165,7 +165,7 @@ func TestGetProjectRoomInvitesEndpointUsesInternalAuth(t *testing.T) {
 		})
 	}
 
-	resMock.ExpectQuery(regexp.QuoteMeta(projectRoomInviteRoomsQuery)).
+	workMock.ExpectQuery(regexp.QuoteMeta(projectRoomInviteRoomsQuery)).
 		WillReturnRows(sqlmock.NewRows([]string{"room_id", "project_uid"}))
 	req := httptest.NewRequest(http.MethodGet, "/internal/v1/projects/room-invites", nil)
 	req.Header.Set("Authorization", "Bearer "+token)
@@ -179,15 +179,18 @@ func TestGetProjectRoomInvitesEndpointUsesInternalAuth(t *testing.T) {
 	if got := strings.TrimSpace(w.Body.String()); got != `{"invites":[]}` {
 		t.Fatalf("empty body = %s", got)
 	}
+	if err := workMock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("work expectations: %v", err)
+	}
 	if err := resMock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("res expectations: %v", err)
 	}
 }
 
 func TestGetProjectRoomInvitesStoreError(t *testing.T) {
-	mux, _, resMock := newProjectRoomInviteTestHandler(t)
-	resMock.ExpectQuery(regexp.QuoteMeta(projectRoomInviteRoomsQuery)).
-		WillReturnError(errors.New("res unavailable"))
+	mux, workMock, _ := newProjectRoomInviteTestHandler(t)
+	workMock.ExpectQuery(regexp.QuoteMeta(projectRoomInviteRoomsQuery)).
+		WillReturnError(errors.New("work unavailable"))
 
 	req := httptest.NewRequest(http.MethodGet, "/internal/v1/projects/room-invites", nil)
 	w := httptest.NewRecorder()
@@ -195,7 +198,7 @@ func TestGetProjectRoomInvitesStoreError(t *testing.T) {
 	if w.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d body=%s", w.Code, w.Body.String())
 	}
-	if err := resMock.ExpectationsWereMet(); err != nil {
-		t.Fatalf("res expectations: %v", err)
+	if err := workMock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("work expectations: %v", err)
 	}
 }

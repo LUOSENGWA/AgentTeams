@@ -486,14 +486,14 @@ func (s *Store) ListImportBatches(ctx context.Context, limit int) ([]*ImportBatc
 // RollbackImportBatch removes the rows created by one completed batch.
 
 // importLegacyProjectRooms projects the legacy room fields onto
-// res.project_rooms (13/28 §7.6): project_room_id -> role=project primary,
+// work.project_rooms (13/28 §7.6): project_room_id -> role=project primary,
 // each task room_id -> role=task. source_room_id is provenance and is handled
 // separately by importProjectWorkflow. A room already bound to another
 // project is recorded as an import conflict and kept live (no silent rebind).
 func (s *Store) importLegacyProjectRooms(ctx context.Context, projectUID string, meta map[string]any, batchID string) (*RoomImportReport, error) {
 	preview := previewLegacyRooms(meta)
 	rep := &RoomImportReport{ProjectRoom: preview.ProjectRoom, TaskRooms: preview.TaskRooms}
-	if s.Res == nil {
+	if s.DB == nil {
 		rep.Skipped = preview.Bound
 		return rep, nil
 	}
@@ -511,7 +511,7 @@ func (s *Store) importLegacyProjectRooms(ctx context.Context, projectUID string,
 			return nil
 		}
 		var existing string
-		err := s.Res.QueryRowContext(ctx, "SELECT project_uid FROM project_rooms WHERE room_id = ?", roomID).Scan(&existing)
+		err := s.DB.QueryRowContext(ctx, "SELECT project_uid FROM project_rooms WHERE room_id = ?", roomID).Scan(&existing)
 		switch {
 		case err == nil:
 			if existing == projectUID {
@@ -524,7 +524,7 @@ func (s *Store) importLegacyProjectRooms(ctx context.Context, projectUID string,
 		primary := wantPrimary
 		if primary {
 			var n int
-			if err := s.Res.QueryRowContext(ctx, "SELECT COUNT(*) FROM project_rooms WHERE project_uid = ? AND is_primary = 1 AND invalidated_at IS NULL", projectUID).Scan(&n); err != nil {
+			if err := s.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM project_rooms WHERE project_uid = ? AND is_primary = 1 AND invalidated_at IS NULL", projectUID).Scan(&n); err != nil {
 				return fmt.Errorf("task: import legacy primary check %q: %w", roomID, err)
 			}
 			primary = n == 0
@@ -533,7 +533,7 @@ func (s *Store) importLegacyProjectRooms(ctx context.Context, projectUID string,
 		if role == "task" {
 			kind = "task_room"
 		}
-		_, err = s.Res.ExecContext(ctx,
+		_, err = s.DB.ExecContext(ctx,
 			"INSERT INTO project_rooms (room_id, project_uid, role, is_primary, room_kind, bound_by, created_at) VALUES (?, ?, ?, ?, ?, 'legacy', ?)",
 			roomID, projectUID, role, boolInt(primary), kind, now)
 		if err != nil {
@@ -662,9 +662,9 @@ func (s *Store) RollbackImportBatch(ctx context.Context, batchID string, a Actor
 	if err != nil {
 		return err
 	}
-	if len(roomIDs) > 0 && s.Res != nil {
+	if len(roomIDs) > 0 && s.DB != nil {
 		for _, roomID := range roomIDs {
-			if _, err := s.Res.ExecContext(ctx, "DELETE FROM project_rooms WHERE room_id = ?", roomID); err != nil {
+			if _, err := s.DB.ExecContext(ctx, "DELETE FROM project_rooms WHERE room_id = ?", roomID); err != nil {
 				return fmt.Errorf("task: rollback project room %q: %w", roomID, err)
 			}
 		}

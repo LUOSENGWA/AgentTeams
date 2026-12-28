@@ -1,7 +1,7 @@
 package task
 
 // SPEC-PROJECT-UID-CA v2 construction tests: the A-side room->project
-// inference in createTask and the C-side res.project_rooms binding write
+// inference in createTask and the C-side work.project_rooms binding write
 // API (PUT /projects/{uid}/rooms). Store level is sqlmock-based (the
 // service unit-test convention, DB-free); handler level covers the
 // status-code contract of the new endpoint and the inference semantics.
@@ -58,7 +58,7 @@ func TestCreateTaskRoomInferenceFillsProject(t *testing.T) {
 	mux := http.NewServeMux()
 	h.RegisterAt(mux, "/internal/v1")
 
-	resMock.ExpectQuery(regexp.QuoteMeta(roomBindingQuery)).
+	workMock.ExpectQuery(regexp.QuoteMeta(roomBindingQuery)).
 		WithArgs("!room-a:matrix-local").
 		WillReturnRows(sqlmock.NewRows([]string{"project_uid"}).AddRow("proj-1"))
 	workMock.ExpectQuery(regexp.QuoteMeta("FROM projects WHERE project_uid = ?")).
@@ -117,7 +117,7 @@ func TestCreateTaskRoomUnboundRequiresStandalone(t *testing.T) {
 	mux := http.NewServeMux()
 	h.RegisterAt(mux, "/internal/v1")
 
-	resMock.ExpectQuery(regexp.QuoteMeta(roomBindingQuery)).
+	workMock.ExpectQuery(regexp.QuoteMeta(roomBindingQuery)).
 		WithArgs("!room-b:matrix-local").
 		WillReturnError(sql.ErrNoRows)
 
@@ -252,7 +252,7 @@ func TestCreateTaskRoomLookupErrorFailsCreate(t *testing.T) {
 	mux := http.NewServeMux()
 	h.RegisterAt(mux, "/internal/v1")
 
-	resMock.ExpectQuery(regexp.QuoteMeta(roomBindingQuery)).
+	workMock.ExpectQuery(regexp.QuoteMeta(roomBindingQuery)).
 		WillReturnError(errors.New("res pool down"))
 
 	req := httptest.NewRequest(http.MethodPost, "/internal/v1/tasks", strings.NewReader(
@@ -273,14 +273,14 @@ func TestCreateTaskRoomLookupErrorFailsCreate(t *testing.T) {
 	}
 }
 
-// TestGetProjectUIDByRoomNoResPool pins the nil-res-pool contract
+// TestGetProjectUIDByRoomNoWorkPool pins the nil-work-pool contract
 // (single-schema deployments): the lookup is a no-op that resolves to
 // the empty project without an error.
-func TestGetProjectUIDByRoomNoResPool(t *testing.T) {
+func TestGetProjectUIDByRoomNoWorkPool(t *testing.T) {
 	s := NewStore(nil)
 	uid, err := s.GetProjectUIDByRoom(context.Background(), "!room-x")
 	if err != nil || uid != "" {
-		t.Fatalf("GetProjectUIDByRoom = (%q, %v), want empty uid and nil error on a nil res pool", uid, err)
+		t.Fatalf("GetProjectUIDByRoom = (%q, %v), want empty uid and nil error on a nil work pool", uid, err)
 	}
 }
 
@@ -288,10 +288,11 @@ func TestGetProjectUIDByRoomNoResPool(t *testing.T) {
 // C-side: PUT /projects/{uid}/rooms
 // ---------------------------------------------------------------------------
 
-// putProjectRoomSetup wires a handler with a work pool and a res pool.
-// No expectation is pre-set: callers add expectProjectRow for every test
-// that reaches the project lookup, and the binding-write expectation on
-// the res pool. An unexpected work-pool query fails the test with a
+// putProjectRoomSetup wires a handler with a work pool (and a res pool
+// for the res-owned projections). No expectation is pre-set: callers add
+// expectProjectRow for every test that reaches the project lookup, and
+// the binding-write expectation on the work pool. An unexpected query
+// fails the test with a
 // non-4xx status = the "validation paths touch nothing" guarantee.
 func putProjectRoomSetup(t *testing.T) (*http.ServeMux, sqlmock.Sqlmock, sqlmock.Sqlmock) {
 	t.Helper()
@@ -318,11 +319,11 @@ func putProjectRoomSetup(t *testing.T) (*http.ServeMux, sqlmock.Sqlmock, sqlmock
 func TestPutProjectRoomBinds(t *testing.T) {
 	mux, workMock, resMock := putProjectRoomSetup(t)
 	expectProjectRow(workMock, "proj-1")
-	resMock.ExpectBegin()
-	resMock.ExpectExec(regexp.QuoteMeta("INSERT INTO project_rooms")).
+	workMock.ExpectBegin()
+	workMock.ExpectExec(regexp.QuoteMeta("INSERT INTO project_rooms")).
 		WillReturnResult(sqlmock.NewResult(1, 1))
-	resMock.ExpectExec("INSERT INTO .*audit_events").WillReturnResult(sqlmock.NewResult(1, 1))
-	resMock.ExpectCommit()
+	workMock.ExpectExec("INSERT INTO .*audit_events").WillReturnResult(sqlmock.NewResult(1, 1))
+	workMock.ExpectCommit()
 
 	req := httptest.NewRequest(http.MethodPut, "/internal/v1/projects/proj-1/rooms", strings.NewReader(
 		"{\"room_id\":\"!room-1:matrix-local\"}"))
@@ -358,10 +359,10 @@ func TestPutProjectRoomBinds(t *testing.T) {
 func TestPutProjectRoomAlreadyBound409(t *testing.T) {
 	mux, workMock, resMock := putProjectRoomSetup(t)
 	expectProjectRow(workMock, "proj-1")
-	resMock.ExpectBegin()
-	resMock.ExpectExec(regexp.QuoteMeta("INSERT INTO project_rooms")).
+	workMock.ExpectBegin()
+	workMock.ExpectExec(regexp.QuoteMeta("INSERT INTO project_rooms")).
 		WillReturnError(errors.New("Error 1062 (23000): Duplicate entry '!room-1:matrix-local' for key 'project_rooms.PRIMARY'"))
-	resMock.ExpectRollback()
+	workMock.ExpectRollback()
 
 	req := httptest.NewRequest(http.MethodPut, "/internal/v1/projects/proj-1/rooms", strings.NewReader(
 		"{\"room_id\":\"!room-1:matrix-local\"}"))
@@ -390,10 +391,10 @@ func TestPutProjectRoomAlreadyBound409(t *testing.T) {
 func TestPutProjectRoomSecondPrimary409(t *testing.T) {
 	mux, workMock, resMock := putProjectRoomSetup(t)
 	expectProjectRow(workMock, "proj-1")
-	resMock.ExpectBegin()
-	resMock.ExpectExec(regexp.QuoteMeta("INSERT INTO project_rooms")).
+	workMock.ExpectBegin()
+	workMock.ExpectExec(regexp.QuoteMeta("INSERT INTO project_rooms")).
 		WillReturnError(errors.New("Error 1062 (23000): Duplicate entry 'proj-1' for key 'project_rooms.uk_project_primary'"))
-	resMock.ExpectRollback()
+	workMock.ExpectRollback()
 
 	req := httptest.NewRequest(http.MethodPut, "/internal/v1/projects/proj-1/rooms", strings.NewReader(
 		"{\"room_id\":\"!room-2:matrix-local\",\"is_primary\":true}"))
@@ -461,7 +462,7 @@ func TestGetProjectRoomsLegacyProjectRoomIDOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { workDB.Close() })
-	s := NewStore(workDB) // no res pool: ListResProjectRooms is a nil no-op
+	s := NewStore(workDB) // work pool only: ListProjectRooms reads work.project_rooms
 	h := &Handler{Store: s}
 	mux := http.NewServeMux()
 	h.RegisterAt(mux, "/internal/v1")
@@ -475,6 +476,9 @@ func TestGetProjectRoomsLegacyProjectRoomIDOnly(t *testing.T) {
 		}).AddRow("proj-legacy", "legacy-key", "team", "team-1", "legacy-proj", "active",
 			"team", "", []byte{}, int64(1), time.Now(), time.Now(),
 			[]byte(`{"project_room_id":"!legacy-room:matrix-local"}`), ""))
+	workMock.ExpectQuery(regexp.QuoteMeta("SELECT room_id, role, room_kind FROM project_rooms WHERE project_uid = ? AND invalidated_at IS NULL ORDER BY is_primary DESC, created_at")).
+		WithArgs("proj-legacy").
+		WillReturnRows(sqlmock.NewRows([]string{"room_id", "role", "room_kind"}))
 	workMock.ExpectQuery(regexp.QuoteMeta("FROM tasks WHERE project_uid = ?")).
 		WithArgs("proj-legacy").
 		WillReturnRows(sqlmock.NewRows([]string{"id", "title", "origin_room_id"}))
@@ -529,6 +533,9 @@ func TestGetProjectRoomsProjectRoomIDWinsOverOriginColumn(t *testing.T) {
 		}).AddRow("proj-dup", "dup-key", "team", "team-1", "dup-proj", "active",
 			"team", "", []byte{}, int64(1), time.Now(), time.Now(),
 			[]byte(`{"project_room_id":"!dup-room:matrix-local"}`), "!dup-room:matrix-local"))
+	workMock.ExpectQuery(regexp.QuoteMeta("SELECT room_id, role, room_kind FROM project_rooms WHERE project_uid = ? AND invalidated_at IS NULL ORDER BY is_primary DESC, created_at")).
+		WithArgs("proj-dup").
+		WillReturnRows(sqlmock.NewRows([]string{"room_id", "role", "room_kind"}))
 	workMock.ExpectQuery(regexp.QuoteMeta("FROM tasks WHERE project_uid = ?")).
 		WithArgs("proj-dup").
 		WillReturnRows(sqlmock.NewRows([]string{"id", "title", "origin_room_id"}))

@@ -55,7 +55,7 @@ func main() {
 		os.Exit(2)
 	}
 	if resDSN == "" {
-		fmt.Fprintln(os.Stderr, "legacy-corpus-merge: AGENTTEAMS_SERVICE_RES_DSN is required (project_rooms bindings and human requester resolution)")
+		fmt.Fprintln(os.Stderr, "legacy-corpus-merge: AGENTTEAMS_SERVICE_RES_DSN is required (human requester resolution; project_rooms bindings live in work)")
 		os.Exit(2)
 	}
 	ctx := context.Background()
