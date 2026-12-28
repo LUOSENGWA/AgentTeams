@@ -4,8 +4,9 @@
 // controller/admin token) and starts a local turn for each task-room
 // message addressed to the agent. Configuration is by environment
 // variables (see innetwork.ConfigFromEnv); the default turn handler
-// journals selected turns as JSON lines. Hosts with a real agent loop
-// use innetwork.RunHost with their own handler instead of this binary.
+// journals selected turns as JSON lines. Set INNETWORK_EXECUTOR_CMD to
+// run the agent loop instead: each selected turn goes to the command,
+// whose stdout is posted back to the room as the agent's reply.
 package main
 
 import (
@@ -28,7 +29,12 @@ func main() {
 		fmt.Fprintf(os.Stderr, "innetwork-host: %v\n", err)
 		os.Exit(2)
 	}
-	if err := innetwork.RunHost(ctx, cfg, nil); err != nil {
+	handler, err := innetwork.HandlerFromConfig(cfg)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "innetwork-host: %v\n", err)
+		os.Exit(2)
+	}
+	if err := innetwork.RunHost(ctx, cfg, handler); err != nil {
 		fmt.Fprintf(os.Stderr, "innetwork-host: %v\n", err)
 		os.Exit(1)
 	}

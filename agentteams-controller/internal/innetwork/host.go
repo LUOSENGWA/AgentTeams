@@ -53,6 +53,13 @@ type Config struct {
 	// JournalPath, when non-empty, is used by JournalHandler when no
 	// explicit handler is supplied; empty means stdout.
 	JournalPath string
+	// ExecutorCmd, when non-empty, selects the agent loop: a host
+	// command run per selected turn (see CommandExecutor). Empty keeps
+	// the journal-only default.
+	ExecutorCmd string
+	// ExecutorTimeout bounds one executor invocation (default 5m when
+	// ExecutorCmd is set and the timeout is zero).
+	ExecutorTimeout time.Duration
 	// Logger receives host lifecycle messages; nil means log.Default.
 	Logger *log.Logger
 }
@@ -115,6 +122,7 @@ func ConfigFromEnv(getenv func(string) string) (Config, error) {
 	}
 	cfg.ProfilePath = getenv("INNETWORK_PROFILE_PATH")
 	cfg.JournalPath = getenv("INNETWORK_JOURNAL_PATH")
+	cfg.ExecutorCmd = getenv("INNETWORK_EXECUTOR_CMD")
 	var err error
 	if v := getenv("INNETWORK_POLL_INTERVAL"); v != "" {
 		if cfg.PollInterval, err = parseDuration(v); err != nil {
@@ -134,6 +142,11 @@ func ConfigFromEnv(getenv func(string) string) (Config, error) {
 	if v := getenv("INNETWORK_MAX_RETRY_BACKOFF"); v != "" {
 		if cfg.MaxRetryBackoff, err = parseDuration(v); err != nil {
 			return cfg, fmt.Errorf("innetwork host: INNETWORK_MAX_RETRY_BACKOFF: %w", err)
+		}
+	}
+	if v := getenv("INNETWORK_EXECUTOR_TIMEOUT"); v != "" {
+		if cfg.ExecutorTimeout, err = parseDuration(v); err != nil {
+			return cfg, fmt.Errorf("innetwork host: INNETWORK_EXECUTOR_TIMEOUT: %w", err)
 		}
 	}
 	return cfg, nil
