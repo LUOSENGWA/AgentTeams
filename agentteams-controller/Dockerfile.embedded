@@ -66,7 +66,6 @@ COPY --from=agentteams-controller /usr/local/bin/agentteams-controller /usr/loca
 RUN ln -s agentteams-controller /usr/local/bin/agentteams-local-admin-password
 COPY --from=agentteams-controller /usr/local/bin/agt /usr/local/bin/agt
 COPY --from=agentteams-controller /usr/local/bin/kube-apiserver /usr/local/bin/kube-apiserver
-COPY --from=agentteams-controller /opt/agentteams/config/crd/ /opt/agentteams/config/crd/
 COPY --from=agentteams-controller /opt/agentteams/config/apparmor/ /opt/agentteams/config/apparmor/
 LABEL io.agentteams.bwrap-apparmor="1"
 

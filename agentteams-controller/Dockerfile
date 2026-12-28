@@ -1,7 +1,6 @@
 # ============================================================
 # agentteams-controller - Standalone build for Go binaries
 # ============================================================
-# Produces: /agentteams-controller, /agt, /kube-apiserver, /opt/agentteams/config/crd/
 # Manager Dockerfile copies these artifacts via: COPY --from=agentteams-controller ...
 #
 # Since v0.2: includes merged worker lifecycle, auth, credentials, and proxy.
@@ -52,7 +51,6 @@ COPY --from=mc /usr/bin/mc /usr/local/bin/mc
 COPY --from=builder /agentteams-controller /usr/local/bin/agentteams-controller
 COPY --from=builder /agt /usr/local/bin/agt
 COPY --from=kube-bin /kube-apiserver /usr/local/bin/kube-apiserver
-COPY config/crd/ /opt/agentteams/config/crd/
 COPY config/apparmor/ /opt/agentteams/config/apparmor/
 LABEL io.agentteams.bwrap-apparmor="1"
 COPY agent/ /opt/agentteams/agent/
