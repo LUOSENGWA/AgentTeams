@@ -48,6 +48,26 @@ import (
 //
 // Response schema is aligned with LangGraph Graph.to_json() / StateSnapshot
 // (MIT License, © LangChain, Inc.) — see the workflow API design doc.
+// TaskForgeReader serves the service-backed reads (detail cutover)
+// and the L1 room bindings (rooms cutover). The handler injects the
+// request's claims into ctx before calling. ErrNotFound means the service
+// does not know the project/task, so the caller may fall back to the legacy
+// meta object; any other error (denial, 5xx, transport) is authoritative and
+// fails closed.
+type TaskForgeReader interface {
+	GetProjectMeta(ctx context.Context, projectUID string) ([]byte, error)
+	GetTaskMeta(ctx context.Context, taskID string) ([]byte, error)
+	GetProjectRooms(ctx context.Context, projectUID string) ([]byte, error)
+	PutProjectRoom(ctx context.Context, projectUID string, body []byte) (int, []byte, error)
+	DeleteProjectRoom(ctx context.Context, projectUID, roomID string) (int, []byte, error)
+	GetProjectEvents(ctx context.Context, projectUID string, limit int, cursor string) ([]byte, error)
+	// GetProjectHistory reads the service-plane lifecycle history (C①
+	// new feature). A 200 (including an honest empty list) is authoritative;
+	// only ErrNotFound falls back to the legacy OSS history/ directory; other
+	// errors fail closed.
+	GetProjectHistory(ctx context.Context, projectUID string) ([]byte, error)
+}
+
 type ProjectHandler struct {
 	archives            *TaskRoomArchiveHandler
 	client              client.Client

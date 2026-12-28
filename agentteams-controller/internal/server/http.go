@@ -74,6 +74,13 @@ type ServerDeps struct {
 	// InternalToken authenticates controller calls to agentteams-service
 	// internal endpoints. Empty disables them.
 	InternalToken string
+
+	// TaskForgeMetaReader, when set, serves /projects/{id}/meta and
+	// /tasks/{id}/meta from service rows (detail cutover) with the
+	// legacy meta object as fallback. Nil keeps the legacy behavior.
+	TaskForgeMetaReader TaskForgeReader
+	// TaskForgeClaimsAudience scopes v1 claims (empty = legacy v0).
+	TaskForgeClaimsAudience string
 }
 
 // HTTPServer serves the unified controller REST API.
@@ -396,6 +403,39 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("GET /api/v1/humans/{name}/sync/manifest", mw.Authenticate(httputil.GzipMiddleware(http.HandlerFunc(hfh.getSyncManifest))))
 	mux.Handle("PUT /api/v1/humans/{name}/sync/manifest", mw.Authenticate(http.HandlerFunc(hfh.putSyncManifest)))
 	mux.Handle("GET /api/v1/humans/{name}/sync/status", mw.Authenticate(httputil.GzipMiddleware(http.HandlerFunc(hfh.getSyncStatus))))
+
+	// Project file area (Y-05): per-project working files under
+	// projects/<id>/files, with quota/trash/changes/manifest. Auth-only
+	// middleware: the handler resolves the caller's grant from the
+	// service project ACL (members by role, teams by access_mode +
+	// workspace_scope) and hides non-members as 404, mirroring the
+	// human file area's anti-enumeration shape.
+	pfh := NewProjectFilesHandler(deps.OSS, deps.TaskForgeClaimsAudience)
+	if aclReader, ok := deps.TaskForgeMetaReader.(projectACLReader); ok {
+		pfh.SetProjectACLReader(aclReader)
+	}
+	mux.Handle("GET /api/v1/projects/{id}/files", mw.Authenticate(httputil.GzipMiddleware(httputil.ETagMiddleware(http.HandlerFunc(pfh.listFiles)))))
+	// The literal changes pattern outranks the {path...} wildcard, so a
+	// file literally named "changes" is served only without ?since=.
+	mux.Handle("GET /api/v1/projects/{id}/files/changes", mw.Authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !r.URL.Query().Has("since") {
+			r.SetPathValue("path", "changes")
+			pfh.getFile(w, r)
+			return
+		}
+		pfh.fileChanges(w, r)
+	})))
+	mux.Handle("GET /api/v1/projects/{id}/files/{path...}", mw.Authenticate(http.HandlerFunc(pfh.getFile)))
+	mux.Handle("PUT /api/v1/projects/{id}/files/{path...}", mw.Authenticate(http.HandlerFunc(pfh.putFile)))
+	mux.Handle("DELETE /api/v1/projects/{id}/files/{path...}", mw.Authenticate(http.HandlerFunc(pfh.deleteFile)))
+	mux.Handle("GET /api/v1/projects/{id}/trash", mw.Authenticate(httputil.GzipMiddleware(httputil.ETagMiddleware(http.HandlerFunc(pfh.listTrash)))))
+	mux.Handle("POST /api/v1/projects/{id}/trash/{tid}/restore", mw.Authenticate(http.HandlerFunc(pfh.restoreTrash)))
+	mux.Handle("DELETE /api/v1/projects/{id}/trash/{tid}", mw.Authenticate(http.HandlerFunc(pfh.purgeTrash)))
+	mux.Handle("GET /api/v1/projects/{id}/quota", mw.Authenticate(http.HandlerFunc(pfh.getQuota)))
+	mux.Handle("PUT /api/v1/projects/{id}/quota", mw.Authenticate(http.HandlerFunc(pfh.putQuota)))
+	mux.Handle("GET /api/v1/projects/{id}/sync/manifest", mw.Authenticate(httputil.GzipMiddleware(http.HandlerFunc(pfh.getSyncManifest))))
+	mux.Handle("PUT /api/v1/projects/{id}/sync/manifest", mw.Authenticate(http.HandlerFunc(pfh.putSyncManifest)))
+	mux.Handle("GET /api/v1/projects/{id}/sync/status", mw.Authenticate(httputil.GzipMiddleware(http.HandlerFunc(pfh.getSyncStatus))))
 
 	// Managers
 	mux.Handle("POST /api/v1/managers", mw.RequireAuthz(authpkg.ActionCreate, "manager", nil)(http.HandlerFunc(rh.CreateManager)))
