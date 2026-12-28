@@ -24,7 +24,28 @@ import (
 const observabilitySecretName = observability.SecretName
 
 func (h *ProjectHandler) readObservabilityConfig(ctx context.Context) (map[string]any, *corev1.Secret, error) {
-	return observability.Read(ctx, h.configReader, h.namespace)
+	if h.configReader != nil {
+		return observability.Read(ctx, h.configReader, h.namespace)
+	}
+	// AGENTTEAMS_KINE=off: no CR reader exists; the singleton observability
+	// document lives in the service cfg schema instead of the
+	// agentteams-observability Secret. A synthesized Secret keeps the
+	// callers' "stored" semantics (nil = no config yet).
+	if h.resourceReader != nil && h.resourceReader.Configured() {
+		raw, found, err := h.resourceReader.GetObservabilityConfig(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !found {
+			return map[string]any{}, nil, nil
+		}
+		config := map[string]any{}
+		if err := json.Unmarshal(raw, &config); err != nil {
+			return nil, nil, fmt.Errorf("invalid stored observability configuration")
+		}
+		return config, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: observabilitySecretName, Namespace: h.namespace}, Data: map[string][]byte{"config.json": raw}}, nil
+	}
+	return nil, nil, fmt.Errorf("observability configuration storage unavailable")
 }
 
 func observabilityView(config map[string]any) map[string]any {
@@ -93,18 +114,29 @@ func (h *ProjectHandler) PutObservabilityConfig(w http.ResponseWriter, r *http.R
 	}
 	previous["revision"] = uuid.NewString()
 	data, _ := json.Marshal(previous)
-	if secret == nil {
-		secret = &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: observabilitySecretName, Namespace: h.namespace}, Type: corev1.SecretTypeOpaque, Data: map[string][]byte{"config.json": data}}
-		err = h.client.Create(r.Context(), secret)
+	if h.client != nil {
+		if secret == nil {
+			secret = &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: observabilitySecretName, Namespace: h.namespace}, Type: corev1.SecretTypeOpaque, Data: map[string][]byte{"config.json": data}}
+			err = h.client.Create(r.Context(), secret)
+		} else {
+			secret.Data["config.json"] = data
+			err = h.client.Update(r.Context(), secret)
+		}
+		if apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err) {
+			httputil.WriteError(w, 409, "observability configuration changed; reload before saving")
+			return
+		}
+		if err != nil {
+			httputil.WriteError(w, 503, "cannot save observability configuration")
+			return
+		}
+	} else if h.resourceReader != nil && h.resourceReader.Configured() {
+		// AGENTTEAMS_KINE=off: no CR client; store in the service cfg schema.
+		if err := h.resourceReader.PutObservabilityConfig(r.Context(), data); err != nil {
+			httputil.WriteError(w, 503, "cannot save observability configuration")
+			return
+		}
 	} else {
-		secret.Data["config.json"] = data
-		err = h.client.Update(r.Context(), secret)
-	}
-	if apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err) {
-		httputil.WriteError(w, 409, "observability configuration changed; reload before saving")
-		return
-	}
-	if err != nil {
 		httputil.WriteError(w, 503, "cannot save observability configuration")
 		return
 	}
@@ -248,6 +280,10 @@ func (h *ProjectHandler) ApplyObservabilityConfig(w http.ResponseWriter, r *http
 	}
 	if secret == nil || input.Revision != str(config["revision"]) {
 		httputil.WriteError(w, 409, "configuration changed; reload before applying")
+		return
+	}
+	if h.client == nil {
+		httputil.WriteError(w, 503, "applying observability settings to Workers requires CR access")
 		return
 	}
 	results := make([]map[string]any, 0, len(input.Workers))

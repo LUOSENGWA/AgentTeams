@@ -13,7 +13,6 @@ import (
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 var traceIDPattern = regexp.MustCompile(`^[a-fA-F0-9]{32}$`)
@@ -24,16 +23,19 @@ type traceWorkerAccess struct {
 }
 
 // traceWorkers verifies current member resources and Team membership before returning data.
+// Worker/Team/Manager lists come from the service internal face when the
+// resourceReader is configured (AGENTTEAMS_KINE=off leaves h.client nil);
+// otherwise they fall back to the CR client.
 func (h *ProjectHandler) traceWorkers(ctx context.Context, caller *authpkg.CallerIdentity) (map[string]traceWorkerAccess, error) {
 	var workers v1beta1.WorkerList
-	if err := h.client.List(ctx, &workers, client.InNamespace(h.namespace)); err != nil {
+	if err := listWorkersVia(h.resourceReader, h.client, h.namespace, ctx, &workers); err != nil {
 		return nil, err
 	}
 	names := make([]string, 0, len(workers.Items))
 	for _, worker := range workers.Items {
 		names = append(names, worker.Name)
 	}
-	index, err := teamMemberIndex(ctx, h.client, h.namespace, names)
+	index, err := teamMemberIndexVia(h.resourceReader, h.client, h.namespace, ctx, names)
 	if err != nil {
 		return nil, err
 	}
@@ -65,7 +67,7 @@ func (h *ProjectHandler) traceWorkers(ctx context.Context, caller *authpkg.Calle
 	// a Human's Worker assignments or a Leader's Team scope.
 	if caller.Role == authpkg.RoleAdmin || caller.Role == authpkg.RoleManager {
 		var managers v1beta1.ManagerList
-		if err := h.client.List(ctx, &managers, client.InNamespace(h.namespace)); err != nil {
+		if err := listManagersVia(h.resourceReader, h.client, h.namespace, ctx, &managers); err != nil {
 			return nil, err
 		}
 		for _, manager := range managers.Items {

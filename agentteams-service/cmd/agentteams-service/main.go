@@ -1118,6 +1118,13 @@ func run(args []string) int {
 		if pools.Cfg != nil {
 			cfgHandler := &cfgmod.Handler{Store: cfgmod.NewStore(pools.Cfg)}
 			cfgHandler.RegisterAt(internalMux, "/internal/v1/config")
+			// The observability singleton is read/written by the controller
+			// via the plain internal bearer token (resourcereader has no
+			// subject token), so mount exact patterns behind internalAuth
+			// only; exact patterns take precedence over the guarded
+			// /internal/v1/ subtree below.
+			api.Mount("GET /internal/v1/config/observability", internalAuth(http.HandlerFunc(cfgHandler.GetObservabilityHTTP)))
+			api.Mount("PUT /internal/v1/config/observability", internalAuth(http.HandlerFunc(cfgHandler.PutObservabilityHTTP)))
 		}
 		guarded := task.BearerGuard(cfg.InternalToken, writeGate.Middleware(verifier.Middleware(internalMux)))
 		api.Mount("/internal/v1/", guarded)

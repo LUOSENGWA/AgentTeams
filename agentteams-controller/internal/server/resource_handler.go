@@ -370,6 +370,29 @@ type teamMemberHit struct {
 // returns an empty map without a List call, matching the per-worker lookups'
 // old call pattern exactly. First team in list order referencing a worker
 // wins, matching findTeamMember's first-hit traversal.
+// teamMemberIndexVia is teamMemberIndex over the service-backed Team list
+// when svc is configured, falling back to the CR client otherwise. It keeps
+// the trace scope lookup alive under AGENTTEAMS_KINE=off (nil CR client).
+func teamMemberIndexVia(svc *ServiceResourceReader, fallback client.Client, namespace string, ctx context.Context, workerNames []string) (map[string]teamMemberHit, error) {
+	if len(workerNames) == 0 {
+		return map[string]teamMemberHit{}, nil
+	}
+	var teams v1beta1.TeamList
+	if err := listTeamsVia(svc, fallback, namespace, ctx, &teams); err != nil {
+		return nil, err
+	}
+	index := make(map[string]teamMemberHit, len(teams.Items))
+	for i := range teams.Items {
+		team := &teams.Items[i]
+		for _, ref := range team.Spec.WorkerMembers {
+			if _, seen := index[ref.Name]; !seen {
+				index[ref.Name] = teamMemberHit{team: team, member: ref.Name}
+			}
+		}
+	}
+	return index, nil
+}
+
 func teamMemberIndex(ctx context.Context, c client.Client, namespace string, workerNames []string) (map[string]teamMemberHit, error) {
 	if len(workerNames) == 0 {
 		return map[string]teamMemberHit{}, nil
