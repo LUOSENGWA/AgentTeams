@@ -10,6 +10,7 @@ import (
 	"time"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/resourcereader"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -28,7 +29,69 @@ type MatrixWhoami interface {
 // entries and, if none were removed, evicts the earliest-expiry entry
 // (equivalent to LRU, since every insert uses the same TTL). This keeps
 // memory bounded even under adversarial token spraying.
+// HumanDirectory supplies the Human and Team documents used to resolve a
+// whoami-validated Matrix identity. Two backends implement it: the k8s CR
+// client (KINE on) and the service internal read face (KINE off / service
+// auth backend). Resolution must not depend on which backend is live.
+type HumanDirectory interface {
+	ListHumans(ctx context.Context) ([]v1beta1.Human, error)
+	ListTeams(ctx context.Context) ([]v1beta1.Team, error)
+}
+
+type k8sHumanDirectory struct {
+	client    client.Client
+	namespace string
+}
+
+func (d k8sHumanDirectory) ListHumans(ctx context.Context) ([]v1beta1.Human, error) {
+	var humans v1beta1.HumanList
+	if err := d.client.List(ctx, &humans, client.InNamespace(d.namespace)); err != nil {
+		return nil, fmt.Errorf("list humans: %w", err)
+	}
+	return humans.Items, nil
+}
+
+func (d k8sHumanDirectory) ListTeams(ctx context.Context) ([]v1beta1.Team, error) {
+	var teams v1beta1.TeamList
+	if err := d.client.List(ctx, &teams, client.InNamespace(d.namespace)); err != nil {
+		return nil, fmt.Errorf("list human teams: %w", err)
+	}
+	return teams.Items, nil
+}
+
+// serviceHumanDirectory reads Human/Team documents through the service
+// internal read face (GET /internal/v1/resources/{humans,teams}).
+type serviceHumanDirectory struct {
+	reader *resourcereader.Reader
+}
+
+func (d serviceHumanDirectory) ListHumans(ctx context.Context) ([]v1beta1.Human, error) {
+	var humans v1beta1.HumanList
+	if err := d.reader.ListHumans(ctx, &humans); err != nil {
+		return nil, fmt.Errorf("list humans: %w", err)
+	}
+	return humans.Items, nil
+}
+
+func (d serviceHumanDirectory) ListTeams(ctx context.Context) ([]v1beta1.Team, error) {
+	var teams v1beta1.TeamList
+	if err := d.reader.ListTeams(ctx, &teams); err != nil {
+		return nil, fmt.Errorf("list human teams: %w", err)
+	}
+	return teams.Items, nil
+}
+
+// NewServiceHumanDirectory builds a HumanDirectory backed by the service
+// internal read face. Callers must supply a configured resourcereader.Reader
+// (service URL + internal token).
+func NewServiceHumanDirectory(reader *resourcereader.Reader) HumanDirectory {
+	return serviceHumanDirectory{reader: reader}
+}
+
 type MatrixTokenAuthenticator struct {
+	directory HumanDirectory
+	// k8s is retained (set only by NewMatrixTokenAuthenticator) so tests
+	// can mutate the fake CR store behind the k8s directory.
 	k8s       client.Client
 	namespace string
 	whoami    MatrixWhoami
@@ -46,11 +109,24 @@ type cachedIdentity struct {
 }
 
 // NewMatrixTokenAuthenticator builds an authenticator backed by Matrix whoami
-// and the Human CR.
+// and the Human CRs in the given namespace.
 func NewMatrixTokenAuthenticator(k8s client.Client, namespace string, whoami MatrixWhoami) *MatrixTokenAuthenticator {
+	a := newMatrixTokenAuthenticator(k8sHumanDirectory{client: k8s, namespace: namespace}, whoami)
+	a.k8s = k8s
+	a.namespace = namespace
+	return a
+}
+
+// NewMatrixTokenAuthenticatorWithDirectory builds an authenticator backed by
+// Matrix whoami and an arbitrary HumanDirectory (e.g. the service internal
+// read face when KINE is off and no CR client exists).
+func NewMatrixTokenAuthenticatorWithDirectory(dir HumanDirectory, whoami MatrixWhoami) *MatrixTokenAuthenticator {
+	return newMatrixTokenAuthenticator(dir, whoami)
+}
+
+func newMatrixTokenAuthenticator(dir HumanDirectory, whoami MatrixWhoami) *MatrixTokenAuthenticator {
 	return &MatrixTokenAuthenticator{
-		k8s:             k8s,
-		namespace:       namespace,
+		directory:       dir,
 		whoami:          whoami,
 		cache:           make(map[[32]byte]cachedIdentity),
 		cacheTTL:        defaultCacheTTL,
@@ -99,12 +175,12 @@ func (a *MatrixTokenAuthenticator) Authenticate(ctx context.Context, token strin
 // matches the legacy_password identity source.
 func (a *MatrixTokenAuthenticator) resolveHuman(ctx context.Context, userID string) (*CallerIdentity, error) {
 	localpart := localpartFromUserID(userID)
-	var humans v1beta1.HumanList
-	if err := a.k8s.List(ctx, &humans, client.InNamespace(a.namespace)); err != nil {
-		return nil, fmt.Errorf("list humans: %w", err)
+	humans, err := a.directory.ListHumans(ctx)
+	if err != nil {
+		return nil, err
 	}
-	for i := range humans.Items {
-		h := &humans.Items[i]
+	for i := range humans {
+		h := &humans[i]
 		if h.Status.MatrixUserID != "" {
 			if h.Status.MatrixUserID != userID {
 				continue
@@ -124,11 +200,12 @@ func (a *MatrixTokenAuthenticator) resolveHuman(ctx context.Context, userID stri
 		case 2:
 			teams := make([]string, len(h.Spec.AccessibleTeams))
 			copy(teams, h.Spec.AccessibleTeams)
-			var memberships v1beta1.TeamList
-			if err := a.k8s.List(ctx, &memberships, client.InNamespace(a.namespace)); err != nil {
-				return nil, fmt.Errorf("list human teams: %w", err)
+			memberships, err := a.directory.ListTeams(ctx)
+			if err != nil {
+				return nil, err
 			}
-			for _, team := range memberships.Items {
+			for i := range memberships {
+				team := &memberships[i]
 				member := team.Spec.Admin != nil && team.Spec.Admin.Name == h.Name
 				for _, human := range team.Spec.HumanMembers {
 					if human.MatrixUserID != "" {
