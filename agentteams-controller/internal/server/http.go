@@ -76,6 +76,14 @@ type ServerDeps struct {
 	// internal endpoints. Empty disables them.
 	InternalToken string
 
+	// ReMeServiceURL is the agentteams-service ReMe root. Together with
+	// InternalToken it enables the ReMe replay injection on worker
+	// create/update (worker_reme_replay.go). Empty disables it.
+	ReMeServiceURL string
+	// ReMeAutoProvision provisions a service-side ReMe row for a DSH
+	// worker when none exists yet.
+	ReMeAutoProvision bool
+
 	// TaskForgeMetaReader, when set, serves /projects/{id}/meta and
 	// /tasks/{id}/meta from service rows (detail cutover) with the
 	// legacy meta object as fallback. Nil keeps the legacy behavior.
@@ -229,6 +237,9 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// changes) and approval OFF transitions append to the same durable trail.
 	auditClient := audit.NewClient(deps.OSS)
 	rh := NewResourceHandler(deps.Client, deps.Namespace, deps.Backend, deps.ControllerName, auditClient).WithOSS(deps.OSS).WithAPIReader(deps.APIReader)
+	if deps.ReMeServiceURL != "" && deps.InternalToken != "" && deps.OSS != nil {
+		rh.remeReplayer = NewReMeReplayer(deps.ReMeServiceURL, deps.InternalToken, deps.OSS, deps.ReMeAutoProvision, nil)
+	}
 	rh.workerEnvBuilder = deps.WorkerEnvBuilder
 	rh.defaultWorkerRuntime = deps.DefaultWorkerRuntime
 	rh.defaultManagerRuntime = deps.DefaultManagerRuntime
@@ -238,6 +249,19 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 		rh.promptOrigin = newPromptOriginVerifier(deps.PromptOriginPublicKey, events, deps.Provisioner.AgentMatrixToken)
 	}
 	nameFn := authpkg.NameFromPath
+
+	// --- DSH profile plugins (deepseek-harness workers only; controller-side
+	// management through the dsh plugin CLI via container exec — see
+	// worker_dsh_plugins.go). Fixed routes only, embedded mode, team scope.
+	dshp := NewDshPluginsHandler(deps.Client, deps.Namespace, deps.KubeMode, auditClient, deps.OSS, deps.Backend)
+	mux.Handle("GET /api/v1/workers/{name}/dsh-plugins", mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(http.HandlerFunc(dshp.List)))
+	mux.Handle("GET /api/v1/workers/{name}/dsh-schema", mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(http.HandlerFunc(dshp.Schema)))
+	mux.Handle("GET /api/v1/workers/{name}/dsh-plugins/{plugin...}", mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(http.HandlerFunc(dshp.Detail)))
+	mux.Handle("PUT /api/v1/workers/{name}/dsh-plugins/config", mw.RequireAuthz(authpkg.ActionUpdate, "worker", nameFn)(http.HandlerFunc(dshp.PutPluginConfig)))
+	mux.Handle("GET /api/v1/workers/{name}/dsh-config-surface", mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(http.HandlerFunc(dshp.EntrySurface)))
+	mux.Handle("PUT /api/v1/workers/{name}/dsh-config-surface", mw.RequireAuthz(authpkg.ActionUpdate, "worker", nameFn)(http.HandlerFunc(dshp.PutEntryConfig)))
+	mux.Handle("POST /api/v1/workers/{name}/dsh-plugins/operations", mw.RequireAuthz(authpkg.ActionUpdate, "worker", nameFn)(http.HandlerFunc(dshp.StartOperation)))
+	mux.Handle("GET /api/v1/workers/{name}/dsh-plugins/operations/{task_id}", mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(http.HandlerFunc(dshp.GetOperation)))
 
 	// Shared Worker avatar storage (Controller OSS) + Matrix profile mirror.
 	// Reads follow the worker read scope; writes are restricted to Controller

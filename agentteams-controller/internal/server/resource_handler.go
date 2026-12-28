@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -49,6 +50,10 @@ type ResourceHandler struct {
 	// registry). Nil in embedded mode without MinIO: the affected endpoints
 	// then report the shared half as unavailable instead of failing.
 	oss oss.StorageClient
+
+	// remeReplayer wires new DSH workers to their platform ReMe agent
+	// (worker_reme_replay.go). Nil disables replay injection.
+	remeReplayer *ReMeReplayer
 
 	// serviceResourceReader is the R3-2 P5 service internal read face
 	// for CRD reads. Nil keeps the legacy CR client reads.
@@ -287,6 +292,20 @@ func (h *ResourceHandler) CreateWorker(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.stampControllerLabel(&worker.ObjectMeta)
+
+	// ReMe replay injection (doc 10 §5.3): merge the reme-memory loader
+	// entry into the worker's durable profile-patch object BEFORE the
+	// container is created, so the DSH entrypoint hydration picks it up
+	// on first start and every later recreation replays it. Strictly
+	// best-effort: a ReMe/service outage never blocks worker creation.
+	if h.remeReplayer != nil {
+		wiring, err := h.remeReplayer.EnsureWiring(r.Context(), req.Name, worker.Spec.Runtime)
+		if err != nil {
+			log.Printf("[reme-replay] worker %s: %v", req.Name, err)
+		} else {
+			ApplyPiReMeWiring(worker, wiring)
+		}
+	}
 
 	if err := h.client.Create(r.Context(), worker); err != nil {
 		writeK8sError(w, "create worker", err)
@@ -867,6 +886,18 @@ func (h *ResourceHandler) UpdateWorker(w http.ResponseWriter, r *http.Request) {
 		if err := validateMCPApprovals(worker.Spec.McpServers); err != nil {
 			httputil.WriteError(w, http.StatusBadRequest, err.Error())
 			return
+		}
+		// ReMe replay on worker update: the CR update makes the reconciler
+		// re-create the container, so refresh the durable reme-memory wiring
+		// (profile-patch object) before it starts — same best-effort contract
+		// as CreateWorker. Idempotent, so a conflict retry is harmless.
+		if h.remeReplayer != nil {
+			wiring, err := h.remeReplayer.EnsureWiring(r.Context(), name, worker.Spec.Runtime)
+			if err != nil {
+				log.Printf("[reme-replay] worker %s: %v", name, err)
+			} else {
+				ApplyPiReMeWiring(&worker, wiring)
+			}
 		}
 		if err := h.client.Update(ctx, &worker); err != nil {
 			if apierrors.IsConflict(err) && attempt+1 < k8sUpdateMaxRetries {

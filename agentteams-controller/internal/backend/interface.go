@@ -47,6 +47,7 @@ const (
 	RuntimeDSHChatGPT        = "deepseek-harness-chatgpt"
 	RuntimeChatGPT           = "codex-chatgpt"
 	RuntimeAntigravity       = "antigravity"
+	RuntimePI                = "pi"
 )
 
 const (

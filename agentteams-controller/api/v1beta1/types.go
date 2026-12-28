@@ -122,6 +122,9 @@ type MCPServer struct {
 	Name      string        `json:"name"`
 	URL       string        `json:"url"`
 	Transport string        `json:"transport,omitempty"`
+	// Headers are extra HTTP headers sent to the MCP endpoint (for example
+	// the per-agent ReMe bearer token).
+	Headers map[string]string `json:"headers,omitempty"`
 }
 
 // MCPApprovals controls native tool calls on this agent's MCP binding.
