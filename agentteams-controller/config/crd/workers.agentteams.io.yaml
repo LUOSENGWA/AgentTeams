@@ -306,6 +306,14 @@ spec:
                     for this worker. Use for remote workers whose process is managed
                     externally (e.g., via systemd). Default is true (controller
                     creates and manages containers).
+                externalMode:
+                  type: string
+                  enum: ["secretary", "worker"]
+                  description: >
+                    Operating mode of an external-managed (containerManaged=false)
+                    worker at registration: "secretary" (owner's secretary slot)
+                    or "worker" (team worker). Empty means unset; the controller
+                    keeps the team-derived role.
                 resources:
                   type: object
                   description: >
@@ -347,6 +355,11 @@ spec:
                 backendRuntime:
                   type: string
                   enum: ["pod"]
+                externalModeApplied:
+                  type: string
+                  description: >
+                    The spec.externalMode last provisioned into the worker's
+                    Matrix user and runtime config.
                   description: |
                     Container runtime backend for this worker.
                     "pod" (default): standard Kubernetes Pod.
