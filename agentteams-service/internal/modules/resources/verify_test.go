@@ -494,7 +494,8 @@ func TestCompareWorkerForVerifyComparesPresentOptionalFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"spec.Env", "spec.IdleTimeout", "spec.LlmHeartbeatEnabled", "status.runningTaskCount", "status.lastActiveAt"} {
+	// Spec fields present in the export are still compared exactly.
+	for _, want := range []string{"spec.Env", "spec.IdleTimeout", "spec.LlmHeartbeatEnabled"} {
 		found := false
 		for _, p := range paths {
 			if p == want || strings.HasPrefix(p, want+".") {
@@ -503,6 +504,111 @@ func TestCompareWorkerForVerifyComparesPresentOptionalFields(t *testing.T) {
 		}
 		if !found {
 			t.Errorf("present-field difference %q not reported; got %v", want, paths)
+		}
+	}
+	// Observed-only status fields (lastActiveAt / runningTaskCount) are
+	// refreshed only by the one-way writeback channel; a stale DB value
+	// is not spec drift (dsh-lab-lead status.* lag).
+	for _, p := range paths {
+		if strings.HasPrefix(p, "status.") {
+			t.Errorf("observed status field %q flagged as difference; got %v", p, paths)
+		}
+	}
+}
+
+// spec.image: the CR may carry the resolved sha256 digest while the DB
+// row keeps the repo:tag from an earlier import — unverifiable offline,
+// not drift. Distinguishable forms (two digests, two tags, repo
+// mismatch) still diff.
+func TestCompareWorkerForVerifyImageDigestVsTag(t *testing.T) {
+	cases := []struct {
+		name     string
+		crImage  string
+		dbImage  string
+		wantDiff bool
+	}{
+		{"bare digest vs tag", "sha256:15cde73a", "agentteams/agentteams-harness-deepseek:allinone-r3-20261226s", false},
+		{"digest@repo vs same-repo tag", "agentteams/agentteams-harness-deepseek@sha256:15cde73a", "agentteams/agentteams-harness-deepseek:allinone-r3-20261226s", false},
+		{"same digest", "sha256:15cde73a", "sha256:15cde73a", false},
+		{"different digests", "sha256:15cde73a", "sha256:deadbeef", true},
+		{"digest repo mismatch", "agentteams/a@sha256:15cde73a", "agentteams/b:tag", true},
+		{"different tags", "agentteams/a:v1", "agentteams/a:v2", true},
+		{"cr tag vs db empty", "agentteams/a:v1", "", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := json.RawMessage(`{"metadata":{"name":"w1"},"spec":{"model":"m","runtime":"openclaw","image":"` + tc.crImage + `"},"status":{"phase":"Pending"}}`)
+			var doc workerDocument
+			if err := json.Unmarshal(raw, &doc); err != nil {
+				t.Fatal(err)
+			}
+			expected, err := workerFromDocument("w1", &doc, time.Unix(0, 0).UTC())
+			if err != nil {
+				t.Fatal(err)
+			}
+			paths, err := compareWorkerForVerify(expected, &Worker{
+				Name: "w1", Model: "m", Runtime: "openclaw", ContainerManaged: true,
+				ObservedPhase: "Pending", Image: tc.dbImage,
+			}, raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			gotDiff := false
+			for _, p := range paths {
+				if p == "spec.Image" {
+					gotDiff = true
+				}
+			}
+			if gotDiff != tc.wantDiff {
+				t.Fatalf("spec.Image diff = %v, want %v; paths=%v", gotDiff, tc.wantDiff, paths)
+			}
+		})
+	}
+}
+
+func TestWorkerImageEquivalent(t *testing.T) {
+	if !workerImageEquivalent("a:v1", "a:v1") || workerImageEquivalent("a:v1", "a:v2") {
+		t.Fatal("tag references must compare exactly")
+	}
+	if !workerImageEquivalent("sha256:x", "sha256:x") || workerImageEquivalent("sha256:x", "sha256:y") {
+		t.Fatal("digests must compare exactly")
+	}
+	if !workerImageEquivalent("sha256:x", "a:v1") || !workerImageEquivalent("a@sha256:x", "a:v1") {
+		t.Fatal("digest vs tag reference must be equivalent")
+	}
+	if workerImageEquivalent("a@sha256:x", "b:v1") || workerImageEquivalent("a@sha256:x", "a@sha256:y") {
+		t.Fatal("digest repo/digest mismatch must not be equivalent")
+	}
+}
+
+// phase / matrixUserID / roomID remain asserted: they are identity, not
+// observed counters.
+func TestCompareWorkerForVerifyStillComparesStatusIdentity(t *testing.T) {
+	raw := json.RawMessage(`{"metadata":{"name":"w1"},"spec":{"model":"m","runtime":"openclaw"},"status":{"phase":"Running","matrixUserID":"@w1:example.com","roomID":"!room:example.com"}}`)
+	var doc workerDocument
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	expected, err := workerFromDocument("w1", &doc, time.Unix(0, 0).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths, err := compareWorkerForVerify(expected, &Worker{
+		Name: "w1", Model: "m", Runtime: "openclaw", ContainerManaged: true,
+		ObservedPhase: "Pending", MatrixUserID: "@other:example.com", RoomID: "!room:example.com",
+	}, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"status.phase", "status.matrixUserID"} {
+		found := false
+		for _, p := range paths {
+			if p == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("status identity difference %q not reported; got %v", want, paths)
 		}
 	}
 }

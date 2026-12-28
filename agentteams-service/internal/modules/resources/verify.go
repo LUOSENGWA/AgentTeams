@@ -1142,6 +1142,16 @@ func compareWorkerForVerify(expected, actual *Worker, raw json.RawMessage) ([]st
 	}
 	dropAbsent(expectedSpecMap, workerSpecVerifyKeys, presence.Spec, map[string]bool{"Runtime": true, "ContainerManaged": true})
 	dropAbsent(actualSpecMap, workerSpecVerifyKeys, presence.Spec, map[string]bool{"Runtime": true, "ContainerManaged": true})
+	// spec.image may be rewritten by the controller to the resolved Docker
+	// image ID (sha256:…) while the DB row keeps the repo:tag from an
+	// earlier import (dsh-lab-lead). Offline verify cannot resolve a tag
+	// to a digest, so a digest form on one side and a tag reference on
+	// the other is unverifiable, not provable drift; only compare the
+	// forms that can actually be distinguished.
+	if workerImageEquivalent(expected.Image, actual.Image) {
+		delete(expectedSpecMap, "Image")
+		delete(actualSpecMap, "Image")
+	}
 	diffJSONPaths("spec", expectedSpecMap, actualSpecMap, paths)
 
 	expectedStatus := workerObservedVerifyView{
@@ -1178,8 +1188,66 @@ func compareWorkerForVerify(expected, actual *Worker, raw json.RawMessage) ([]st
 	}
 	dropAbsent(expectedStatusMap, workerStatusVerifyKeys, presence.Status, map[string]bool{"phase": true})
 	dropAbsent(actualStatusMap, workerStatusVerifyKeys, presence.Status, map[string]bool{"phase": true})
+	// Observed-only status fields (containerState, message, agentStatus,
+	// runningTaskCount, lastActiveAt, lastRunAt, lastFinishAt) are written
+	// into res.workers solely by the controller -> service one-way
+	// writeback (StatusPusher / ResourceProjector), both registered only
+	// under a controller-manager; with AGENTTEAMS_KINE=off there is no
+	// writeback channel, so a DB value older than the CR snapshot is a
+	// missing-channel artifact, not spec drift (dsh-lab-lead status.*).
+	// Verify asserts desired state (spec + phase/matrixUserID/roomID
+	// identity), not transient observation.
+	for _, key := range []string{"containerState", "message", "agentStatus", "runningTaskCount", "lastActiveAt", "lastRunAt", "lastFinishAt"} {
+		delete(expectedStatusMap, key)
+		delete(actualStatusMap, key)
+	}
 	diffJSONPaths("status", expectedStatusMap, actualStatusMap, paths)
 	return sortedPaths(paths), nil
+}
+
+// workerImageEquivalent reports whether two spec.image values denote the
+// same image in the forms the controller writes. A digest form
+// (sha256:<hex>, or <repo>@sha256:<hex>) is the resolved form of a
+// repo:tag reference; offline verify cannot resolve a tag to a digest,
+// so a digest on one side and a tag reference on the other (with a
+// compatible repo, when the digest carries one) is unverifiable rather
+// than provable drift. Two digest forms must agree on the digest and on
+// any repo they carry; two tag references must be identical.
+func workerImageEquivalent(a, b string) bool {
+	if a == b {
+		return true
+	}
+	aRepo, aDigest, aIsDigest := parseWorkerImageRef(a)
+	bRepo, bDigest, bIsDigest := parseWorkerImageRef(b)
+	switch {
+	case aIsDigest && bIsDigest:
+		return aDigest == bDigest && (aRepo == "" || bRepo == "" || aRepo == bRepo)
+	case aIsDigest:
+		return aRepo == "" || aRepo == bRepo
+	case bIsDigest:
+		return bRepo == "" || bRepo == aRepo
+	default:
+		return false
+	}
+}
+
+// parseWorkerImageRef splits an image reference into its repo part and
+// digest. isDigest reports a sha256 digest form: a bare "sha256:<hex>"
+// (repo "") or "<repo>@sha256:<hex>".
+func parseWorkerImageRef(ref string) (repo, digest string, isDigest bool) {
+	if rest, ok := strings.CutPrefix(ref, "sha256:"); ok && rest != "" {
+		return "", rest, true
+	}
+	if name, rest, ok := strings.Cut(ref, "@"); ok {
+		if d, ok := strings.CutPrefix(rest, "sha256:"); ok && d != "" {
+			return name, d, true
+		}
+	}
+	// Tag reference: repo is the part before the final ":" tag.
+	if i := strings.LastIndex(ref, ":"); i > 0 && !strings.Contains(ref[i:], "/") {
+		return ref[:i], "", false
+	}
+	return ref, "", false
 }
 
 type workerObservedVerifyView struct {
