@@ -893,7 +893,6 @@ func (a *App) initHTTPServer(_ context.Context) error {
 	}
 	return nil
 }
-}
 
 // =========================================================================
 // Controller-manager bootstrapping (embedded vs incluster)
