@@ -311,6 +311,9 @@ func (d *Deployer) DeployMemberRuntimeConfig(ctx context.Context, req MemberRunt
 	if err != nil {
 		return err
 	}
+	if strings.TrimSpace(req.MatrixAccessToken) == "" {
+		d.preserveExistingMatrixAccessToken(ctx, runtimeName, &doc)
+	}
 	if doc.Team == nil && !req.DropTeamContext {
 		d.preserveExistingRuntimeTeamContext(ctx, runtimeName, &doc)
 	}
@@ -815,6 +818,36 @@ func (d *Deployer) preserveExistingRuntimeTeamContext(ctx context.Context, runti
 	if existing.Storage.SharedPrefix != "" {
 		doc.Storage.SharedPrefix = existing.Storage.SharedPrefix
 	}
+}
+
+// preserveExistingMatrixAccessToken restores a previously projected Matrix
+// access token when a redeploy (e.g. a Team reconcile, which supplies no
+// token) omits it. Without this, regenerating runtime.yaml would drop
+// matrix.accessToken and leave the worker with no credential source.
+// A non-empty req.MatrixAccessToken always wins: the caller has just
+// refreshed it from the credential store.
+func (d *Deployer) preserveExistingMatrixAccessToken(ctx context.Context, runtimeName string, doc *memberRuntimeConfigDocument) {
+	if d.oss == nil || doc == nil {
+		return
+	}
+	if doc.Matrix != nil && strings.TrimSpace(doc.Matrix.AccessToken) != "" {
+		return
+	}
+	existingPayload, err := d.oss.GetObject(ctx, memberRuntimeConfigObjectKey(runtimeName))
+	if err != nil || len(existingPayload) == 0 {
+		return
+	}
+	var existing memberRuntimeConfigDocument
+	if err := yaml.Unmarshal(existingPayload, &existing); err != nil {
+		return
+	}
+	if existing.Matrix == nil || strings.TrimSpace(existing.Matrix.AccessToken) == "" {
+		return
+	}
+	if doc.Matrix == nil {
+		doc.Matrix = &memberRuntimeConfigMatrix{}
+	}
+	doc.Matrix.AccessToken = existing.Matrix.AccessToken
 }
 
 func WorkerHarnessRuntime(runtime string) string {

@@ -507,6 +507,16 @@ func deployMemberRuntimeConfig(ctx context.Context, d MemberDeps, m MemberContex
 	}
 	if m.DeployMode == v1beta1.DeployModeEdge {
 		runtime = runtimeRemoteManagedLocal
+	}
+	// Project the worker's own Matrix token (and gateway key) into
+	// runtime.yaml for every container-managed member, not only Edge:
+	// runtime.yaml is the desired-state contract the runtime reads, and
+	// the token is the credential its Matrix channel falls back to when
+	// the container environment is absent or stale. Previously only Edge
+	// workers received matrix.accessToken, so qwenpaw workers whose
+	// container env did not carry a usable token had no credential
+	// source at all and reported "no credentials configured".
+	if state.ProvResult != nil {
 		matrixAccessToken = state.ProvResult.MatrixToken
 		gatewayKey = state.ProvResult.GatewayKey
 	}

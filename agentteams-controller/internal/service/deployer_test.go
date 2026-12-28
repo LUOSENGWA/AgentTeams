@@ -1216,6 +1216,113 @@ func TestDeployMemberRuntimeConfigProjectsRemoteManagedLocalFields(t *testing.T)
 	}
 }
 
+func TestDeployMemberRuntimeConfigProjectsMatrixAccessTokenForQwenPaw(t *testing.T) {
+	ctx := context.Background()
+	store := ossfake.NewMemory()
+	deployer := NewDeployer(DeployerConfig{OSS: store})
+
+	err := deployer.DeployMemberRuntimeConfig(ctx, MemberRuntimeConfigDeployRequest{
+		Name:              "worker-cr-a",
+		RuntimeName:       "worker-a",
+		Runtime:           "qwenpaw",
+		Role:              "worker",
+		Generation:        1,
+		MatrixUserID:      "@worker-a:matrix.local",
+		PersonalRoomID:    "!worker-dm:matrix.local",
+		MatrixAccessToken: "qwenpaw-matrix-token",
+		GatewayKey:        "qwenpaw-gateway-key",
+		Spec:              v1beta1.WorkerSpec{Model: "qwen-plus"},
+	})
+	if err != nil {
+		t.Fatalf("DeployMemberRuntimeConfig failed: %v", err)
+	}
+	got, err := store.GetObject(ctx, "agents/worker-a/runtime/runtime.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := yaml.Unmarshal(got, &doc); err != nil {
+		t.Fatalf("runtime.yaml is invalid YAML: %v\n%s", err, got)
+	}
+	matrix, ok := doc["matrix"].(map[string]any)
+	if !ok {
+		t.Fatalf("runtime.yaml has no matrix section: %s", got)
+	}
+	if v := fmt.Sprint(matrix["accessToken"]); v != "qwenpaw-matrix-token" {
+		t.Fatalf("matrix.accessToken=%q, want qwenpaw-matrix-token", v)
+	}
+	// The transport projection must stay credential-free; the token lives
+	// only in the top-level matrix.accessToken field.
+	if transport, ok := matrix["transport"].(map[string]any); ok {
+		if _, present := transport["accessToken"]; present {
+			t.Fatalf("matrix.transport leaked accessToken: %v", transport)
+		}
+	}
+	desired := doc["desired"].(map[string]any)
+	if model, ok := desired["model"].(map[string]any); ok {
+		if v := fmt.Sprint(model["gatewayKey"]); v != "qwenpaw-gateway-key" {
+			t.Fatalf("desired.model.gatewayKey=%q, want qwenpaw-gateway-key", v)
+		}
+	}
+}
+
+func TestDeployMemberRuntimeConfigPreservesMatrixAccessTokenWhenOmitted(t *testing.T) {
+	ctx := context.Background()
+	store := ossfake.NewMemory()
+	deployer := NewDeployer(DeployerConfig{OSS: store})
+	base := MemberRuntimeConfigDeployRequest{
+		Name:           "worker-cr-a",
+		RuntimeName:    "worker-a",
+		Runtime:        "qwenpaw",
+		Role:           "worker",
+		MatrixUserID:   "@worker-a:matrix.local",
+		PersonalRoomID: "!worker-dm:matrix.local",
+		Spec:           v1beta1.WorkerSpec{Model: "qwen-plus"},
+	}
+	first := base
+	first.Generation = 1
+	first.MatrixAccessToken = "first-token"
+	if err := deployer.DeployMemberRuntimeConfig(ctx, first); err != nil {
+		t.Fatalf("first deploy failed: %v", err)
+	}
+	// A Team reconcile supplies no token; the projected token must survive.
+	second := base
+	second.Generation = 2
+	second.TeamName = "demo-team"
+	second.TeamRoomID = "!team:matrix.local"
+	if err := deployer.DeployMemberRuntimeConfig(ctx, second); err != nil {
+		t.Fatalf("second deploy failed: %v", err)
+	}
+	got, err := store.GetObject(ctx, "agents/worker-a/runtime/runtime.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := yaml.Unmarshal(got, &doc); err != nil {
+		t.Fatalf("runtime.yaml is invalid YAML: %v\n%s", err, got)
+	}
+	if v := fmt.Sprint(doc["matrix"].(map[string]any)["accessToken"]); v != "first-token" {
+		t.Fatalf("matrix.accessToken=%q after tokenless redeploy, want first-token", v)
+	}
+	// A freshly supplied token wins over the preserved one.
+	third := base
+	third.Generation = 3
+	third.MatrixAccessToken = "refreshed-token"
+	if err := deployer.DeployMemberRuntimeConfig(ctx, third); err != nil {
+		t.Fatalf("third deploy failed: %v", err)
+	}
+	got, err = store.GetObject(ctx, "agents/worker-a/runtime/runtime.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := yaml.Unmarshal(got, &doc); err != nil {
+		t.Fatalf("runtime.yaml is invalid YAML: %v\n%s", err, got)
+	}
+	if v := fmt.Sprint(doc["matrix"].(map[string]any)["accessToken"]); v != "refreshed-token" {
+		t.Fatalf("matrix.accessToken=%q, want refreshed-token", v)
+	}
+}
+
 func TestMergeMemberRuntimeTeamContextPreservesRemoteManagedSecrets(t *testing.T) {
 	ctx := context.Background()
 	store := ossfake.NewMemory()

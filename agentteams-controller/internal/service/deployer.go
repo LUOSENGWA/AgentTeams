@@ -113,11 +113,16 @@ type MemberRuntimeConfigDeployRequest struct {
 
 	MatrixUserID   string
 	PersonalRoomID string
-	// MatrixAccessToken is projected only for remote-managed local runtimes.
+	// MatrixAccessToken is the worker's own Matrix access token. It is
+	// projected into runtime.yaml for every runtime-managed member
+	// (container-managed workers included), as the credential source
+	// behind credentials.matrixTokenEnv; omitting it leaves a worker
+	// with no Matrix credential when its container environment is
+	// absent or stale ("no credentials configured").
 	MatrixAccessToken string
 
-	// GatewayKey is the worker's gateway API key projected only for
-	// remote-managed local runtimes.
+	// GatewayKey is the worker's gateway API key, projected alongside
+	// MatrixAccessToken for every runtime-managed member.
 	GatewayKey string
 	// AIGatewayURL overrides the cluster-wide AI Gateway URL when modelProvider is set.
 	AIGatewayURL string
