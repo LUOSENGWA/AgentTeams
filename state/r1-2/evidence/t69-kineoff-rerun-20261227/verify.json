@@ -1,0 +1,22 @@
+{
+  "generated_at": "2026-12-28T13:00:36Z",
+  "classification": "no-kine",
+  "verify_planned": false,
+  "verify_rc": -1,
+  "verify_tool_ran": false,
+  "verify_ok": true,
+  "verify_differences": 0,
+  "verify_health": true,
+  "verify_acl_checked": false,
+  "verify_needs_owner": 0,
+  "verify_needs_team": 0,
+  "verify_loops": 0,
+  "verify_external_agents": 0,
+  "verify_db_covered": true,
+  "verify_cutover_satisfied": true,
+  "verify_cutover_applied": true,
+  "verify_awaiting_cutover": false,
+  "verify_failed": false,
+  "verify_failures": "",
+  "verify_tool_report": "reports/verify-tool.json"
+}

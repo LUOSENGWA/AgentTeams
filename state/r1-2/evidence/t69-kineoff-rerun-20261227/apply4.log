@@ -1,0 +1,14 @@
+[2026-12-28T13:00:23Z] auto migration run 20261228T130022Z-3720789 attempt 1: mode=apply run_dir=/tmp/t69-kineoff-apply4
+[2026-12-28T13:00:23Z] apply mode: M0 backup, add-only writes, and cutover gate/apply are enabled (maintenance freeze acknowledged)
+[2026-12-28T13:00:23Z] preflight: containers, env, tools, kine/DB counts, flags
+[2026-12-28T13:00:24Z] step preflight: done report=reports/preflight.json sha256=6bbc8e0cfcb1732f710d8016b66fe4192c261da35a18dfe9e929d95df1eaa531 (kine_active=false db_counts=true flags_all_on=false)
+[2026-12-28T13:00:27Z] step backup: done report=backup/recovery-point.json sha256=19bb11af9a5ca87d4669b272fd610c0eb0d0e4158f2f78e90c2408e46f8a5e92 (kine=false db_dump=true kine_sha=none db_sha=cece353634d989a8a8a4c225691249df0c88e4b7f92c07b0a2dc461070e58e26)
+[2026-12-28T13:00:27Z] step export: skipped report=reports/export-skipped.json sha256=dca6493871f515a3a3acf0c7f8c9d53979510d107e1b45911916740a31b26bdd (no active kine; export skipped (no-kine path))
+[2026-12-28T13:00:28Z] step classify: done report=reports/classify.json sha256=83c1c4c65982b908836f8a2a4416adda5e8d459557d898b062baaeca7fb5cdce (class=no-kine import_mode=skip corpus_mode=skip room_acl=false)
+[2026-12-28T13:00:29Z] step import: skipped report=reports/import-skipped.json sha256=473e08497672945fd1905d7d8d3901093570778d1194b11113e00227f8e02712 (classification=no-kine; import skipped)
+[2026-12-28T13:00:29Z] step corpus: skipped report=reports/corpus-skipped.json sha256=b03470f321e899a65efd2ac679688326acfb956f9da90eb29a6fe71fa5d171eb (classification=no-kine; corpus skipped)
+[2026-12-28T13:00:30Z] step room_acl: skipped report=reports/room-acl-skipped.json sha256=15a8930485c4de0522a675f50ef9a10c7a63704a44233b4c418e9458a069cc47 (classification=no-kine; room/ACL skipped)
+[2026-12-28T13:00:31Z] applying cutover: rebuilding t69-controller with cutover env (merged env /tmp/t69-kineoff-apply4/cutover/controller.env)
+[2026-12-28T13:00:35Z] step cutover: done report=reports/cutover.json sha256=b670f7e8bcdaeb405983cef88054564246fb7c6c0de2edb0a227dfa92814d3cd (cutover applied: controller rebuilt with agentteams/agentteams-controller:all-useful-20261227x and the cutover env)
+[2026-12-28T13:00:36Z] step verify: done report=reports/verify.json sha256=626618797c17620c5afb151f594dac305b6c6b23b7da16bd39790268a674d936 (verify_rc=-1 differences=0 health=true acl_checked=false needs_owner=0 needs_team=0 awaiting_cutover=false)
+[2026-12-28T13:00:37Z] migration chain done: run_dir=/tmp/t69-kineoff-apply4 state=/tmp/t69-kineoff-apply4/state.json classification=no-kine cutover=done

@@ -1,0 +1,16 @@
+{
+  "generated_at": "2026-12-28T13:00:35Z",
+  "mode": "apply",
+  "cutover_target": "off",
+  "cutover_gate_ok": true,
+  "cutover_gate_detail": "all cutover gates passed",
+  "cutover_satisfied": true,
+  "cutover_prepared": true,
+  "cutover_applied": true,
+  "cutover_missing": "",
+  "cutover_missing_any": false,
+  "cutover_env_file": "cutover/cutover.env",
+  "cutover_verify_rc": 0,
+  "cutover_mat_cutover": false,
+  "cutover_target_keys": ["AGENTTEAMS_SERVICE_HUMAN_READ_CUTOVER","AGENTTEAMS_SERVICE_HUMAN_WRITE_CUTOVER","AGENTTEAMS_SERVICE_WORKER_READ_CUTOVER","AGENTTEAMS_SERVICE_WORKER_WRITE_CUTOVER","AGENTTEAMS_SERVICE_TEAM_READ_CUTOVER","AGENTTEAMS_SERVICE_TEAM_WRITE_CUTOVER","AGENTTEAMS_SERVICE_MANAGER_CUTOVER","AGENTTEAMS_TASKFORGE_ROUTES_CUTOVER","AGENTTEAMS_TASKFORGE_READ_CUTOVER","AGENTTEAMS_TASKFORGE_META_CUTOVER","AGENTTEAMS_TASKFORGE_RECOVERY_CUTOVER","AGENTTEAMS_TASKFORGE_TASK_LIST_CUTOVER","AGENTTEAMS_KINE","AGENTTEAMS_RECONCILE_DRIVER_ENABLED"]
+}
