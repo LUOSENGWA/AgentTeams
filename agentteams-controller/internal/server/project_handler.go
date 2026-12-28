@@ -726,6 +726,12 @@ func (h *ProjectHandler) checkProjectAccess(caller *authpkg.CallerIdentity, team
 		teams = []string{caller.Team}
 	}
 	for _, t := range teams {
+		// The storage segment may be the CR name itself (writers land
+		// under both prefixes), not only its effective name: a caller
+		// whose own CR name is the segment owns that prefix.
+		if t == team {
+			return nil
+		}
 		eff := t
 		if mapped, ok := crToEffective[t]; ok && mapped != "" {
 			eff = mapped

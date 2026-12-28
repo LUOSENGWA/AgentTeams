@@ -183,29 +183,43 @@ func (h *ProjectHandler) resolveTaskMetaCommitKey(
 		}
 		hits = append(hits, hit{key: candidateKey, team: candidateTeam(candidate)})
 	}
-	// Fallback: a main task may live under a team prefix that Team CR
+	// Discovery: a main task may live under a team prefix that Team CR
 	// enumeration no longer yields (renamed/deleted Team, or a storage
 	// team name recorded at creation time). Without this, such a task
-	// 404s even though its meta.json exists. Only probe when the
-	// enumerated prefixes found nothing; the ?team= / caller filtering
-	// and access checks below apply to discovered hits unchanged.
-	if len(hits) == 0 {
-		for _, candidate := range h.discoverTaskMetaPrefixes(ctx, prefixes) {
-			candidateKey := candidate + taskID + "/meta.json"
-			if _, err := h.oss.StatMeta(ctx, candidateKey); err != nil {
-				if errors.Is(err, os.ErrNotExist) {
-					continue
-				}
-				writeError(w, http.StatusInternalServerError, "stat task meta: "+err.Error())
-				return "", "", false
-			}
-			hits = append(hits, hit{key: candidateKey, team: candidateTeam(candidate)})
+	// 404s even though its meta.json exists. Discovery always runs
+	// (deduped against the enumerated prefixes): gating it on
+	// len(hits)==0 dropped a discovered hit whenever a same-id task
+	// existed in an enumerated team but the caller asked for another
+	// team via ?team=. The ?team= / caller filtering and access checks
+	// below apply to discovered hits unchanged.
+	seenKeys := make(map[string]bool, len(hits))
+	for _, h := range hits {
+		seenKeys[h.key] = true
+	}
+	for _, candidate := range h.discoverTaskMetaPrefixes(ctx, prefixes, taskID) {
+		candidateKey := candidate + taskID + "/meta.json"
+		if seenKeys[candidateKey] {
+			continue
 		}
+		seenKeys[candidateKey] = true
+		if _, err := h.oss.StatMeta(ctx, candidateKey); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			writeError(w, http.StatusInternalServerError, "stat task meta: "+err.Error())
+			return "", "", false
+		}
+		hits = append(hits, hit{key: candidateKey, team: candidateTeam(candidate)})
 	}
 	if teamFilter != "" {
+		// ?team= may name either the Team CR or its effective storage
+		// name (the list endpoint translates CR -> effective before
+		// filtering; the detail path compared the raw value against the
+		// storage segment only, so a CR-name qualifier dropped a hit
+		// stored under the effective prefix and vice versa).
 		filtered := hits[:0]
 		for _, candidate := range hits {
-			if candidate.team == teamFilter {
+			if teamFilterMatches(candidate.team, teamFilter, crToEffective) {
 				filtered = append(filtered, candidate)
 			}
 		}
@@ -294,30 +308,84 @@ func (h *ProjectHandler) taskMetaPrefixes(ctx context.Context) ([]string, map[st
 	return prefixes, crToEffective, nil
 }
 
-// discoverTaskMetaPrefixes lists the team directories actually present
-// under "teams/" and returns their shared/tasks/ prefixes, excluding
-// prefixes already tried. Best-effort: a listing error yields no
-// candidates, preserving the caller's previous not-found answer.
-func (h *ProjectHandler) discoverTaskMetaPrefixes(ctx context.Context, tried []string) []string {
+// teamFilterMatches reports whether a ?team= qualifier names the storage
+// team of a candidate hit. A qualifier may be the Team CR name or its
+// effective storage name (spec.teamName); a candidate's storage segment
+// may be either spelling, because writers land under both prefixes.
+// Mirrors the list endpoint's CR -> effective translation.
+func teamFilterMatches(candidateTeam, filter string, crToEffective map[string]string) bool {
+	if candidateTeam == filter {
+		return true
+	}
+	if eff, ok := crToEffective[filter]; ok && eff == candidateTeam {
+		return true
+	}
+	if eff, ok := crToEffective[candidateTeam]; ok && eff == filter {
+		return true
+	}
+	return false
+}
+
+// discoverTaskMetaPrefixes finds shared/tasks/ prefixes under "teams/"
+// that hold this task's meta.json but are not in the Team CR enumeration.
+// It does not rely on the one-level delimiter listing: a recursive scan
+// for the exact `<seg>/shared/tasks/<taskID>/meta.json` shape finds the
+// owning prefix regardless of how the backend folds directory entries.
+// The one-level ListObjects("teams/") scan is the fallback when the
+// recursive listing is unavailable. Best-effort: a listing error yields
+// no candidates, preserving the caller's previous not-found answer.
+func (h *ProjectHandler) discoverTaskMetaPrefixes(ctx context.Context, tried []string, taskID string) []string {
 	seen := make(map[string]bool, len(tried))
 	for _, prefix := range tried {
 		seen[prefix] = true
+	}
+	var out []string
+	add := func(prefix string) {
+		if !seen[prefix] {
+			seen[prefix] = true
+			out = append(out, prefix)
+		}
+	}
+	suffix := "/shared/tasks/" + taskID + "/meta.json"
+	cursor := ""
+	for {
+		entries, next, err := h.oss.ListObjectsRecursive(ctx, "teams/", cursor, 200)
+		if err != nil {
+			break
+		}
+		for _, entry := range entries {
+			name := entry.Name
+			// Names are relative to "teams/" ("<seg>/shared/tasks/...");
+			// tolerate a backend that returns the full key instead.
+			name = strings.TrimPrefix(name, "teams/")
+			if idx := strings.Index(name, suffix); idx > 0 {
+				segment := name[:idx]
+				if !strings.ContainsAny(segment, "/\\") {
+					add("teams/" + segment + "/shared/tasks/")
+				}
+			}
+		}
+		if next == "" || next == cursor {
+			break
+		}
+		cursor = next
+	}
+	if len(out) > 0 {
+		return out
 	}
 	children, err := h.oss.ListObjects(ctx, "teams/")
 	if err != nil {
 		return nil
 	}
-	var out []string
 	for _, child := range children {
-		team, _, _ := strings.Cut(child, "/")
-		if team == "" || strings.ContainsAny(team, "/\\") {
+		// One-level entries are "seg/" (or a bare name); tolerate full
+		// keys ("teams/seg/...") and recursive-style names alike.
+		name := strings.TrimPrefix(child, "teams/")
+		segment, _, _ := strings.Cut(name, "/")
+		if segment == "" || strings.ContainsAny(segment, "/\\") {
 			continue
 		}
-		prefix := "teams/" + team + "/shared/tasks/"
-		if !seen[prefix] {
-			seen[prefix] = true
-			out = append(out, prefix)
-		}
+		add("teams/" + segment + "/shared/tasks/")
 	}
 	return out
 }
