@@ -26,8 +26,14 @@ const repeatedTaskRequestMessage = "A distinct input repeats the original reques
 // identity is supplied by native tool context, never an Agent-facing parameter.
 func (h *ProjectHandler) CreateTask(w http.ResponseWriter, r *http.Request) {
 	caller := authpkg.CallerFromContext(r.Context())
-	if caller == nil || (caller.Role != authpkg.RoleManager && caller.Role != authpkg.RoleTeamLeader) || (caller.ServiceAccountNamespace != "" && caller.ServiceAccountNamespace != h.namespace) {
-		writeError(w, 403, "registered Manager or owning Leader required to create a main task")
+	// L2 humans (permissionLevel 2) may create a main task for a Leader in
+	// their accessibleTeams: the authorizer already grants RoleHuman
+	// ActionCreate on "task" (requireSameTeam), and creation is an intake
+	// trigger only — dispatch identity stays the Manager (see
+	// resolveTaskHandoff / CoordinationHandler.resolve). L3 humans
+	// (worker-scoped, read-only) are denied, as before.
+	if caller == nil || (caller.Role != authpkg.RoleManager && caller.Role != authpkg.RoleTeamLeader && !(caller.Role == authpkg.RoleHuman && caller.HumanPermissionLevel != 3 && !caller.IsWorkerScoped())) || (caller.ServiceAccountNamespace != "" && caller.ServiceAccountNamespace != h.namespace) {
+		writeError(w, 403, "registered Manager, owning Leader, or L2 human required to create a main task")
 		return
 	}
 	var input struct {
@@ -251,12 +257,18 @@ func (h *ProjectHandler) resolveTaskHandoff(ctx context.Context, caller *authpkg
 	if err != nil {
 		return coordinationEvent{}, 403, "registered Team Leader required"
 	}
-	if _, err = h.coordination.memberTeam(ctx, leader.Name, "team_leader", ""); err != nil {
+	owningTeam, err := h.coordination.memberTeam(ctx, leader.Name, "team_leader", "")
+	if err != nil {
 		return coordinationEvent{}, 403, "Leader must identify one owning Team"
+	}
+	if caller.Role == authpkg.RoleHuman && !caller.TeamMatches(owningTeam.Name) {
+		return coordinationEvent{}, 403, "Leader's team is outside the caller's accessible teams"
 	}
 	// Worker.Status.RoomID is the registered Manager/Worker conversation.
 	// Team.LeaderDMRoomID is private to the Leader and Team Admin.
-	if caller.Role == authpkg.RoleManager && !strings.HasPrefix(leader.Status.RoomID, "!") {
+	// L2 human creation dispatches through the same Manager room, so it
+	// needs the same readiness gate as a Manager caller.
+	if (caller.Role == authpkg.RoleManager || caller.Role == authpkg.RoleHuman) && !strings.HasPrefix(leader.Status.RoomID, "!") {
 		return coordinationEvent{}, 409, "Manager and Team Leader handoff room is not ready"
 	}
 	event := coordinationEvent{Kind: "handoff", Recipient: leader.Name, OriginEventID: source, RoomID: leader.Status.RoomID, Text: spec, SourceRoute: map[string]any{"channel": "matrix", "target_session": room, "target_user": user}}

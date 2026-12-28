@@ -226,7 +226,9 @@ func (h *CoordinationHandler) resolve(ctx context.Context, e coordinationEvent, 
 	e.Protocol = ""   // Rebuild protocol authority from registered tasks, never caller input.
 	e.Artifacts = nil // Final file authority is rebuilt from the completed Task snapshot.
 	reject := func() (coordinationEvent, error) { return e, errCoordinationRejected }
-	if caller == nil || (caller.Role != authpkg.RoleManager && caller.Role != authpkg.RoleTeamLeader && caller.Role != authpkg.RoleWorker) {
+	// RoleHuman is admitted only for the handoff branch below; every other
+	// kind still rejects it (the else branch requires a Worker lookup).
+	if caller == nil || (caller.Role != authpkg.RoleManager && caller.Role != authpkg.RoleTeamLeader && caller.Role != authpkg.RoleWorker && caller.Role != authpkg.RoleHuman) {
 		return reject()
 	}
 	e.ActorName = caller.Username
@@ -236,15 +238,26 @@ func (h *CoordinationHandler) resolve(ctx context.Context, e coordinationEvent, 
 		if len(e.Tasks) > 0 {
 			e.Protocol = "task/v1"
 		}
-		if (caller.Role != authpkg.RoleManager && caller.Role != authpkg.RoleTeamLeader) || e.OriginEventID == "" || !strings.HasPrefix(coordinationString(e.SourceRoute, "target_session"), "!") || !strings.HasPrefix(coordinationString(e.SourceRoute, "target_user"), "@") {
+		if (caller.Role != authpkg.RoleManager && caller.Role != authpkg.RoleTeamLeader && caller.Role != authpkg.RoleHuman) || e.OriginEventID == "" || !strings.HasPrefix(coordinationString(e.SourceRoute, "target_session"), "!") || !strings.HasPrefix(coordinationString(e.SourceRoute, "target_user"), "@") {
 			return reject()
 		}
-		if caller.Role == authpkg.RoleManager {
-			actor, err := h.manager(ctx, caller.Username)
+		// An L2 human creates only as a Manager-dispatch intake trigger:
+		// the dispatch identity (Actor, reply route, source reads and the
+		// deterministic task ID) stays the Manager, exactly as for a
+		// Manager caller. The human is the requester, recorded separately
+		// in SourceRoute/task_origin.requester.
+		if caller.Role == authpkg.RoleManager || caller.Role == authpkg.RoleHuman {
+			// A human's Username is the Human CR name, not a Manager: the
+			// dispatch identity is resolved by the generic "manager" key.
+			managerKey := caller.Username
+			if caller.Role == authpkg.RoleHuman {
+				managerKey = "manager"
+			}
+			actor, err := h.manager(ctx, managerKey)
 			if err != nil {
 				return e, err
 			}
-			e.Actor, e.ActorName = actor.Status.MatrixUserID, actor.Name
+			e.Actor, e.ActorName, e.ActorRole = actor.Status.MatrixUserID, actor.Name, authpkg.RoleManager
 		}
 		recipient, err := h.worker(ctx, e.Recipient)
 		if err != nil {
@@ -253,6 +266,9 @@ func (h *CoordinationHandler) resolve(ctx context.Context, e coordinationEvent, 
 		tm, err := h.memberTeam(ctx, recipient.Name, "team_leader", "")
 		if err != nil {
 			return e, err
+		}
+		if caller.Role == authpkg.RoleHuman && !caller.TeamMatches(tm.Name) && !caller.TeamMatches(tm.Spec.EffectiveTeamName(tm.Name)) {
+			return reject()
 		}
 		e.Team = tm.Name
 		e.StorageTeam = tm.Spec.EffectiveTeamName(tm.Name)

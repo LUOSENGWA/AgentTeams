@@ -282,6 +282,53 @@ func TestTaskCreateRejectsWorkerMissingSourceAndAgentSuppliedRoutes(t *testing.T
 	}
 }
 
+// TestTaskCreateL2HumanUsesManagerDispatch pins the Y-02 adjudication: an L2
+// human creates through the Manager dispatch identity (same task ID, reply
+// route and source reads as a Manager caller), scoped to accessibleTeams.
+func TestTaskCreateL2HumanUsesManagerDispatch(t *testing.T) {
+	h, store := taskCreateFixture(t)
+	caller := &authpkg.CallerIdentity{Role: authpkg.RoleHuman, Username: "alice", MatrixUserID: "@human:test", HumanPermissionLevel: 2, Teams: []string{"alpha"}}
+	w := callTaskCreate(h, caller, "$original", `{"title":"CSV","leader":"lead-cr"}`)
+	var result struct {
+		Task         taskResource           `json:"task"`
+		Notification taskNotificationStatus `json:"notification"`
+	}
+	if w.Code != 201 || json.Unmarshal(w.Body.Bytes(), &result) != nil {
+		t.Fatalf("L2 human create: %d %s", w.Code, w.Body.String())
+	}
+	data, _ := store.GetObject(t.Context(), "teams/alpha/shared/tasks/"+result.Task.ID+"/meta.json")
+	var main map[string]any
+	if json.Unmarshal(data, &main) != nil {
+		t.Fatalf("meta: %s", data)
+	}
+	origin := coordinationMap(main, "task_origin")
+	if coordinationString(origin, "dispatch_agent") != "default" || coordinationString(origin, "dispatch_agent_role") != authpkg.RoleManager || coordinationString(origin, "requester") != "@human:test" {
+		t.Fatalf("human create lost Manager dispatch attribution: %v", origin)
+	}
+	if coordinationString(coordinationMap(main, "reply_route"), "target_user") != "@manager:test" {
+		t.Fatalf("human create changed reply route: %v", main["reply_route"])
+	}
+}
+
+func TestTaskCreateL2HumanDeniedOutsideAccessibleTeamsAndL3(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		caller *authpkg.CallerIdentity
+	}{
+		{"cross-team L2", &authpkg.CallerIdentity{Role: authpkg.RoleHuman, Username: "bob", MatrixUserID: "@bob:test", HumanPermissionLevel: 2, Teams: []string{"beta"}}},
+		{"team-less L2", &authpkg.CallerIdentity{Role: authpkg.RoleHuman, Username: "carol", MatrixUserID: "@carol:test", HumanPermissionLevel: 2}},
+		{"L3 worker-scoped", &authpkg.CallerIdentity{Role: authpkg.RoleHuman, Username: "dave", MatrixUserID: "@dave:test", HumanPermissionLevel: 3, AccessibleWorkers: []string{"lead-cr"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _ := taskCreateFixture(t)
+			w := callTaskCreate(h, tc.caller, "$original", `{"title":"CSV","leader":"lead-cr"}`)
+			if w.Code != 403 {
+				t.Fatalf("admitted: %d %s", w.Code, w.Body.String())
+			}
+		})
+	}
+}
+
 type taskCreateQueueFailure struct {
 	*ossfake.Memory
 	fail bool
