@@ -161,6 +161,11 @@ func (g *Gateway) Handler() http.Handler {
 	// flag is on.
 	mux.HandleFunc("GET /api/v1/projects", g.forward("GET", "/internal/v1/projects"))
 	mux.HandleFunc("POST /api/v1/projects", g.forward("POST", "/internal/v1/projects"))
+	// T-59 service project-create lane. The canonical POST /api/v1/projects
+	// above is owned by the legacy handler on the controller mux (its
+	// `title` 400), so the service create lane needs a distinct public
+	// alias — same shape as POST /api/v1/taskforge/kernel/tasks above.
+	mux.HandleFunc("POST /api/v1/taskforge/projects", g.forward("POST", "/internal/v1/projects"))
 	mux.HandleFunc("GET /api/v1/projects/{id}", g.forward("GET", "/internal/v1/projects/%s"))
 	mux.HandleFunc("GET /api/v1/knowledge/scopes", g.forward("GET", "/internal/v1/knowledge/scopes"))
 	mux.HandleFunc("GET /api/v1/knowledge/{scope}/tree", g.forwardKnowledge("GET", "/internal/v1/knowledge/%s/tree"))

@@ -72,4 +72,18 @@ func registerTaskForgeTemplateRoutes(mux *http.ServeMux, mw *authpkg.Middleware,
 	// from the signed claims; the controller only forwards.
 	regNoID("GET /api/v1/project-org", authpkg.ActionList)
 	regNoID("PUT /api/v1/project-org", authpkg.ActionUpdate)
+	// T-59 service project creation: the canonical POST /api/v1/projects
+	// stays with the legacy handler (http.go: CreateProject, `title`
+	// required, writes S3 meta.json), so service rows are created through
+	// the distinct /taskforge/projects alias (gateway.go). Without this
+	// registration there is no public API that creates a service project
+	// row; the service body (project_key/name/owner_scope/...) is
+	// forwarded verbatim.
+	regNoID("POST /api/v1/taskforge/projects", authpkg.ActionCreate)
+	// T-59 workflow read/sync + legacy import: gateway forwards already
+	// exist (gateway.go) and neither pattern has a legacy owner in
+	// http.go; unregistered they 404 on the controller mux.
+	reg("GET /api/v1/workflows/{id}", authpkg.ActionGet)
+	reg("POST /api/v1/workflows/{id}/sync", authpkg.ActionUpdate)
+	regNoID("POST /api/v1/imports/legacy", authpkg.ActionCreate)
 }

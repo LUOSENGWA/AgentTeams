@@ -55,6 +55,14 @@ func TestRegisterTaskForgeTemplateRoutes(t *testing.T) {
 		// syncs groups via these; unregistered they 404 -> local-only fallback.
 		{"GET", "/api/v1/project-org", "/internal/v1/project-org"},
 		{"PUT", "/api/v1/project-org", "/internal/v1/project-org"},
+		// T-59 service project creation (distinct alias: the canonical
+		// POST /api/v1/projects stays with the legacy handler).
+		{"POST", "/api/v1/taskforge/projects", "/internal/v1/projects"},
+		// T-59 workflow read/sync + legacy import (gateway forwards
+		// existed, outer registration was missing -> mux 404).
+		{"GET", "/api/v1/workflows/w1", "/internal/v1/workflows/w1"},
+		{"POST", "/api/v1/workflows/w1/sync", "/internal/v1/workflows/w1/sync"},
+		{"POST", "/api/v1/imports/legacy", "/internal/v1/imports/legacy"},
 	}
 	for _, tc := range cases {
 		req := httptest.NewRequest(tc.method, tc.target, nil)
@@ -88,6 +96,13 @@ func TestRegisterTaskForgeTemplateRoutesNilGateway(t *testing.T) {
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("nil gateway project-org: status = %d, want 404", rec.Code)
+	}
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/taskforge/projects", nil)
+	req.Header.Set("Authorization", "Bearer sa-token")
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("nil gateway taskforge/projects: status = %d, want 404", rec.Code)
 	}
 }
 
