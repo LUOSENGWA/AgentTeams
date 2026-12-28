@@ -183,6 +183,25 @@ func (h *ProjectHandler) resolveTaskMetaCommitKey(
 		}
 		hits = append(hits, hit{key: candidateKey, team: candidateTeam(candidate)})
 	}
+	// Fallback: a main task may live under a team prefix that Team CR
+	// enumeration no longer yields (renamed/deleted Team, or a storage
+	// team name recorded at creation time). Without this, such a task
+	// 404s even though its meta.json exists. Only probe when the
+	// enumerated prefixes found nothing; the ?team= / caller filtering
+	// and access checks below apply to discovered hits unchanged.
+	if len(hits) == 0 {
+		for _, candidate := range h.discoverTaskMetaPrefixes(ctx, prefixes) {
+			candidateKey := candidate + taskID + "/meta.json"
+			if _, err := h.oss.StatMeta(ctx, candidateKey); err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					continue
+				}
+				writeError(w, http.StatusInternalServerError, "stat task meta: "+err.Error())
+				return "", "", false
+			}
+			hits = append(hits, hit{key: candidateKey, team: candidateTeam(candidate)})
+		}
+	}
 	if teamFilter != "" {
 		filtered := hits[:0]
 		for _, candidate := range hits {
@@ -273,6 +292,34 @@ func (h *ProjectHandler) taskMetaPrefixes(ctx context.Context) ([]string, map[st
 	}
 	prefixes = append(prefixes, "shared/tasks/")
 	return prefixes, crToEffective, nil
+}
+
+// discoverTaskMetaPrefixes lists the team directories actually present
+// under "teams/" and returns their shared/tasks/ prefixes, excluding
+// prefixes already tried. Best-effort: a listing error yields no
+// candidates, preserving the caller's previous not-found answer.
+func (h *ProjectHandler) discoverTaskMetaPrefixes(ctx context.Context, tried []string) []string {
+	seen := make(map[string]bool, len(tried))
+	for _, prefix := range tried {
+		seen[prefix] = true
+	}
+	children, err := h.oss.ListObjects(ctx, "teams/")
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, child := range children {
+		team, _, _ := strings.Cut(child, "/")
+		if team == "" || strings.ContainsAny(team, "/\\") {
+			continue
+		}
+		prefix := "teams/" + team + "/shared/tasks/"
+		if !seen[prefix] {
+			seen[prefix] = true
+			out = append(out, prefix)
+		}
+	}
+	return out
 }
 
 // candidateTeam extracts the team segment from a task prefix

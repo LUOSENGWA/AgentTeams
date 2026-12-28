@@ -4,10 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"strings"
 	"sync"
+
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
 )
 
 // Main-task plans are authoritative Task records, not synthetic Projects.
@@ -65,7 +66,16 @@ func (h *ProjectHandler) appendMainTasks(ctx context.Context, tasks []teamTask, 
 		wg.Wait()
 		for _, result := range results {
 			if result.err != nil {
-				return nil, fmt.Errorf("read task metadata: %w", result.err)
+				// A single unreadable/malformed task record (e.g. a meta.json
+				// left truncated by a non-atomic write, or a legacy record
+				// written before the current task model) must not fail the
+				// whole index: skip it, as the project scan skips malformed
+				// meta.json. Only a store-availability fault means the state
+				// is unknown, so that one still fails closed (503).
+				if errors.Is(result.err, oss.ErrStorageUnavailable) {
+					return nil, result.err
+				}
+				continue
 			}
 			id := coordinationString(result.record, "task_id")
 			if isSafeTaskID(id) {
@@ -125,18 +135,23 @@ func (h *ProjectHandler) appendMainTasks(ctx context.Context, tasks []teamTask, 
 				node, _ := item.(map[string]any)
 				childID := coordinationString(node, "task_id")
 				if !isSafeTaskID(childID) {
-					return nil, fmt.Errorf("invalid subtask ID")
+					// Skip a malformed plan node instead of failing the
+					// whole index for every team.
+					continue
 				}
 				merged := map[string]any{}
 				for k, v := range node {
 					merged[k] = v
 				}
 				if execution := records[childID]; execution != nil {
-					if coordinationString(execution, "main_task_id") != id {
-						return nil, fmt.Errorf("subtask ownership mismatch")
-					}
-					for k, v := range execution {
-						merged[k] = v
+					// Only merge an execution record that actually belongs
+					// to this main task. A foreign/legacy record (e.g. an
+					// execution rewritten by a correction) must not fail
+					// the whole index: fall back to the plan projection.
+					if coordinationString(execution, "main_task_id") == id {
+						for k, v := range execution {
+							merged[k] = v
+						}
 					}
 				}
 				// Revisions update plan edges without rewriting existing execution

@@ -72,3 +72,54 @@ func TestMainTaskIndexUsesCurrentPlanDependenciesAfterReplacement(t *testing.T) 
 	}
 	t.Fatal("planned execution missing from task index")
 }
+
+// Regression (T-33): one bad/legacy record must not fail the whole task
+// index with 503. A malformed meta.json, a plan node without a safe
+// task_id, and an execution record whose main_task_id no longer matches
+// (correction/replacement rewrites) are all skipped or fall back to the
+// plan projection, while healthy tasks still list.
+func TestMainTaskIndexSkipsBadRecordsAndNodes(t *testing.T) {
+	store := ossfake.NewMemory()
+	putProject(store, "teams/alpha/shared/tasks/good/meta.json", map[string]any{
+		"task_id": "good", "task_kind": "main", "status": "in_progress",
+		"tasks": []any{map[string]any{"task_id": "child", "status": "planned", "assigned_to": "worker", "depends_on": []any{}}},
+	})
+	putProject(store, "teams/alpha/shared/tasks/child/meta.json", map[string]any{
+		"task_id": "child", "main_task_id": "good", "status": "assigned",
+	})
+	// Malformed record: truncated/non-atomic write.
+	if err := store.PutObject(context.Background(), "teams/alpha/shared/tasks/bad/meta.json", []byte(`{"task_id":"bad",`)); err != nil {
+		t.Fatal(err)
+	}
+	// Plan node without a safe task_id.
+	putProject(store, "teams/alpha/shared/tasks/noid/meta.json", map[string]any{
+		"task_id": "noid", "task_kind": "main", "status": "in_progress",
+		"tasks": []any{map[string]any{"status": "planned", "assigned_to": "worker", "depends_on": []any{}}},
+	})
+	// Execution record owned by a different main task.
+	putProject(store, "teams/alpha/shared/tasks/foreign/meta.json", map[string]any{
+		"task_id": "foreign", "task_kind": "main", "status": "in_progress",
+		"tasks": []any{map[string]any{"task_id": "exec-x", "status": "planned", "assigned_to": "worker", "depends_on": []any{}}},
+	})
+	putProject(store, "teams/alpha/shared/tasks/exec-x/meta.json", map[string]any{
+		"task_id": "exec-x", "main_task_id": "some-other-main", "status": "completed",
+	})
+	h := &ProjectHandler{oss: store}
+	tasks, err := h.appendMainTasks(context.Background(), nil, []string{"teams/alpha/shared/projects/"}, nil, "")
+	if err != nil {
+		t.Fatalf("bad records poisoned the index: %v", err)
+	}
+	byID := map[string]teamTask{}
+	for _, task := range tasks {
+		byID[task.TaskID] = task
+	}
+	if byID["good"].TaskID == "" || byID["child"].TaskID == "" {
+		t.Fatalf("healthy tasks missing: %+v", tasks)
+	}
+	if byID["noid"].TaskID == "" || byID["foreign"].TaskID == "" || byID["exec-x"].TaskID == "" {
+		t.Fatalf("plan projections missing after skipping bad records: %+v", tasks)
+	}
+	if _, leaked := byID["bad"]; leaked {
+		t.Fatalf("malformed record leaked into index: %+v", tasks)
+	}
+}
