@@ -1,0 +1,2 @@
+received 424983 bytes, content-type=application/x-protobuf
+langfuse: 200 b'{"name":"otel-ingestion-job","data":{"id":"c5eb5f68-33c0-47c6-827e-176be3920efb","timestamp":"2026-12-28T08:52:41.577Z",'

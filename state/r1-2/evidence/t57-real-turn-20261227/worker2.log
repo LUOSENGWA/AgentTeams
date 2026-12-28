@@ -1,0 +1,5 @@
+INFO /opt/venv/qwenpaw/lib/python3.11/site-packages/qwenpaw/agents/tools/__init__.py:80 | 2026-12-28 08:52:14 | Unified browser experimental beta is enabled (subprocess isolation; OS sandboxing is planned). Set browser.experimental=false to use the deprecated stable browser implementation.
+{"runtime": "qwenpaw", "turn": 1, "result": "[]"}
+2026-12-28 08:52:14,912 | WARNING | _agent:_next_action:3725 - Agent qwenpaw-full-session exceeds the max iteration numbers 12. Stop the react loop.
+{"runtime": "qwenpaw", "turn": 2, "result": "[TextBlock(type='text', text='The maximum reasoning-acting iterations are exceeded.', id='ef237998885a4e8d81341760e73f0983', created_at='2026-12-28T08:52:14.912744', finished_at=None)]"}
+{"runtime": "qwenpaw", "verified_file": "TEAM_TRACE_OK\nSECOND_TURN_OK"}
