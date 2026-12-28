@@ -836,6 +836,7 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		}
 	}
 	a.httpServer = server.NewHTTPServer(a.cfg.HTTPAddr, server.ServerDeps{
+
 		DefaultBackendRuntime:         a.cfg.WorkerBackendRuntime,
 		HandoffMatrix:                 a.provisioner.HandoffMatrix(),
 		Client:                        a.mgr.GetClient(),
@@ -846,6 +847,9 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		STS:                           a.stsService,
 		AuthMw:                        a.authMw,
 		TaskForgeGateway:              taskForgeGateway,
+		InternalToken:                 a.cfg.InternalToken,
+		ReMeServiceURL:                a.cfg.ReMeServiceURL,
+		ReMeAutoProvision:             a.cfg.ReMeAutoProvision,
 		TaskForgeProjectCreateCutover: a.cfg.TaskForgeProjectCreateCutover,
 		KubeMode:                      a.cfg.KubeMode,
 		Version:                       a.cfg.Version,
@@ -857,9 +861,7 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		MatrixConfig:                  a.matrixConfig,
 		MatrixClient:                  a.matrix,
 		PromptOriginPublicKey:         a.cfg.PromptOriginPublicKey,
-		Provisioner:                   a.provisioner,
-
-		AdminPasswordRotation: a.adminPasswordRotation(),
+		Provisioner:                   a.provisioner, AdminPasswordRotation: a.adminPasswordRotation(),
 
 		WorkerEnvBuilder:      a.envBuilder,
 		GatewayURL:            a.cfg.WorkerEnv.AIGatewayURL,
@@ -872,7 +874,6 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		PluginDir:             a.cfg.PluginDir(),
 		SkillScanner:          a.skillScanner,
 	})
-	// The manager runs this job only on the elected controller replica.
 	// The manager runs this job only on the elected controller replica.
 	if err := a.mgr.Add(manager.RunnableFunc(a.httpServer.RunTaskRoomAutoArchive)); err != nil {
 		return err

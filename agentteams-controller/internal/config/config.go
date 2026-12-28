@@ -132,6 +132,22 @@ type Config struct {
 	// Controller URL (advertised to workers for STS refresh etc.)
 	ControllerURL string
 
+	// InternalToken authenticates controller calls to agentteams-service
+	// internal endpoints (doc 10 §5.3 ReMe replay injection and the startup
+	// ReMe wiring refresher). Empty disables them.
+	InternalToken string
+
+	// ReMeServiceURL is the agentteams-service root used only by the
+	// controller-side ReMe replay injection and the startup ReMe wiring
+	// refresher. Kept separate from the TaskForge/service URLs: it only
+	// gates ReMe wiring, not API routing.
+	ReMeServiceURL string
+	// ReMeAutoProvision makes worker creation provision a platform ReMe
+	// agent row for DSH workers that have none (doc 10 §5.3). Default
+	// false: only agents explicitly declared "this agent uses central
+	// ReMe" (an existing row) get wired.
+	ReMeAutoProvision bool
+
 	// ControllerName identifies this controller instance. When multiple
 	// agentteams-controller deployments live in the same namespace (e.g. separate
 	// Helm releases), each must use a distinct LeaderElection lease to avoid
@@ -448,6 +464,10 @@ func LoadConfig() *Config {
 		TaskForgeTimeout:              taskForgeTimeout,
 		TaskForgeToken:                os.Getenv("AGENTTEAMS_TASKFORGE_INTERNAL_TOKEN"),
 		TaskForgeProjectCreateCutover: envBoolDefault("AGENTTEAMS_TASKFORGE_PROJECT_CREATE_CUTOVER", false),
+
+		InternalToken:     os.Getenv("AGENTTEAMS_INTERNAL_TOKEN"),
+		ReMeServiceURL:    os.Getenv("AGENTTEAMS_CONTROLLER_REME_SERVICE_URL"),
+		ReMeAutoProvision: envBoolDefault("AGENTTEAMS_CONTROLLER_REME_AUTO_PROVISION", false),
 
 		ManagerWorkspaceDir: os.Getenv("AGENTTEAMS_WORKSPACE_DIR"),
 		HostShareDir:        os.Getenv("AGENTTEAMS_HOST_SHARE_DIR"),
