@@ -73,7 +73,7 @@ func (h *TaskRecoveryHandler) LeaderRoomInput(w http.ResponseWriter, r *http.Req
 		}
 	}
 	var humans v1beta1.HumanList
-	if err := h.deps.Client.List(ctx, &humans, client.InNamespace(h.deps.Namespace)); err != nil {
+	if err := depsServiceFirstReader(h.deps).List(ctx, &humans, client.InNamespace(h.deps.Namespace)); err != nil {
 		writeError(w, http.StatusServiceUnavailable, "registered humans unavailable")
 		return
 	}

@@ -300,7 +300,7 @@ func (h *ResourceHandler) GetWorker(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var worker v1beta1.Worker
-	err := h.client.Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &worker)
+	err := h.getWorkerCR(r.Context(), name, &worker)
 	switch {
 	case err == nil:
 		resp := workerToResponse(&worker)
@@ -308,7 +308,7 @@ func (h *ResourceHandler) GetWorker(w http.ResponseWriter, r *http.Request) {
 			resp.Env = nil
 			resp.EnvEditable = false
 		}
-		if team, member, ok, terr := findTeamMember(r.Context(), h.client, h.namespace, name); terr != nil {
+		if team, member, ok, terr := findTeamMember(r.Context(), h.serviceFirstReader(), h.namespace, name); terr != nil {
 			writeK8sError(w, "get worker", terr)
 			return
 		} else if ok {
@@ -565,7 +565,7 @@ func (h *ResourceHandler) ListWorkers(w http.ResponseWriter, r *http.Request) {
 	workers := make([]WorkerResponse, 0)
 
 	var list v1beta1.WorkerList
-	if err := h.client.List(r.Context(), &list, client.InNamespace(h.namespace)); err != nil {
+	if err := h.listWorkersCR(r.Context(), &list); err != nil {
 		writeK8sError(w, "list workers", err)
 		return
 	}
@@ -575,7 +575,7 @@ func (h *ResourceHandler) ListWorkers(w http.ResponseWriter, r *http.Request) {
 	for i := range list.Items {
 		workerNames = append(workerNames, list.Items[i].Name)
 	}
-	teamIndex, err := teamMemberIndex(r.Context(), h.client, h.namespace, workerNames)
+	teamIndex, err := teamMemberIndexVia(h.serviceResourceReader, h.client, h.namespace, r.Context(), workerNames)
 	if err != nil {
 		writeK8sError(w, "list workers: lookup team member", err)
 		return
@@ -1010,7 +1010,7 @@ func (h *ResourceHandler) GetTeam(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var team v1beta1.Team
-	if err := h.client.Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &team); err != nil {
+	if err := h.getTeamCR(r.Context(), name, &team); err != nil {
 		if apierrors.IsNotFound(err) {
 			httputil.WriteError(w, http.StatusNotFound, "get team: not found")
 			return
@@ -1032,7 +1032,7 @@ func (h *ResourceHandler) GetTeam(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var workers v1beta1.WorkerList
-	if err := h.client.List(r.Context(), &workers, client.InNamespace(h.namespace)); err != nil {
+	if err := h.listWorkersCR(r.Context(), &workers); err != nil {
 		writeK8sError(w, "get team members", err)
 		return
 	}
@@ -1067,7 +1067,7 @@ func (h *ResourceHandler) ListTeams(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var list v1beta1.TeamList
-	if err := h.client.List(r.Context(), &list, client.InNamespace(h.namespace)); err != nil {
+	if err := h.listTeamsCR(r.Context(), &list); err != nil {
 		writeK8sError(w, "list teams", err)
 		return
 	}
@@ -1288,7 +1288,7 @@ func (h *ResourceHandler) GetHuman(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var human v1beta1.Human
-	if err := h.client.Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &human); err != nil {
+	if err := h.getHumanCR(r.Context(), name, &human); err != nil {
 		writeK8sError(w, "get human", err)
 		return
 	}
@@ -1843,10 +1843,11 @@ func (h *ResourceHandler) ListHumans(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var list v1beta1.HumanList
-	if err := h.client.List(r.Context(), &list, client.InNamespace(h.namespace)); err != nil {
+	if err := h.listHumansCR(r.Context(), &list); err != nil {
 		writeK8sError(w, "list humans", err)
 		return
 	}
+
 
 	humans := make([]HumanResponse, 0, len(list.Items))
 	for i := range list.Items {
@@ -1998,7 +1999,7 @@ func (h *ResourceHandler) GetManager(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var mgr v1beta1.Manager
-	if err := h.client.Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &mgr); err != nil {
+	if err := h.getManagerCR(r.Context(), name, &mgr); err != nil {
 		writeK8sError(w, "get manager", err)
 		return
 	}
@@ -2016,7 +2017,7 @@ func (h *ResourceHandler) GetManager(w http.ResponseWriter, r *http.Request) {
 
 func (h *ResourceHandler) ListManagers(w http.ResponseWriter, r *http.Request) {
 	var list v1beta1.ManagerList
-	if err := h.client.List(r.Context(), &list, client.InNamespace(h.namespace)); err != nil {
+	if err := h.listManagersCR(r.Context(), &list); err != nil {
 		writeK8sError(w, "list managers", err)
 		return
 	}

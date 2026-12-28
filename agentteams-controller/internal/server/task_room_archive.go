@@ -55,11 +55,7 @@ func newTaskRoomArchiveHandler(deps ServerDeps, rooms *matrix.RoomLifecycleClien
 		}
 		if caller.Role == authpkg.RoleManager {
 			var managers v1beta1.ManagerList
-			options := []client.ListOption{client.InNamespace(deps.Namespace)}
-			if deps.ControllerName != "" {
-				options = append(options, client.MatchingLabels{v1beta1.LabelController: deps.ControllerName})
-			}
-			if err := deps.Client.List(ctx, &managers, options...); err != nil {
+			if err := listManagersByController(ctx, depsResourceReader(deps), deps.Client, deps.Namespace, deps.ControllerName, &managers); err != nil {
 				return "", err
 			}
 			if len(managers.Items) != 1 {

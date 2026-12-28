@@ -20,6 +20,9 @@ type CredentialsHandler struct {
 	client         client.Client
 	namespace      string
 	controllerName string
+	// resourceReader is the R3-2 P5 service internal read face for the
+	// Manager owner list. Optional: nil/unconfigured keeps the CR client.
+	resourceReader *ServiceResourceReader
 }
 
 func NewCredentialsHandler(stsService *credentials.STSService, provisioner *service.Provisioner) *CredentialsHandler {
@@ -73,11 +76,7 @@ func (h *CredentialsHandler) RefreshMatrixToken(w http.ResponseWriter, r *http.R
 	if caller.Role == auth.RoleManager {
 		// Manager SA identity is canonical "manager", not its CR/secret name.
 		var managers v1beta1.ManagerList
-		opts := []client.ListOption{client.InNamespace(h.namespace)}
-		if h.controllerName != "" {
-			opts = append(opts, client.MatchingLabels{v1beta1.LabelController: h.controllerName})
-		}
-		if err := h.client.List(r.Context(), &managers, opts...); err != nil {
+		if err := listManagersByController(r.Context(), h.resourceReader, h.client, h.namespace, h.controllerName, &managers); err != nil {
 			writeK8sError(w, "resolve manager credential owner", err)
 			return
 		}

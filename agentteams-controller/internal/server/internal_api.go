@@ -59,6 +59,11 @@ const (
 type internalAPI struct {
 	client         client.Client
 	reader         client.Reader
+	// resourceReader is the R3-2 P5 service internal read face, used only
+	// by the read-only workerPromptSource path. Provision/deprovision/CAS
+	// writes keep the CR client. Optional: nil/unconfigured keeps the CR
+	// client.
+	resourceReader *ServiceResourceReader
 	namespace      string
 	auth           *authpkg.Middleware
 	token          string
@@ -142,6 +147,7 @@ func registerInternalRoutes(mux *http.ServeMux, deps ServerDeps, project *Projec
 	api := &internalAPI{
 		client:         deps.Client,
 		reader:         reader,
+		resourceReader: depsResourceReader(deps),
 		namespace:      deps.Namespace,
 		externalAgents: eaLookup,
 		auth:           deps.AuthMw,
@@ -493,7 +499,7 @@ func (a *internalAPI) provision(w http.ResponseWriter, r *http.Request) {
 func (a *internalAPI) workerPromptSource(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	var worker v1beta1.Worker
-	if err := a.client.Get(r.Context(), types.NamespacedName{Namespace: a.namespace, Name: name}, &worker); err != nil {
+	if err := getWorkerVia(a.resourceReader, a.client, a.namespace, r.Context(), name, &worker); err != nil {
 		writeK8sError(w, "worker prompt source: get", err)
 		return
 	}

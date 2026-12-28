@@ -298,8 +298,8 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("PUT /api/v1/navigation/model", mw.RequireAuthz(authpkg.ActionUpdate, "gateway", nil)(voice))
 	mux.Handle("POST /api/v1/navigation/resolve", mw.Authenticate(http.HandlerFunc(voice.resolve)))
 	mux.Handle("POST /api/v1/managers/{name}/gateway-probe", mw.RequireAuthz(authpkg.ActionUpdate, "gateway", nil)(managerProbe))
-	workerHealth := &harnessHealth{client: deps.Client, namespace: deps.Namespace, store: deps.OSS}
-	managerHealth := &harnessHealth{client: deps.Client, namespace: deps.Namespace, store: deps.OSS, manager: true}
+	workerHealth := &harnessHealth{client: deps.Client, namespace: deps.Namespace, store: deps.OSS, resourceReader: depsResourceReader(deps)}
+	managerHealth := &harnessHealth{client: deps.Client, namespace: deps.Namespace, store: deps.OSS, manager: true, resourceReader: depsResourceReader(deps)}
 	mux.Handle("GET /api/v1/workers/{name}/health", mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(http.HandlerFunc(workerHealth.Get)))
 	mux.Handle("POST /api/v1/workers/{name}/health/probe", mw.RequireAuthz(authpkg.ActionUpdate, "gateway", nil)(http.HandlerFunc(workerHealth.Probe)))
 	mux.Handle("GET /api/v1/managers/{name}/health", mw.RequireAuthz(authpkg.ActionGet, "manager", nameFn)(http.HandlerFunc(managerHealth.Get)))
@@ -467,6 +467,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 
 	// --- Imperative lifecycle ---
 	lh := NewLifecycleHandler(deps.Client, deps.Backend, deps.Namespace, deps.ResourcePrefix)
+	lh.resourceReader = depsResourceReader(deps)
 	mux.Handle("POST /api/v1/managers/{name}/ready", mw.RequireAuthz(authpkg.ActionReady, "manager", nameFn)(http.HandlerFunc(lh.ManagerReady)))
 	mux.Handle("POST /api/v1/workers/{name}/wake", mw.RequireAuthz(authpkg.ActionWake, "worker", nameFn)(http.HandlerFunc(lh.Wake)))
 	mux.Handle("POST /api/v1/workers/{name}/restart", mw.RequireAuthz(authpkg.ActionWake, "worker", nameFn)(http.HandlerFunc(lh.Restart)))
@@ -803,6 +804,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// STS is self-scoped: no {name} in path; handler uses CallerIdentity to scope the issued token.
 	ch := NewCredentialsHandler(deps.STS, deps.Provisioner)
 	ch.client, ch.namespace, ch.controllerName = deps.Client, deps.Namespace, deps.ControllerName
+	ch.resourceReader = depsResourceReader(deps)
 	mux.Handle("POST /api/v1/credentials/sts", mw.RequireAuthz(authpkg.ActionSTS, "credentials", nil)(http.HandlerFunc(ch.RefreshSTS)))
 	mux.Handle("POST /api/v1/credentials/matrix-token", mw.RequireAuthz(authpkg.ActionRefreshMatrixToken, "credentials", nil)(http.HandlerFunc(ch.RefreshMatrixToken)))
 

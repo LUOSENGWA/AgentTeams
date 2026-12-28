@@ -26,6 +26,10 @@ type monitoringReader interface {
 type monitoringHandler struct {
 	deps   ServerDeps
 	reader monitoringReader
+	// resourceReader is the R3-2 P5 service internal read face for the
+	// Worker/Manager allowlist lists. Optional: nil/unconfigured keeps
+	// the CR client.
+	resourceReader *ServiceResourceReader
 }
 
 type monitoringTarget struct {
@@ -45,7 +49,7 @@ type monitoringTarget struct {
 }
 
 func newMonitoringHandler(deps ServerDeps) *monitoringHandler {
-	h := &monitoringHandler{deps: deps}
+	h := &monitoringHandler{deps: deps, resourceReader: depsResourceReader(deps)}
 	if deps.KubeMode == "embedded" && deps.SocketPath != "" {
 		h.reader = backend.NewDockerBackend(backend.DockerConfig{SocketPath: deps.SocketPath}, "")
 	}
@@ -65,13 +69,20 @@ func (h *monitoringHandler) selectTargets(ctx context.Context, worker string) ([
 	if h.deps.ControllerName != "" {
 		opts = append(opts, client.MatchingLabels{v1beta1.LabelController: h.deps.ControllerName})
 	}
-	if err := h.deps.Client.List(ctx, &workers, opts...); err != nil {
+	// Worker documents from the service omit labels, so the
+	// LabelController filter stays on the CR client when set (R3-2 P5);
+	// an unfiltered list is service-first when configured.
+	if h.resourceReader != nil && h.resourceReader.Configured() && h.deps.ControllerName == "" {
+		if err := listWorkersVia(h.resourceReader, h.deps.Client, h.deps.Namespace, ctx, &workers); err != nil {
+			return nil, err
+		}
+	} else if err := h.deps.Client.List(ctx, &workers, opts...); err != nil {
 		return nil, err
 	}
 	if worker != "" {
 		return h.exactWorker(ctx, workers.Items, worker), nil
 	}
-	if err := h.deps.Client.List(ctx, &managers, opts...); err != nil {
+	if err := listManagersByController(ctx, h.resourceReader, h.deps.Client, h.deps.Namespace, h.deps.ControllerName, &managers); err != nil {
 		return nil, err
 	}
 	prefix := authpkg.ResourcePrefix(h.deps.ResourcePrefix).Or("")

@@ -24,6 +24,11 @@ type LifecycleHandler struct {
 	k8s       client.Client
 	registry  *backend.Registry
 	namespace string
+	// resourceReader is the R3-2 P5 service internal read face, used only
+	// by the read-only GetWorkerRuntimeStatus path. Mutation handlers
+	// keep the CR client (write preconditions). Optional: nil/unconfigured
+	// keeps the CR client.
+	resourceReader *ServiceResourceReader
 	// resourcePrefix derives the manager container name (the manager backend
 	// is used with an empty prefix, so the name must be fully qualified).
 	resourcePrefix authpkg.ResourcePrefix
@@ -502,14 +507,14 @@ func (h *LifecycleHandler) GetWorkerRuntimeStatus(w http.ResponseWriter, r *http
 	}
 
 	var worker v1beta1.Worker
-	if err := h.k8s.Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &worker); err != nil {
+	if err := newServiceFirstReader(h.resourceReader, h.k8s).Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &worker); err != nil {
 		writeK8sError(w, "get worker", err)
 		return
 	}
 
 	resp := workerToResponse(&worker)
 
-	if team, member, ok, terr := findTeamMember(r.Context(), h.k8s, h.namespace, name); terr != nil {
+	if team, member, ok, terr := findTeamMember(r.Context(), newServiceFirstReader(h.resourceReader, h.k8s), h.namespace, name); terr != nil {
 		writeK8sError(w, "get worker team membership", terr)
 		return
 	} else if ok {

@@ -21,20 +21,30 @@ type harnessHealth struct {
 	namespace string
 	store     modelhealth.Store
 	manager   bool
+	// resourceReader is the R3-2 P5 service internal read face for the
+	// Manager/Worker identity read. Optional: nil/unconfigured keeps the
+	// CR client.
+	resourceReader *ServiceResourceReader
+}
+
+// readReader serves Manager/Worker Get from the service internal face when
+// resourceReader is configured (R3-2 P5), and falls back to the CR client.
+func (h *harnessHealth) readReader() client.Reader {
+	return newServiceFirstReader(h.resourceReader, h.client)
 }
 
 func (h *harnessHealth) identity(w http.ResponseWriter, r *http.Request) (string, string, bool) {
 	name := r.PathValue("name")
 	if h.manager {
 		var m v1beta1.Manager
-		if err := h.client.Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &m); err != nil {
+		if err := h.readReader().Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &m); err != nil {
 			writeK8sError(w, "get manager", err)
 			return "", "", false
 		}
 		return "manager", m.Spec.DeploymentRuntime(), true
 	}
 	var worker v1beta1.Worker
-	if err := h.client.Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &worker); err != nil {
+	if err := h.readReader().Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &worker); err != nil {
 		writeK8sError(w, "get worker", err)
 		return "", "", false
 	}
