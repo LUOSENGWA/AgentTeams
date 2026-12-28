@@ -1234,3 +1234,53 @@ func writeProjectFileCodedError(w http.ResponseWriter, status int, code, message
 	httputil.WriteJSON(w, status, map[string]any{"code": code, "message": message})
 }
 
+// taskForgeClaims derives signed taskforge claims from the caller. The
+// ExternalAgent legs are omitted: upstream has no RoleExternalAgent.
+func taskForgeClaims(c *authpkg.CallerIdentity, r *http.Request, audience string) taskforge.Claims {
+	actorType := taskforge.ActorHuman
+	switch c.Role {
+	case authpkg.RoleAdmin:
+		actorType = taskforge.ActorSystem
+	case authpkg.RoleManager:
+		actorType = taskforge.ActorManager
+	case authpkg.RoleTeamLeader:
+		actorType = taskforge.ActorLeader
+	case authpkg.RoleWorker:
+		actorType = taskforge.ActorWorker
+	}
+	actorID := c.WorkerName
+	if actorID == "" {
+		actorID = c.Username
+	}
+	if actorID == "" {
+		actorID = c.MatrixUserID
+	}
+	// L2 humans authenticate via Matrix with the multi-team set from the Human
+	// CR (accessibleTeams). The claim carries the set in the existing team
+	// field (comma-separated) so the service can evaluate the highest project
+	// grant across all memberships; single-team humans keep the same one-team
+	// value they had before.
+	teamID := c.Team
+	if teamID == "" && c.Role == authpkg.RoleHuman && len(c.Teams) > 0 {
+		teamID = strings.Join(c.Teams, ",")
+	}
+	projectUID := r.URL.Query().Get("project_uid")
+	if projectUID == "" {
+		projectUID = r.Header.Get("X-Atf-Project")
+	}
+	return taskforge.Claims{
+		ActorType: actorType, ActorID: actorID, TeamID: teamID,
+		OnBehalfOf: c.OnBehalfOf,
+		ProjectUID: projectUID, Audience: audience,
+		RequestID: r.Header.Get("X-Request-Id"), TraceID: r.Header.Get("X-Trace-Id"),
+		IssuedAt: time.Now().Unix(),
+		// Privileged-human attestation is for L1 humans ONLY (Human CR
+		// permissionLevel 1 = admin). The service-side memory actor policy
+		// treats `X-Atf-Human: 1` as L1-equivalent (every anchor); an L2
+		// (level 2) or L3 (level 3) human carrying the attestation would
+		// bypass the own-human/team/project anchor policy entirely.
+		// Levels 2/3 flow as ordinary human actors.
+		Human: c.HumanPermissionLevel == 1,
+	}
+}
+
