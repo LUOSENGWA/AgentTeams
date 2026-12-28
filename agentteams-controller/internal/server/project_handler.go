@@ -84,6 +84,10 @@ type ProjectHandler struct {
 	// durable main-task completion. nil disables the trigger.
 	handoffRuntime *HandoffRuntime
 
+	// resourceReader is the R3-2 P5 service internal read face for
+	// observability config. Nil keeps the legacy CR/OSS-backed reads.
+	resourceReader *ServiceResourceReader
+
 	settledTaskMu       sync.Mutex
 	settledTaskScan     uint64
 	persistKeys         map[string]bool

@@ -50,6 +50,10 @@ type ResourceHandler struct {
 	// then report the shared half as unavailable instead of failing.
 	oss oss.StorageClient
 
+	// serviceResourceReader is the R3-2 P5 service internal read face
+	// for CRD reads. Nil keeps the legacy CR client reads.
+	serviceResourceReader *ServiceResourceReader
+
 	defaultWorkerRuntime  string
 	defaultManagerRuntime string
 	defaultWorkerModel    string
