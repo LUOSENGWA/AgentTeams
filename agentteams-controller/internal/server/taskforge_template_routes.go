@@ -33,6 +33,11 @@ func withTaskForgeClaims(next http.Handler, audience string) http.Handler {
 // here alone: every pattern below is served by taskforge.Gateway.Handler()
 // (gateway.go) and forwarded to /internal/v1/workflows/templates/* or
 // /internal/v1/templates/* on the service. Nil gateway = no registration.
+//
+// The per-human project-org document (GET/PUT /api/v1/project-org,
+// gateway.go -> service /internal/v1/project-org) also has no legacy
+// owner, so it is registered here too: without it the workbench falls
+// back to localStorage-only groups ("saved on this device only").
 func registerTaskForgeTemplateRoutes(mux *http.ServeMux, mw *authpkg.Middleware, gw *taskforge.Gateway, claimsAudience string) {
 	if gw == nil || mw == nil {
 		return
@@ -41,6 +46,11 @@ func registerTaskForgeTemplateRoutes(mux *http.ServeMux, mw *authpkg.Middleware,
 	id := func(r *http.Request) string { return r.PathValue("id") }
 	reg := func(pattern string, action authpkg.Action) {
 		mux.Handle(pattern, mw.RequireAuthz(action, "project", id)(h))
+	}
+	// No {id} path segment: nil name extractor (empty ResourceTeam
+	// short-circuits requireSameTeam, as for the template routes).
+	regNoID := func(pattern string, action authpkg.Action) {
+		mux.Handle(pattern, mw.RequireAuthz(action, "project", nil)(h))
 	}
 	reg("GET /api/v1/workflows/templates", authpkg.ActionList)
 	reg("POST /api/v1/workflows/templates", authpkg.ActionUpdate)
@@ -53,4 +63,9 @@ func registerTaskForgeTemplateRoutes(mux *http.ServeMux, mw *authpkg.Middleware,
 	reg("GET /api/v1/templates/{id}/versions/{v}/diff", authpkg.ActionGet)
 	reg("POST /api/v1/templates/{id}/versions/{v}/restore-draft", authpkg.ActionUpdate)
 	reg("GET /api/v1/templates/{id}/versions/{name}", authpkg.ActionGet)
+	// Per-human workbench project organization (groups/assignments/
+	// archive/sort, If-Match CAS on PUT). Owner is derived service-side
+	// from the signed claims; the controller only forwards.
+	regNoID("GET /api/v1/project-org", authpkg.ActionList)
+	regNoID("PUT /api/v1/project-org", authpkg.ActionUpdate)
 }
