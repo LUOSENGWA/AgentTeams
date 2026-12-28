@@ -1241,6 +1241,13 @@ func decodeStoredDocument(raw []byte) (map[string]any, error) {
 			delete(meta, key)
 		}
 	}
+	if status, ok := obj["status"].(map[string]any); ok {
+		// status.message is controller-rewritten diagnostic text (e.g. the
+		// manager status after a cutover rebuild), not stored business
+		// state; comparing it reports a false field_mismatch on an
+		// otherwise lossless cutover (T-69).
+		delete(status, "message")
+	}
 	return obj, nil
 }
 

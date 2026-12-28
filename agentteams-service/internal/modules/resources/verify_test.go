@@ -147,6 +147,33 @@ func TestBuildVerifyReportClean(t *testing.T) {
 	}
 }
 
+// status.message is rewritten by the controller on rebuild (T-69 cutover);
+// a message-only drift must not fail verify, while a spec drift must.
+func TestBuildVerifyReportIgnoresStatusMessageOnly(t *testing.T) {
+	dir, snap := newVerifyCleanFixture(t)
+	writeVerifyFile(t, dir, "managers.json", `{"items":[{"metadata":{"name":"default"},"spec":{"model":"m"},"status":{"phase":"Running","message":"before cutover"}}]}`)
+	exp, err := LoadMigrationExport(dir)
+	if err != nil {
+		t.Fatalf("LoadMigrationExport: %v", err)
+	}
+	snap.managers["default"].Document = []byte(`{"metadata":{"name":"default"},"spec":{"model":"m"},"status":{"phase":"Running","message":"rebuilt after cutover"}}`)
+	report, err := buildVerifyReport(exp, snap, VerifyOptions{})
+	if err != nil {
+		t.Fatalf("buildVerifyReport: %v", err)
+	}
+	if !report.OK {
+		t.Fatalf("message-only drift reported: ok=%v diffs=%+v", report.OK, report.Differences)
+	}
+	snap.managers["default"].Document = []byte(`{"metadata":{"name":"default"},"spec":{"model":"other"},"status":{"message":"x"}}`)
+	report, err = buildVerifyReport(exp, snap, VerifyOptions{})
+	if err != nil {
+		t.Fatalf("buildVerifyReport: %v", err)
+	}
+	if report.OK {
+		t.Fatal("spec drift unexpectedly ok")
+	}
+}
+
 func TestBuildVerifyReportReportsDifferences(t *testing.T) {
 	dir, snap := newVerifyCleanFixture(t)
 	exp, err := LoadMigrationExport(dir)
