@@ -35,4 +35,7 @@ var (
 	ErrResumeMismatch = errors.New("sess: resume mismatch")
 	// ErrInvalidHandoff marks an invalid handoff request or state transition.
 	ErrInvalidHandoff = errors.New("sess: invalid handoff")
+	// ErrInvalidGrant marks an invalid session-grant request (subject,
+	// role or expiry outside the reader-only human/team policy).
+	ErrInvalidGrant = errors.New("sess: invalid grant")
 )

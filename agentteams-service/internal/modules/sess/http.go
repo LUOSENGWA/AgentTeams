@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/httputil"
 )
@@ -26,6 +27,9 @@ type API interface {
 	GetHandoff(ctx context.Context, handoffID string) (*Handoff, error)
 	ListHandoffs(ctx context.Context, sessionID string) ([]Handoff, error)
 	TransitionHandoff(ctx context.Context, handoffID, next string) (*Handoff, error)
+	GrantSession(ctx context.Context, sessionID string, in GrantInput) (*Grant, bool, error)
+	ListGrants(ctx context.Context, sessionID string) ([]Grant, error)
+	RevokeGrant(ctx context.Context, grantID string) (*Grant, bool, error)
 	SoftDeleteSession(ctx context.Context, sessionID, requestedBy, reason string) error
 }
 
@@ -59,6 +63,9 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.Handle("GET "+RoutePrefix+"/{id}/handoffs", http.HandlerFunc(h.listHandoffs))
 	mux.Handle("GET "+RoutePrefix+"/{id}/handoffs/{handoff_id}", http.HandlerFunc(h.getHandoff))
 	mux.Handle("POST "+RoutePrefix+"/{id}/handoffs/{handoff_id}/transition", http.HandlerFunc(h.transitionHandoff))
+	mux.Handle("POST "+RoutePrefix+"/{id}/grants", http.HandlerFunc(h.grantSession))
+	mux.Handle("GET "+RoutePrefix+"/{id}/grants", http.HandlerFunc(h.listGrants))
+	mux.Handle("DELETE "+RoutePrefix+"/{id}/grants/{grant_id}", http.HandlerFunc(h.revokeGrant))
 	mux.Handle("DELETE "+RoutePrefix+"/{id}", http.HandlerFunc(h.softDelete))
 }
 
@@ -519,6 +526,111 @@ func (h *Handler) transitionHandoff(w http.ResponseWriter, r *http.Request) {
 	httputil.WriteJSON(w, http.StatusOK, toHandoffView(got))
 }
 
+type grantRequest struct {
+	SubjectType string `json:"subject_type"`
+	SubjectID   string `json:"subject_id"`
+	Role        string `json:"role,omitempty"`
+	GrantedBy   string `json:"granted_by"`
+	ExpiresAt   string `json:"expires_at,omitempty"`
+}
+
+type GrantView struct {
+	GrantID     string `json:"grant_id"`
+	SessionID   string `json:"session_id"`
+	SubjectType string `json:"subject_type"`
+	SubjectID   string `json:"subject_id"`
+	Role        string `json:"role"`
+	GrantedBy   string `json:"granted_by"`
+	ExpiresAt   string `json:"expires_at,omitempty"`
+	CreatedAt   string `json:"created_at"`
+	RevokedAt   string `json:"revoked_at,omitempty"`
+}
+
+func toGrantView(g *Grant) GrantView {
+	if g == nil {
+		return GrantView{}
+	}
+	v := GrantView{
+		GrantID: g.GrantID, SessionID: g.SessionID, SubjectType: g.SubjectType,
+		SubjectID: g.SubjectID, Role: g.Role, GrantedBy: g.GrantedBy,
+		CreatedAt: formatTime(g.CreatedAt),
+	}
+	if g.ExpiresAt != nil {
+		v.ExpiresAt = formatTime(*g.ExpiresAt)
+	}
+	if g.RevokedAt != nil {
+		v.RevokedAt = formatTime(*g.RevokedAt)
+	}
+	return v
+}
+
+// grantSession grants a reader-only human/team grant (internal face
+// only; the public face never mutates grants).
+func (h *Handler) grantSession(w http.ResponseWriter, r *http.Request) {
+	if h == nil || h.Store == nil {
+		httputil.WriteError(w, http.StatusServiceUnavailable, httputil.CodeInternal, "session plane is disabled")
+		return
+	}
+	var req grantRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeDecodeError(w, err)
+		return
+	}
+	in := GrantInput{SubjectType: req.SubjectType, SubjectID: req.SubjectID, Role: req.Role, GrantedBy: req.GrantedBy}
+	if req.ExpiresAt != "" {
+		t, err := time.Parse(time.RFC3339Nano, req.ExpiresAt)
+		if err != nil {
+			httputil.WriteError(w, http.StatusBadRequest, httputil.CodeInvalidRequest, "expires_at must be RFC3339")
+			return
+		}
+		in.ExpiresAt = &t
+	}
+	got, created, err := h.Store.GrantSession(r.Context(), r.PathValue("id"), in)
+	if err != nil {
+		writeStoreError(w, err, "grant session")
+		return
+	}
+	status := http.StatusCreated
+	if !created {
+		status = http.StatusOK
+	}
+	httputil.WriteJSON(w, status, toGrantView(got))
+}
+
+func (h *Handler) listGrants(w http.ResponseWriter, r *http.Request) {
+	if h == nil || h.Store == nil {
+		httputil.WriteError(w, http.StatusServiceUnavailable, httputil.CodeInternal, "session plane is disabled")
+		return
+	}
+	gs, err := h.Store.ListGrants(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeStoreError(w, err, "list grants")
+		return
+	}
+	views := make([]GrantView, 0, len(gs))
+	for i := range gs {
+		views = append(views, toGrantView(&gs[i]))
+	}
+	httputil.WriteJSON(w, http.StatusOK, map[string]any{"grants": views})
+}
+
+func (h *Handler) revokeGrant(w http.ResponseWriter, r *http.Request) {
+	if h == nil || h.Store == nil {
+		httputil.WriteError(w, http.StatusServiceUnavailable, httputil.CodeInternal, "session plane is disabled")
+		return
+	}
+	got, _, err := h.Store.RevokeGrant(r.Context(), r.PathValue("grant_id"))
+	if err != nil {
+		writeStoreError(w, err, "revoke grant")
+		return
+	}
+	if got.SessionID != r.PathValue("id") {
+		httputil.WriteError(w, http.StatusNotFound, httputil.CodeNotFound, "grant not found")
+		return
+	}
+	httputil.WriteJSON(w, http.StatusOK, toGrantView(got))
+}
+
 func decodeJSON(w http.ResponseWriter, r *http.Request, v any) error {
 	return json.NewDecoder(http.MaxBytesReader(w, r.Body, maxSessRequestBody)).Decode(v)
 }
@@ -546,7 +658,7 @@ func writeStoreError(w http.ResponseWriter, err error, op string) {
 	case errors.Is(err, ErrUnsupportedSchemaVersion), errors.Is(err, ErrInvalidEvent),
 		errors.Is(err, ErrInvalidSession), errors.Is(err, ErrInvalidRange),
 		errors.Is(err, ErrInvalidHandoff), errors.Is(err, ErrInvalidResume),
-		errors.Is(err, ErrPlaintextNotAllowed), errors.Is(err, ErrContentTooLarge):
+		errors.Is(err, ErrInvalidGrant), errors.Is(err, ErrPlaintextNotAllowed), errors.Is(err, ErrContentTooLarge):
 		httputil.WriteError(w, http.StatusBadRequest, httputil.CodeInvalidRequest, err.Error())
 	default:
 		httputil.WriteError(w, http.StatusInternalServerError, httputil.CodeInternal, "session operation failed")

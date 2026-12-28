@@ -63,6 +63,19 @@ func (f *fakeAPI) RecordGap(_ context.Context, _ string, _, _ int64, _, _ string
 func (f *fakeAPI) Export(_ context.Context, _ string, _, _ int64) (ExportResult, error) {
 	return ExportResult{EventsJSONL: []byte("{}\n"), ManifestJSON: []byte(`{"schema_version":1}`)}, nil
 }
+func (f *fakeAPI) GrantSession(_ context.Context, sessionID string, in GrantInput) (*Grant, bool, error) {
+	role := in.Role
+	if role == "" {
+		role = GrantRoleReader
+	}
+	return &Grant{GrantID: "gr_1", SessionID: sessionID, SubjectType: in.SubjectType, SubjectID: in.SubjectID, Role: role, GrantedBy: in.GrantedBy, ExpiresAt: in.ExpiresAt, CreatedAt: testNow}, true, nil
+}
+func (f *fakeAPI) ListGrants(_ context.Context, sessionID string) ([]Grant, error) {
+	return []Grant{{GrantID: "gr_1", SessionID: sessionID, SubjectType: GrantSubjectHuman, SubjectID: "@alice:local", Role: GrantRoleReader, GrantedBy: "admin", CreatedAt: testNow}}, nil
+}
+func (f *fakeAPI) RevokeGrant(_ context.Context, id string) (*Grant, bool, error) {
+	return &Grant{GrantID: id, SessionID: "ses_1", SubjectType: GrantSubjectHuman, SubjectID: "@alice:local", Role: GrantRoleReader, GrantedBy: "admin", CreatedAt: testNow, RevokedAt: &testNow}, true, nil
+}
 func (f *fakeAPI) SoftDeleteSession(_ context.Context, _, _, _ string) error { return nil }
 func (f *fakeAPI) CreateHandoff(_ context.Context, sessionID string, fromSeq, toSeq int64, target ResumeEndpoint, _ string) (*Handoff, bool, error) {
 	return &Handoff{HandoffID: "ho_1", SessionID: sessionID, BoundarySeq: toSeq, Source: ResumeEndpoint{Runtime: "dsh"}, Target: target, State: HandoffPrepared, ManifestJSON: []byte(`{"kind":"cross_runtime_resume"}`), CreatedAt: testNow}, true, nil
@@ -201,6 +214,26 @@ func TestHandlerHandoffCreateListGetTransition(t *testing.T) {
 	rec = call(t, mux, "POST", "/internal/v1/sessions/ses_1/handoffs", `{"from_seq":1,"to_seq":2,"target":{}}`)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("empty target status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestHandlerGrantListRevoke(t *testing.T) {
+	mux := muxFor(t, &fakeAPI{})
+	rec := call(t, mux, "POST", "/internal/v1/sessions/ses_1/grants", `{"subject_type":"human","subject_id":"@alice:local","granted_by":"admin"}`)
+	if rec.Code != http.StatusCreated || !strings.Contains(rec.Body.String(), `"grant_id":"gr_1"`) || !strings.Contains(rec.Body.String(), `"role":"reader"`) {
+		t.Fatalf("grant status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = call(t, mux, "GET", "/internal/v1/sessions/ses_1/grants", "")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"grant_id":"gr_1"`) {
+		t.Fatalf("list status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = call(t, mux, "DELETE", "/internal/v1/sessions/ses_1/grants/gr_1", "")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"revoked_at"`) {
+		t.Fatalf("revoke status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = call(t, mux, "DELETE", "/internal/v1/sessions/ses_other/grants/gr_1", "")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("cross-session revoke status=%d body=%s", rec.Code, rec.Body.String())
 	}
 }
 
