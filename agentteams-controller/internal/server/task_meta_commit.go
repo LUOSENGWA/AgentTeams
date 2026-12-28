@@ -167,11 +167,7 @@ func (h *ProjectHandler) resolveTaskMetaCommitKey(
 		writeK8sError(w, "resolve task prefixes", err)
 		return "", "", false
 	}
-	type hit struct {
-		key  string
-		team string
-	}
-	var hits []hit
+	var hits []taskMetaHit
 	for _, candidate := range prefixes {
 		candidateKey := candidate + taskID + "/meta.json"
 		if _, err := h.oss.StatMeta(ctx, candidateKey); err != nil {
@@ -181,7 +177,7 @@ func (h *ProjectHandler) resolveTaskMetaCommitKey(
 			writeError(w, http.StatusInternalServerError, "stat task meta: "+err.Error())
 			return "", "", false
 		}
-		hits = append(hits, hit{key: candidateKey, team: candidateTeam(candidate)})
+		hits = append(hits, taskMetaHit{key: candidateKey, team: candidateTeam(candidate)})
 	}
 	// Discovery: a main task may live under a team prefix that Team CR
 	// enumeration no longer yields (renamed/deleted Team, or a storage
@@ -209,7 +205,21 @@ func (h *ProjectHandler) resolveTaskMetaCommitKey(
 			writeError(w, http.StatusInternalServerError, "stat task meta: "+err.Error())
 			return "", "", false
 		}
-		hits = append(hits, hit{key: candidateKey, team: candidateTeam(candidate)})
+		hits = append(hits, taskMetaHit{key: candidateKey, team: candidateTeam(candidate)})
+	}
+	// Content fallback: every lookup above keys the object by the
+	// DIRECTORY name, but the task index (appendMainTasks) keys records
+	// by the meta's task_id FIELD. A writer that stores a meta under a
+	// directory other than its task_id (legacy/imported records, or a
+	// team segment that is not a single path component) is listed by the
+	// index yet 404s on detail. When no directory-shaped hit exists,
+	// scan the task metas actually present and match on the field — the
+	// same identity the index uses. Best-effort: a listing/read failure
+	// preserves the previous not-found answer.
+	if len(hits) == 0 {
+		for _, candidate := range h.discoverTaskMetaByContent(ctx, seenKeys, taskID) {
+			hits = append(hits, candidate)
+		}
 	}
 	if teamFilter != "" {
 		// ?team= may name either the Team CR or its effective storage
@@ -388,6 +398,107 @@ func (h *ProjectHandler) discoverTaskMetaPrefixes(ctx context.Context, tried []s
 		add("teams/" + segment + "/shared/tasks/")
 	}
 	return out
+}
+
+// taskMetaHit is one resolved task meta object key plus its owning team
+// segment ("" for the global scope).
+type taskMetaHit struct {
+	key  string
+	team string
+}
+
+// discoverTaskMetaByContent finds task metas whose task_id FIELD matches
+// taskID, regardless of the directory the object is stored under. Every
+// directory-shaped lookup (enumerated prefixes and discoverTaskMetaPrefixes)
+// assumes the directory name equals the task id; a meta stored under any
+// other directory name (imported/legacy records, a multi-segment team
+// prefix) is invisible to them yet visible to the task index, which keys
+// records by the task_id field. Scans the recursive listings under "teams/"
+// and the global "shared/tasks/", reading only objects shaped
+// `<...>/shared/tasks/<dir>/meta.json` or `shared/tasks/<dir>/meta.json`.
+// Best-effort and bounded: a listing/read failure or a malformed body
+// skips that candidate, and at most taskMetaContentScanCap candidates are
+// read, so a miss stays a miss instead of a store outage.
+const taskMetaContentScanCap = 2000
+
+func (h *ProjectHandler) discoverTaskMetaByContent(ctx context.Context, seenKeys map[string]bool, taskID string) []taskMetaHit {
+	var hits []taskMetaHit
+	read := 0
+	consider := func(key string) {
+		if seenKeys[key] {
+			return
+		}
+		seenKeys[key] = true
+		if read >= taskMetaContentScanCap {
+			return
+		}
+		read++
+		data, err := h.oss.GetObject(ctx, key)
+		if err != nil {
+			return
+		}
+		var record struct {
+			TaskID string `json:"task_id"`
+		}
+		if json.Unmarshal(data, &record) != nil || record.TaskID != taskID {
+			return
+		}
+		hits = append(hits, taskMetaHit{key: key, team: taskMetaKeyTeam(key)})
+	}
+	// Team scope: "<seg>/shared/tasks/<dir>/meta.json" relative to "teams/"
+	// (tolerate a backend that returns the full key).
+	scan := func(prefix string, isTeam bool) {
+		cursor := ""
+		for {
+			entries, next, err := h.oss.ListObjectsRecursive(ctx, prefix, cursor, 200)
+			if err != nil {
+				return
+			}
+			for _, entry := range entries {
+				name := entry.Name
+				if isTeam {
+					name = strings.TrimPrefix(name, "teams/")
+					if !strings.Contains(name, "/shared/tasks/") || !strings.HasSuffix(name, "/meta.json") {
+						continue
+					}
+					// The directory must be exactly one segment below
+					// shared/tasks/ (the shape every writer uses).
+					rest, _, _ := strings.Cut(name[strings.Index(name, "/shared/tasks/")+len("/shared/tasks/"):], "/")
+					if rest == "" || strings.Contains(rest, "/") {
+						continue
+					}
+					consider("teams/" + name)
+				} else {
+					name = strings.TrimPrefix(name, "shared/tasks/")
+					if strings.Count(name, "/") != 1 || !strings.HasSuffix(name, "/meta.json") {
+						continue
+					}
+					consider("shared/tasks/" + name)
+				}
+			}
+			if next == "" || next == cursor {
+				return
+			}
+			cursor = next
+		}
+	}
+	scan("teams/", true)
+	scan("shared/tasks/", false)
+	return hits
+}
+
+// taskMetaKeyTeam extracts the team scope from a task meta key:
+// "teams/<seg>/shared/tasks/<dir>/meta.json" -> "<seg>" (the middle may
+// itself contain "/" for a multi-segment storage name); the global
+// "shared/tasks/<dir>/meta.json" -> "".
+func taskMetaKeyTeam(key string) string {
+	if rest, ok := strings.CutPrefix(key, "teams/"); ok {
+		if team, _, ok := strings.Cut(rest, "/shared/tasks/"); ok {
+			return team
+		}
+		return ""
+	}
+	return ""
 }
 
 // candidateTeam extracts the team segment from a task prefix
