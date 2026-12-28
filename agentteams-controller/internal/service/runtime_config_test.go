@@ -419,6 +419,125 @@ func checkSubscriptionProjection(t *testing.T, runtime, selected string) {
 	}
 }
 
+// TestExternalManagedMatrixLoginProjected: a containerManaged=false
+// (external-managed, T-06 Phase 1) worker's host has no container env, so
+// runtime.yaml must carry the EnsureUser-provisioned homeserver/userId/
+// password login for the host to write channels.matrix. Container-managed
+// workers must not project the password.
+func TestExternalManagedMatrixLoginProjected(t *testing.T) {
+	store := ossfake.NewMemory()
+	d := NewDeployer(DeployerConfig{OSS: store, AgentConfig: agentconfig.NewGenerator(agentconfig.Config{MatrixServerURL: "http://matrix.test:6167"})})
+	managed := false
+	req := MemberRuntimeConfigDeployRequest{
+		Name: "qp002", RuntimeName: "qp002", Runtime: backend.RuntimeQwenPaw, Role: "worker",
+		Spec:              v1beta1.WorkerSpec{Runtime: backend.RuntimeQwenPaw, ContainerManaged: &managed},
+		MatrixUserID:      "@qp002:matrix.test",
+		MatrixAccessToken: "qp002-token",
+		MatrixPassword:    "qp002-matrix-password",
+	}
+	if err := d.DeployMemberRuntimeConfig(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := store.GetObject(t.Context(), "agents/qp002/runtime/runtime.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc memberRuntimeConfigDocument
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Matrix == nil || doc.Matrix.Homeserver != "http://matrix.test:6167" || doc.Matrix.UserID != "@qp002:matrix.test" || doc.Matrix.Password != "qp002-matrix-password" || doc.Matrix.AccessToken != "qp002-token" {
+		t.Fatalf("external-managed matrix login not projected: %+v", doc.Matrix)
+	}
+
+	// A credential-less redeploy (e.g. Team reconcile) must preserve it.
+	preserve := req
+	preserve.MatrixAccessToken, preserve.MatrixPassword = "", ""
+	if err := d.DeployMemberRuntimeConfig(t.Context(), preserve); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ = store.GetObject(t.Context(), "agents/qp002/runtime/runtime.yaml")
+	var preserved memberRuntimeConfigDocument
+	if err := yaml.Unmarshal(raw, &preserved); err != nil {
+		t.Fatal(err)
+	}
+	if preserved.Matrix == nil || preserved.Matrix.Password != "qp002-matrix-password" || preserved.Matrix.Homeserver != "http://matrix.test:6167" {
+		t.Fatalf("external-managed matrix login not preserved across redeploy: %+v", preserved.Matrix)
+	}
+
+	// Container-managed: token only, never the password.
+	containerManaged := true
+	cm := req
+	cm.Spec.ContainerManaged = &containerManaged
+	cm.Name, cm.RuntimeName = "qp-container", "qp-container"
+	if err := d.DeployMemberRuntimeConfig(t.Context(), cm); err != nil {
+		t.Fatal(err)
+	}
+	raw, err = store.GetObject(t.Context(), "agents/qp-container/runtime/runtime.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var containerDoc memberRuntimeConfigDocument
+	if err := yaml.Unmarshal(raw, &containerDoc); err != nil {
+		t.Fatal(err)
+	}
+	if containerDoc.Matrix == nil || containerDoc.Matrix.AccessToken != "qp002-token" || containerDoc.Matrix.Password != "" || containerDoc.Matrix.Homeserver != "" || containerDoc.Matrix.UserID != "" {
+		t.Fatalf("container-managed matrix must not project password login: %+v", containerDoc.Matrix)
+	}
+}
+
+// TestExternalModeProjectsRoleAndDesired: registration mode selection
+// (secretary/worker) projects into member.role and desired.externalMode
+// for external-managed members only; invalid modes are rejected.
+func TestExternalModeProjectsRoleAndDesired(t *testing.T) {
+	store := ossfake.NewMemory()
+	d := NewDeployer(DeployerConfig{OSS: store, AgentConfig: agentconfig.NewGenerator(agentconfig.Config{})})
+	managed := false
+	for _, mode := range []string{"secretary", "worker"} {
+		req := MemberRuntimeConfigDeployRequest{
+			Name: "qp002", RuntimeName: "qp002", Runtime: backend.RuntimeQwenPaw, Role: "standalone",
+			Spec: v1beta1.WorkerSpec{Runtime: backend.RuntimeQwenPaw, ContainerManaged: &managed, ExternalMode: mode},
+		}
+		if err := d.DeployMemberRuntimeConfig(t.Context(), req); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := store.GetObject(t.Context(), "agents/qp002/runtime/runtime.yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc memberRuntimeConfigDocument
+		if err := yaml.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		if doc.Member.Role != mode || doc.Desired.ExternalMode != mode {
+			t.Fatalf("mode %s: member.role=%q desired.externalMode=%q", mode, doc.Member.Role, doc.Desired.ExternalMode)
+		}
+	}
+	// Container-managed: mode is not projected.
+	containerManaged := true
+	req := MemberRuntimeConfigDeployRequest{
+		Name: "qp-cm", RuntimeName: "qp-cm", Runtime: backend.RuntimeQwenPaw, Role: "worker",
+		Spec: v1beta1.WorkerSpec{Runtime: backend.RuntimeQwenPaw, ContainerManaged: &containerManaged, ExternalMode: "secretary"},
+	}
+	if err := d.DeployMemberRuntimeConfig(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := store.GetObject(t.Context(), "agents/qp-cm/runtime/runtime.yaml")
+	var doc memberRuntimeConfigDocument
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Member.Role != "worker" || doc.Desired.ExternalMode != "" {
+		t.Fatalf("container-managed must ignore externalMode: member.role=%q desired=%q", doc.Member.Role, doc.Desired.ExternalMode)
+	}
+	// Invalid mode rejected for external-managed.
+	req.Spec.ContainerManaged = &managed
+	req.Spec.ExternalMode = "consultant"
+	if err := d.DeployMemberRuntimeConfig(t.Context(), req); err == nil {
+		t.Fatal("invalid externalMode accepted")
+	}
+}
+
 func TestWorkerHarnessRuntime(t *testing.T) {
 	for name, want := range map[string]string{
 		backend.RuntimeQwenChatGPT:     backend.RuntimeQwenPaw,

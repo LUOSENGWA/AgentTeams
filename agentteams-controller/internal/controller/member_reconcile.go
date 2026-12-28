@@ -142,6 +142,13 @@ type MemberContext struct {
 	// controls MCP reauthorization and deployer "update" semantics.
 	IsUpdate bool
 
+	// ExternalModeChanged is true when spec.externalMode (external-managed
+	// only) differs from status.externalModeApplied. The Infra phase then
+	// re-provisions via ProvisionWorker/EnsureUser instead of the
+	// credential-refresh shortcut, so the Matrix user/role and runtime
+	// config track the newly selected mode.
+	ExternalModeChanged bool
+
 	// ExistingMatrixUserID is non-empty when prior provisioning has recorded a
 	// Matrix user; the Infra phase then uses RefreshWorkerCredentials instead of
 	// ProvisionWorker.
@@ -195,10 +202,13 @@ type MemberContext struct {
 // MemberState captures reconcile outputs that the caller writes back to the
 // owning CR's status (or aggregates across members for the Team case).
 type MemberState struct {
-	MatrixUserID   string
-	RoomID         string
-	ContainerState string
-	ExposedPorts   []v1beta1.ExposedPortStatus
+	MatrixUserID string
+	RoomID       string
+	// ExternalModeApplied records the external mode provisioned in this
+	// reconcile; written to Worker.Status.ExternalModeApplied.
+	ExternalModeApplied string
+	ContainerState      string
+	ExposedPorts        []v1beta1.ExposedPortStatus
 	// ProvResult is the credentials bundle produced by Infra; passed through
 	// Config and Container phases for idempotent reuse within one reconcile.
 	ProvResult *service.WorkerProvisionResult
@@ -360,7 +370,7 @@ func ValidateMemberDeployment(m MemberContext) error {
 // and DM room are provisioned (or credentials refreshed). Writes MatrixUserID,
 // RoomID, and ProvResult into state.
 func ReconcileMemberInfra(ctx context.Context, d MemberDeps, m MemberContext, state *MemberState) (reconcile.Result, error) {
-	if m.ExistingMatrixUserID != "" {
+	if m.ExistingMatrixUserID != "" && !m.ExternalModeChanged {
 		refreshResult, err := d.Provisioner.RefreshWorkerCredentials(ctx, m.Name, m.RuntimeName, m.TeamName)
 		if err != nil {
 			return reconcile.Result{}, fmt.Errorf("refresh credentials: %w", err)
@@ -398,6 +408,9 @@ func ReconcileMemberInfra(ctx context.Context, d MemberDeps, m MemberContext, st
 	state.MatrixUserID = provResult.MatrixUserID
 	state.RoomID = provResult.RoomID
 	state.ProvResult = provResult
+	if !m.Spec.DesiredContainerMan() {
+		state.ExternalModeApplied = m.Spec.ExternalMode
+	}
 	return reconcile.Result{}, nil
 }
 
@@ -499,7 +512,7 @@ func ReconcileMemberConfig(ctx context.Context, d MemberDeps, m MemberContext, s
 }
 
 func deployMemberRuntimeConfig(ctx context.Context, d MemberDeps, m MemberContext, state *MemberState, runtime, aiGatewayURL string) error {
-	var matrixAccessToken, gatewayKey string
+	var matrixAccessToken, matrixPassword, gatewayKey string
 	skillRegistryURL, skillRegistryAuthType := runtimeSkillRegistryConfig(d, m, state)
 	tracing, err := observability.ReadRuntimeSettings(ctx, d.ObservabilityReader, m.Namespace)
 	if err != nil {
@@ -518,6 +531,7 @@ func deployMemberRuntimeConfig(ctx context.Context, d MemberDeps, m MemberContex
 	// source at all and reported "no credentials configured".
 	if state.ProvResult != nil {
 		matrixAccessToken = state.ProvResult.MatrixToken
+		matrixPassword = state.ProvResult.MatrixPassword
 		gatewayKey = state.ProvResult.GatewayKey
 	}
 	promptSource := ""
@@ -538,6 +552,8 @@ func deployMemberRuntimeConfig(ctx context.Context, d MemberDeps, m MemberContex
 		MatrixUserID:          state.MatrixUserID,
 		PersonalRoomID:        state.RoomID,
 		MatrixAccessToken:     matrixAccessToken,
+		MatrixPassword:        matrixPassword,
+		ExternalMode:          m.Spec.ExternalMode,
 		GatewayKey:            gatewayKey,
 		AIGatewayURL:          aiGatewayURL,
 		SkillRegistryURL:      skillRegistryURL,

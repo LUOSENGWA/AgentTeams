@@ -276,6 +276,14 @@ type WorkerSpec struct {
 	// Default is true (controller manages container).
 	ContainerManaged *bool `json:"containerManaged,omitempty"`
 
+	// ExternalMode selects the operating mode of an external-managed
+	// (containerManaged=false) worker at registration: "secretary" (owner's
+	// secretary slot) or "worker" (team worker). Empty means unset and the
+	// controller keeps the team-derived role. Changing it re-provisions
+	// the Matrix user via EnsureUser and updates the runtime config.
+	// +kubebuilder:validation:Enum=secretary;worker
+	ExternalMode string `json:"externalMode,omitempty"`
+
 	// State is the desired lifecycle state of the worker.
 	// Valid values: "Running" (default), "Sleeping", "Stopped".
 	// The controller reconciles actual backend state toward this desired state.
@@ -503,6 +511,10 @@ type WorkerStatus struct {
 	// Values: "pod" (default), or "" before the first successful deployment.
 	// Only meaningful in incluster mode; Docker mode leaves this empty.
 	BackendRuntime string `json:"backendRuntime,omitempty"`
+	// ExternalModeApplied is the spec.externalMode last provisioned into
+	// runtime.yaml. A mismatch forces re-provision (EnsureUser) instead
+	// of the credential-refresh shortcut.
+	ExternalModeApplied string `json:"externalModeApplied,omitempty"`
 
 	// DeployMode records where the current backend resource was actually
 	// provisioned.

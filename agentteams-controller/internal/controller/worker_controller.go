@@ -286,6 +286,11 @@ func (r *WorkerReconciler) reconcileNormal(ctx context.Context, w *v1beta1.Worke
 		teamLlmTuning = r.owningTeamLlmTuning(ctx, w)
 	}
 	mctx := r.workerMemberContextWithSpec(w, effectiveSpec, resourceSpec, updateStrategy, teamLlmTuning)
+	// External-mode switch (secretary/worker): force re-provision so the
+	// Matrix user is re-ensured and runtime.yaml tracks the new mode.
+	if !effectiveSpec.DesiredContainerMan() && effectiveSpec.ExternalMode != "" && effectiveSpec.ExternalMode != w.Status.ExternalModeApplied {
+		mctx.ExternalModeChanged = true
+	}
 	mctx.TeamName, err = r.workerTeamName(ctx, w)
 	if err != nil {
 		return reconcile.Result{}, err
@@ -1038,6 +1043,9 @@ func applyMemberStateToWorker(w *v1beta1.Worker, state *MemberState) {
 	}
 	if state.BackendRuntime != "" {
 		w.Status.BackendRuntime = state.BackendRuntime
+	}
+	if state.ExternalModeApplied != "" {
+		w.Status.ExternalModeApplied = state.ExternalModeApplied
 	}
 }
 

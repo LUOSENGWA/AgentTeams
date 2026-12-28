@@ -180,6 +180,16 @@ type memberRuntimeConfigMember struct {
 
 type memberRuntimeConfigMatrix struct {
 	AccessToken string `json:"accessToken,omitempty"`
+	// Homeserver, UserID and Password carry the EnsureUser-provisioned
+	// Matrix login for external-managed (containerManaged=false) members
+	// only. Such a host has no container env, so runtime.yaml is its sole
+	// credential source for writing channels.matrix (homeserver/user_id/
+	// password) instead of failing with an empty config / M_UNKNOWN_TOKEN.
+	// Container-managed members receive credentials via env and never
+	// project the password here.
+	Homeserver string `json:"homeserver,omitempty"`
+	UserID     string `json:"userId,omitempty"`
+	Password   string `json:"password,omitempty"`
 	// Transport is the Controller-resolved endpoint/policy, independent of
 	// native device state. Credentials are resolved through their bindings.
 	Transport map[string]any `json:"transport,omitempty"`
@@ -201,10 +211,14 @@ type memberRuntimeConfigDesired struct {
 	CredentialBindings []v1beta1.CredentialBinding       `json:"credentialBindings,omitempty"`
 	Channels           *memberRuntimeConfigChannels      `json:"channels,omitempty"`
 	Skills             []string                          `json:"skills,omitempty"`
-	State              string                            `json:"state"`
-	Heartbeat          *memberRuntimeConfigHeartbeat     `json:"heartbeat,omitempty"`
-	AutonomousChecks   *memberRuntimeConfigHeartbeat     `json:"autonomousChecks,omitempty"`
-	Observability      *observability.WorkerSettings     `json:"observability,omitempty"`
+	// ExternalMode is the external-managed operating mode selected at
+	// registration ("secretary" or "worker"); projected only for
+	// containerManaged=false members.
+	ExternalMode     string                        `json:"externalMode,omitempty"`
+	State            string                        `json:"state"`
+	Heartbeat        *memberRuntimeConfigHeartbeat `json:"heartbeat,omitempty"`
+	AutonomousChecks *memberRuntimeConfigHeartbeat `json:"autonomousChecks,omitempty"`
+	Observability    *observability.WorkerSettings `json:"observability,omitempty"`
 }
 
 type memberRuntimeConfigHeartbeat struct {
@@ -487,6 +501,24 @@ func (d *Deployer) memberRuntimeConfigDocument(req MemberRuntimeConfigDeployRequ
 	if role == "" {
 		role = "worker"
 	}
+	// External-managed mode selection (secretary/worker): when set on an
+	// external-managed member it overrides the team-derived role in the
+	// projected member record and is recorded in desired state, so a
+	// mode switch is visible in runtime.yaml after re-provision.
+	externalMode := strings.TrimSpace(req.ExternalMode)
+	if externalMode == "" {
+		externalMode = strings.TrimSpace(req.Spec.ExternalMode)
+	}
+	if externalMode != "" && !req.Spec.DesiredContainerMan() {
+		switch externalMode {
+		case "secretary", "worker":
+			role = externalMode
+		default:
+			return memberRuntimeConfigDocument{}, fmt.Errorf("externalMode %q is invalid: must be secretary or worker", externalMode)
+		}
+	} else {
+		externalMode = ""
+	}
 
 	desired := memberRuntimeConfigDesired{
 		ApprovalMode:       req.Spec.ApprovalMode,
@@ -495,6 +527,7 @@ func (d *Deployer) memberRuntimeConfigDocument(req MemberRuntimeConfigDeployRequ
 		AgentIdentity:      runtimeAgentIdentity(req.Spec),
 		CredentialBindings: copyCredentialBindings(req.Spec.CredentialBindings),
 		Skills:             runtimeSkillNames(req.Spec),
+		ExternalMode:       externalMode,
 		State:              req.Spec.DesiredState(),
 		Observability:      req.Observability,
 	}
@@ -595,8 +628,21 @@ func (d *Deployer) memberRuntimeConfigDocument(req MemberRuntimeConfigDeployRequ
 			ServiceAccountTokenPath: "/var/run/secrets/agentteams/token",
 		},
 	}
-	if req.MatrixAccessToken != "" {
+	// External-managed (T-06 Phase 1): the host runs the agent itself and
+	// has no container env, so project the EnsureUser-provisioned Matrix
+	// login (homeserver/userId/password) into runtime.yaml for the host
+	// to write its channel config. Container-managed members keep the
+	// env-only credential path.
+	externalManaged := !req.Spec.DesiredContainerMan()
+	if req.MatrixAccessToken != "" || (externalManaged && (req.MatrixPassword != "" || req.MatrixUserID != "")) {
 		doc.Matrix = &memberRuntimeConfigMatrix{AccessToken: req.MatrixAccessToken}
+		if externalManaged {
+			if d.agentConfig != nil {
+				doc.Matrix.Homeserver = d.agentConfig.MatrixServerURL()
+			}
+			doc.Matrix.UserID = req.MatrixUserID
+			doc.Matrix.Password = req.MatrixPassword
+		}
 	}
 
 	applyRuntimeTeamContext(&doc, req)
@@ -820,17 +866,20 @@ func (d *Deployer) preserveExistingRuntimeTeamContext(ctx context.Context, runti
 	}
 }
 
-// preserveExistingMatrixAccessToken restores a previously projected Matrix
-// access token when a redeploy (e.g. a Team reconcile, which supplies no
-// token) omits it. Without this, regenerating runtime.yaml would drop
-// matrix.accessToken and leave the worker with no credential source.
-// A non-empty req.MatrixAccessToken always wins: the caller has just
+// preserveExistingMatrixAccessToken restores previously projected Matrix
+// credentials when a redeploy (e.g. a Team reconcile, which supplies no
+// credentials) omits them. Without this, regenerating runtime.yaml would
+// drop matrix.accessToken — and, for external-managed members, the
+// homeserver/userId/password login — leaving the host with no credential
+// source. A freshly supplied field always wins: the caller has just
 // refreshed it from the credential store.
 func (d *Deployer) preserveExistingMatrixAccessToken(ctx context.Context, runtimeName string, doc *memberRuntimeConfigDocument) {
 	if d.oss == nil || doc == nil {
 		return
 	}
-	if doc.Matrix != nil && strings.TrimSpace(doc.Matrix.AccessToken) != "" {
+	if doc.Matrix != nil && strings.TrimSpace(doc.Matrix.AccessToken) != "" &&
+		strings.TrimSpace(doc.Matrix.Homeserver) != "" && strings.TrimSpace(doc.Matrix.UserID) != "" &&
+		strings.TrimSpace(doc.Matrix.Password) != "" {
 		return
 	}
 	existingPayload, err := d.oss.GetObject(ctx, memberRuntimeConfigObjectKey(runtimeName))
@@ -838,16 +887,27 @@ func (d *Deployer) preserveExistingMatrixAccessToken(ctx context.Context, runtim
 		return
 	}
 	var existing memberRuntimeConfigDocument
-	if err := yaml.Unmarshal(existingPayload, &existing); err != nil {
-		return
-	}
-	if existing.Matrix == nil || strings.TrimSpace(existing.Matrix.AccessToken) == "" {
+	if err := yaml.Unmarshal(existingPayload, &existing); err != nil || existing.Matrix == nil {
 		return
 	}
 	if doc.Matrix == nil {
 		doc.Matrix = &memberRuntimeConfigMatrix{}
 	}
-	doc.Matrix.AccessToken = existing.Matrix.AccessToken
+	if strings.TrimSpace(doc.Matrix.AccessToken) == "" {
+		doc.Matrix.AccessToken = existing.Matrix.AccessToken
+	}
+	// Only restore the external-managed login fields when the existing
+	// document carried them; never invent a password for a
+	// container-managed member.
+	if strings.TrimSpace(doc.Matrix.Homeserver) == "" {
+		doc.Matrix.Homeserver = existing.Matrix.Homeserver
+	}
+	if strings.TrimSpace(doc.Matrix.UserID) == "" {
+		doc.Matrix.UserID = existing.Matrix.UserID
+	}
+	if strings.TrimSpace(doc.Matrix.Password) == "" {
+		doc.Matrix.Password = existing.Matrix.Password
+	}
 }
 
 func WorkerHarnessRuntime(runtime string) string {

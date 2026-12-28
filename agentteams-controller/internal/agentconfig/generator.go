@@ -304,6 +304,15 @@ func (g *Generator) matrixIdentity() (string, string) {
 	return matrixDomain, fmt.Sprintf("@%s:%s", g.config.AdminUser, matrixDomain)
 }
 
+// MatrixServerURL returns the Matrix CS API URL used for agent connections,
+// applying the same embedded-mode default as WorkerMatrixChannel.
+func (g *Generator) MatrixServerURL() string {
+	if g == nil || g.config.MatrixServerURL == "" {
+		return "http://matrix-local.agentteams.io:8080"
+	}
+	return g.config.MatrixServerURL
+}
+
 // WorkerMatrixChannel resolves the same transport and channel policy for native
 // configuration files and the Worker-owned runtime document.
 func (g *Generator) WorkerMatrixChannel(req WorkerConfigRequest) map[string]any {

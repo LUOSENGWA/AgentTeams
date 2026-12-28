@@ -120,6 +120,17 @@ type MemberRuntimeConfigDeployRequest struct {
 	// with no Matrix credential when its container environment is
 	// absent or stale ("no credentials configured").
 	MatrixAccessToken string
+	// ExternalMode is spec.externalMode for external-managed members
+	// ("secretary" or "worker"); empty means unset. When set it selects
+	// the projected member role and desired.externalMode.
+	ExternalMode string
+	// MatrixPassword is the password EnsureUser provisioned for the
+	// worker's Matrix user. It is projected into runtime.yaml only for
+	// external-managed (containerManaged=false) members, whose host has
+	// no container environment to receive the credential: the host needs
+	// homeserver/userId/password to write its channel config and log in.
+	// Container-managed members keep receiving credentials via env.
+	MatrixPassword string
 
 	// GatewayKey is the worker's gateway API key, projected alongside
 	// MatrixAccessToken for every runtime-managed member.
