@@ -59,6 +59,11 @@ type ProjectHandler struct {
 	recovery            *TaskRecoveryHandler
 	coordination        *CoordinationHandler
 	runFailures         *lru.Cache
+
+	// handoffRuntime runs the session handoff orchestrator after a
+	// durable main-task completion. nil disables the trigger.
+	handoffRuntime *HandoffRuntime
+
 	settledTaskMu       sync.Mutex
 	settledTaskScan     uint64
 	persistKeys         map[string]bool

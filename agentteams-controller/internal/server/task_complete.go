@@ -318,6 +318,9 @@ func (h *ProjectHandler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 503, "completion commit uncertain; retry unchanged report")
 			return
 		}
+		// Fresh durable completion only (receipt replays return above):
+		// hand the session to the next runtime when a binding is set.
+		h.onTaskHandoffComplete(r.Context(), id)
 		h.writeTaskCompletion(w, r, key, id, team, task)
 		return
 	}

@@ -67,6 +67,13 @@ type ServerDeps struct {
 	DefaultTimezone       string
 	WorkerAgentDir        string // source of builtin agent templates (skill catalog)
 	PluginDir             string // bundled plugin packages (skill catalog plugin source); empty = no plugin entries
+
+	// ServiceURL is the agentteams-service root; empty disables the
+	// service-backed session plane (T-22 handoff runtime caller).
+	ServiceURL string
+	// InternalToken authenticates controller calls to agentteams-service
+	// internal endpoints. Empty disables them.
+	InternalToken string
 }
 
 // HTTPServer serves the unified controller REST API.
@@ -433,6 +440,12 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// --- Projects (workflow inspection; read from object storage) ---
 	projh := NewProjectHandler(deps.Client, deps.Namespace, deps.OSS, deps.MatrixClient)
 	projh.archives = archives
+	// Session handoff runtime caller (T-22): present only when the
+	// session plane is reachable; inert until a session binding and
+	// deliver/verify callbacks are configured.
+	if deps.ServiceURL != "" && deps.InternalToken != "" {
+		projh.SetHandoffRuntime(NewHandoffRuntime(NewSessClient(deps.ServiceURL, deps.InternalToken)))
+	}
 	projh.coordination = s.coordination
 	s.coordination.taskNotifications = projh
 	recovery := NewTaskRecoveryHandler(projh, deps)
