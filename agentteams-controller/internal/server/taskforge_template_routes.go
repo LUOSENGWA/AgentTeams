@@ -56,6 +56,10 @@ func registerTaskForgeTemplateRoutes(mux *http.ServeMux, mw *authpkg.Middleware,
 	reg("POST /api/v1/workflows/templates", authpkg.ActionUpdate)
 	reg("GET /api/v1/workflows/templates/{id}/versions/{name}", authpkg.ActionGet)
 	reg("POST /api/v1/workflows/templates/{id}/publish", authpkg.ActionUpdate)
+	// T-59 instantiate: pin a published template version into a project
+	// workflow instance. The gateway forward (gateway.go) already exists;
+	// without this registration the external face 404s on the mux.
+	reg("POST /api/v1/workflows/{id}/instantiate", authpkg.ActionUpdate)
 	// T-59 template versions (short-prefix family used by the workbench
 	// template-version panel): list, structural diff, restore-draft and
 	// the single-version read alias.

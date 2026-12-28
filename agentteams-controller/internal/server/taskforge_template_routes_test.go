@@ -44,6 +44,9 @@ func TestRegisterTaskForgeTemplateRoutes(t *testing.T) {
 		{"POST", "/api/v1/workflows/templates", "/internal/v1/workflows/templates"},
 		{"GET", "/api/v1/workflows/templates/t1/versions/v2", "/internal/v1/workflows/templates/t1/versions/v2"},
 		{"POST", "/api/v1/workflows/templates/t1/publish", "/internal/v1/workflows/templates/t1/publish"},
+		// T-59 instantiate: external face forwards to the service pin
+		// endpoint; unregistered it 404s on the controller mux.
+		{"POST", "/api/v1/workflows/p1/instantiate", "/internal/v1/workflows/p1/instantiate"},
 		{"GET", "/api/v1/templates/t1/versions", "/internal/v1/templates/t1/versions"},
 		{"GET", "/api/v1/templates/t1/versions/v2/diff", "/internal/v1/templates/t1/versions/v2/diff"},
 		{"POST", "/api/v1/templates/t1/versions/v2/restore-draft", "/internal/v1/templates/t1/versions/v2/restore-draft"},
