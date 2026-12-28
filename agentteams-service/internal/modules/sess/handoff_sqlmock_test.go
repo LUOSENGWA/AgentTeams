@@ -144,3 +144,30 @@ func TestTransitionHandoffRejectsSkipsAndTerminal(t *testing.T) {
 	}
 	checkMock(t, mock)
 }
+
+func TestTransitionHandoffAcknowledgedAdoptsTargetFence(t *testing.T) {
+	manifestJSON := testHandoffManifestJSON(t)
+	store, mock := newMockStore(t)
+	mock.ExpectBegin()
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT " + handoffColumns + " FROM session_handoffs WHERE handoff_id = ? FOR UPDATE")).
+		WithArgs("ho_1").WillReturnRows(handoffRow("ho_1", HandoffDelivered, manifestJSON, testNow.UTC(), testNow.UTC(), nil))
+	mock.ExpectExec("UPDATE session_handoffs SET state = \\?, acknowledged_at = \\? WHERE handoff_id = \\?").
+		WithArgs(HandoffAcknowledged, testNow.UTC(), "ho_1").WillReturnResult(sqlmock.NewResult(1, 1))
+	// Ownership moves to the declared target (pi, no instance/process/generation)
+	// in the same transaction, only on acknowledged.
+	mock.ExpectExec("UPDATE sessions SET updated_at = \\?, current_runtime = \\?, current_instance_id = \\?, current_process_id = \\?, current_generation = \\? WHERE session_id = \\?").
+		WithArgs(testNow.UTC(), "pi", nil, nil, nil, "ses_ho").WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectExec("INSERT INTO session_outbox").WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT " + handoffColumns + " FROM session_handoffs WHERE handoff_id = ?")).
+		WithArgs("ho_1").WillReturnRows(handoffRow("ho_1", HandoffAcknowledged, manifestJSON, testNow.UTC(), testNow.UTC(), testNow.UTC()))
+
+	got, err := store.TransitionHandoff(context.Background(), "ho_1", HandoffAcknowledged)
+	if err != nil {
+		t.Fatalf("TransitionHandoff: %v", err)
+	}
+	if got.State != HandoffAcknowledged || got.AcknowledgedAt == nil {
+		t.Fatalf("handoff = %+v", got)
+	}
+	checkMock(t, mock)
+}

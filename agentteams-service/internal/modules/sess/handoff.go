@@ -203,6 +203,20 @@ func (s *Store) TransitionHandoff(ctx context.Context, handoffID, next string) (
 	if _, err := tx.ExecContext(ctx, query, args...); err != nil {
 		return nil, fmt.Errorf("sess: update handoff state: %w", err)
 	}
+	if next == HandoffAcknowledged {
+		// The target runtime has verified the manifest and adopted the
+		// session: transfer the single-writer fence to the handoff target
+		// in the same transaction, so only the target's fence can append
+		// next (and a failed/delivered handoff never moves ownership).
+		// The target's instance/process/generation are what it declared
+		// on the handoff; it appends with exactly that identity.
+		if _, err := tx.ExecContext(ctx,
+			"UPDATE sessions SET updated_at = ?, current_runtime = ?, current_instance_id = ?, current_process_id = ?, current_generation = ? WHERE session_id = ?",
+			now, nullIfEmpty(cur.Target.Runtime), nullIfEmpty(cur.Target.InstanceID), nullIfEmpty(cur.Target.ProcessID),
+			nullableInt64(cur.Target.Generation), cur.SessionID); err != nil {
+			return nil, fmt.Errorf("sess: adopt handoff target fence: %w", err)
+		}
+	}
 	if err := insertOutbox(ctx, tx, "session.handoff_"+next, &Session{SessionID: cur.SessionID}, map[string]any{
 		"session_id": cur.SessionID, "handoff_id": handoffID, "from_state": cur.State, "to_state": next,
 	}, now); err != nil {
