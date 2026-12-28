@@ -13,9 +13,6 @@ processors:
   batch:
     timeout: 1s
     send_batch_size: 256
-extensions:
-  file_storage:
-    directory: /var/lib/otelcol
 exporters:
   otlphttp/agentloop:
     endpoint: ${env:AGENTLOOP_OTLP_ENDPOINT}
@@ -23,15 +20,15 @@ exporters:
       x-arms-license-key: ${env:AGENTLOOP_LICENSE_KEY}
       x-arms-project: ${env:AGENTLOOP_ARMS_PROJECT}
       x-cms-workspace: ${env:AGENTLOOP_WORKSPACE}
+    # In-memory sending queue only; see collector.yaml for why a
+    # file_storage-backed persistent queue is not used.
     sending_queue:
       enabled: true
-      storage: file_storage
       queue_size: 1000
     retry_on_failure:
       enabled: true
       max_elapsed_time: 0s
 service:
-  extensions: [file_storage]
   pipelines:
     traces:
       receivers: [otlp]

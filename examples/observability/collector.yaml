@@ -54,24 +54,23 @@ processors:
   batch:
     timeout: 1s
     send_batch_size: 256
-extensions:
-  file_storage:
-    directory: /var/lib/otelcol
 exporters:
   otlphttp/langfuse:
     endpoint: ${env:LANGFUSE_OTLP_BASE_URL}
     headers:
       Authorization: Basic ${env:LANGFUSE_BASIC_AUTH}
       x-langfuse-ingestion-version: "4"
+    # In-memory sending queue only. A file_storage-backed persistent queue
+    # makes the collector exit at startup on a fresh Docker named volume:
+    # the volume is root-owned while the collector runs as uid 10001 and
+    # cannot open /var/lib/otelcol/exporter_otlphttp_langfuse_traces.
     sending_queue:
       enabled: true
-      storage: file_storage
       queue_size: 1000
     retry_on_failure:
       enabled: true
       max_elapsed_time: 0s
 service:
-  extensions: [file_storage]
   pipelines:
     traces:
       receivers: [otlp]

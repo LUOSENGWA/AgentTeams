@@ -108,7 +108,7 @@ services:
     image: ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector-contrib:0.120.0
     restart: unless-stopped
     command: [--config=/etc/otelcol/config.yaml]
-    volumes: ['./collector.yaml:/etc/otelcol/config.yaml:ro', 'collector:/var/lib/otelcol']
+    volumes: ['./collector.yaml:/etc/otelcol/config.yaml:ro']
     ports: ['127.0.0.1:14318:4318', '127.0.0.1:14317:4317']
     environment:
       LANGFUSE_OTLP_BASE_URL: http://langfuse:3000/api/public/otel
@@ -118,6 +118,3 @@ volumes:
   postgres:
   clickhouse:
   minio:
-  collector:
-    external: true
-    name: at-tracing-demo_collector
