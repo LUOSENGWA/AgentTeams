@@ -36,6 +36,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/skillscan"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/store"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskforge"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/watcher"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -816,6 +817,24 @@ func (a *App) adminPasswordRotation() *credentials.AdminPasswordRotation {
 }
 
 func (a *App) initHTTPServer(_ context.Context) error {
+	// TaskForge gateway: nil unless both the service URL and the claims
+	// secret are configured. Nil leaves the template routes unregistered
+	// (legacy behavior); a configured gateway mounts them in http.go.
+	var taskForgeGateway *taskforge.Gateway
+	if a.cfg.TaskForgeURL != "" && a.cfg.TaskForgeClaimsSecret != "" {
+		client, err := taskforge.NewClient(a.cfg.TaskForgeURL, a.cfg.TaskForgeClaimsSecret)
+		if err != nil {
+			return fmt.Errorf("taskforge client: %w", err)
+		}
+		client.Token = a.cfg.TaskForgeToken
+		if a.cfg.TaskForgeTimeout > 0 && client.HTTP != nil {
+			client.HTTP.Timeout = a.cfg.TaskForgeTimeout
+		}
+		taskForgeGateway = taskforge.NewGateway(client)
+		if taskForgeGateway != nil {
+			taskForgeGateway.Audience = a.cfg.TaskForgeClaimsAudience
+		}
+	}
 	a.httpServer = server.NewHTTPServer(a.cfg.HTTPAddr, server.ServerDeps{
 		DefaultBackendRuntime: a.cfg.WorkerBackendRuntime,
 		HandoffMatrix:         a.provisioner.HandoffMatrix(),
@@ -826,6 +845,7 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		OSS:                   a.oss,
 		STS:                   a.stsService,
 		AuthMw:                a.authMw,
+		TaskForgeGateway:      taskForgeGateway,
 		KubeMode:              a.cfg.KubeMode,
 		Version:               a.cfg.Version,
 		Namespace:             a.namespace,

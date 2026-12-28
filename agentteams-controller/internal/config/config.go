@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/agentconfig"
@@ -146,6 +147,15 @@ type Config struct {
 	EntryInternalURL    string
 	EntryExternalURL    string
 	DashboardURL        string
+
+	// TaskForge gateway (template routes, T-59). The gateway is nil
+	// unless both TaskForgeURL and the claims secret are configured.
+	TaskForgeURL          string
+	TaskForgeClaimsSecret string
+	// TaskForgeClaimsAudience scopes controller->service claims (v1).
+	TaskForgeClaimsAudience string
+	TaskForgeTimeout        time.Duration
+	TaskForgeToken          string
 
 	// Embedded-mode Manager Agent container mounts (host paths, read from env)
 	ManagerWorkspaceDir string // e.g. ~/agentteams-manager — mounted as /root/manager-workspace
@@ -314,6 +324,30 @@ func LoadConfig() *Config {
 	storageBucket := envOrDefault("AGENTTEAMS_FS_BUCKET", "agentteams-storage")
 	defaultStoragePrefix := "agentteams/" + storageBucket
 
+	taskForgeURL := strings.TrimRight(strings.TrimSpace(os.Getenv("AGENTTEAMS_TASKFORGE_URL")), "/")
+	taskForgeSecret := os.Getenv("AGENTTEAMS_TASKFORGE_CLAIMS_SECRET")
+	taskForgeAudience := "agentteams-service"
+	if v, ok := os.LookupEnv("AGENTTEAMS_TASKFORGE_CLAIMS_AUDIENCE"); ok {
+		taskForgeAudience = strings.TrimSpace(v)
+	}
+	taskForgeTimeout := 10 * time.Second
+	if taskForgeURL != "" {
+		u, err := url.Parse(taskForgeURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			panic("AGENTTEAMS_TASKFORGE_URL must be an absolute http(s) URL")
+		}
+		if taskForgeSecret != "" && len(taskForgeSecret) < 16 {
+			panic("AGENTTEAMS_TASKFORGE_CLAIMS_SECRET must be at least 16 bytes when set")
+		}
+		if raw := strings.TrimSpace(os.Getenv("AGENTTEAMS_TASKFORGE_TIMEOUT")); raw != "" {
+			d, err := time.ParseDuration(raw)
+			if err != nil || d <= 0 {
+				panic("AGENTTEAMS_TASKFORGE_TIMEOUT must be a positive duration")
+			}
+			taskForgeTimeout = d
+		}
+	}
+
 	cfg := &Config{
 		KubeMode:        kubeMode,
 		DataDir:         dataDir,
@@ -401,6 +435,12 @@ func LoadConfig() *Config {
 		EntryInternalURL:    os.Getenv("AGENTTEAMS_ENTRY_INTERNAL_URL"),
 		EntryExternalURL:    os.Getenv("AGENTTEAMS_ENTRY_EXTERNAL_URL"),
 		DashboardURL:        os.Getenv("AGENTTEAMS_DASHBOARD_URL"),
+
+		TaskForgeURL:            taskForgeURL,
+		TaskForgeClaimsSecret:   taskForgeSecret,
+		TaskForgeClaimsAudience: taskForgeAudience,
+		TaskForgeTimeout:        taskForgeTimeout,
+		TaskForgeToken:          os.Getenv("AGENTTEAMS_TASKFORGE_INTERNAL_TOKEN"),
 
 		ManagerWorkspaceDir: os.Getenv("AGENTTEAMS_WORKSPACE_DIR"),
 		HostShareDir:        os.Getenv("AGENTTEAMS_HOST_SHARE_DIR"),

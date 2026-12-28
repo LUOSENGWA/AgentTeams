@@ -25,6 +25,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/runtimeconfig/openclaw"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/skillscan"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskforge"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
@@ -81,6 +82,9 @@ type ServerDeps struct {
 	TaskForgeMetaReader TaskForgeReader
 	// TaskForgeClaimsAudience scopes v1 claims (empty = legacy v0).
 	TaskForgeClaimsAudience string
+	// TaskForgeGateway, when non-nil, mounts the template routes
+	// (registerTaskForgeTemplateRoutes). Nil leaves them unregistered.
+	TaskForgeGateway *taskforge.Gateway
 }
 
 // HTTPServer serves the unified controller REST API.
@@ -826,6 +830,10 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 		proxyHandler := proxy.NewHandler(deps.SocketPath, validator)
 		mux.Handle("/docker/", mw.RequireAuthz(authpkg.ActionGateway, "gateway", nil)(http.StripPrefix("/docker", proxyHandler)))
 	}
+
+	// TaskForge template routes (T-59): mounted only when a gateway is
+	// configured; these patterns have no legacy owner in http.go.
+	registerTaskForgeTemplateRoutes(mux, mw, deps.TaskForgeGateway, deps.TaskForgeClaimsAudience)
 
 	return s
 }
