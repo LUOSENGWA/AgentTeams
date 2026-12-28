@@ -946,6 +946,22 @@ func run(args []string) int {
 	// claims guards and the subtree mount.
 	verifier := &task.ClaimsVerifier{Audience: cfg.ClaimsAudience, Secret: cfg.ClaimsSecret, Previous: cfg.ClaimsSecretPrevious, V0Disabled: cfg.ClaimsV0Disabled}
 	verifier.Deny = claimsDenyAuditor(pools.Res, lg.With("component", "audit"))
+	// T-55 G1 second question (option A): a signed X-Atf-Principal-UID is
+	// not a standing grant. Re-check the res.workers row on every request
+	// (live row, exact worker_uid for the actor); fail closed on any miss
+	// or DB error. The 60s claims window bounds how long a signed claim
+	// can outlive a revocation. Without a res pool there is no row to
+	// check against, so principal claims fail closed too.
+	verifier.PrincipalCheck = func(ctx context.Context, _, actorID, principalUID string) error {
+		if pools.Res == nil {
+			return fmt.Errorf("task: principal check unavailable (no res pool)")
+		}
+		var one int
+		if err := pools.Res.QueryRowContext(ctx, "SELECT 1 FROM workers WHERE name = ? AND worker_uid = ? AND deleted_at IS NULL", actorID, principalUID).Scan(&one); err != nil {
+			return err
+		}
+		return nil
+	}
 	// The model-catalog controller face exists independently of the task/
 	// config/MFGraph subtree; it uses the same bearer + signed-claims guard.
 	api.Mount("GET "+modelcatalog.InternalRoutePrefix,
