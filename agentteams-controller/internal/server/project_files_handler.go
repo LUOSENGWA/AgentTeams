@@ -1270,7 +1270,6 @@ func taskForgeClaims(c *authpkg.CallerIdentity, r *http.Request, audience string
 	}
 	return taskforge.Claims{
 		ActorType: actorType, ActorID: actorID, TeamID: teamID,
-		OnBehalfOf: c.OnBehalfOf,
 		ProjectUID: projectUID, Audience: audience,
 		RequestID: r.Header.Get("X-Request-Id"), TraceID: r.Header.Get("X-Trace-Id"),
 		IssuedAt: time.Now().Unix(),
