@@ -594,3 +594,41 @@ func TestGatewayHealthyLegacyWithoutAudience(t *testing.T) {
 		t.Fatalf("legacy health probe sent X-Atf-Audience: %v", got)
 	}
 }
+
+// TestGatewayTemplateVersionsShortPrefix pins the /api/v1/templates
+// prefix family the workbench 9.623 template-version panel calls
+// (list / diff / restore-draft / single-version alias) and the
+// canonical /api/v1/workflows/templates single-version read: every
+// shape must reach the same service-internal path, not 404.
+func TestGatewayTemplateVersionsShortPrefix(t *testing.T) {
+	g, upstream := newTestGateway(t, true)
+	defer upstream.Close()
+	withClaims := func(req *http.Request) *http.Request {
+		return req.WithContext(WithClaims(req.Context(), Claims{ActorType: ActorHuman, ActorID: "h1", IssuedAt: time.Now().Unix()}))
+	}
+	cases := []struct {
+		method, target, wantPath string
+	}{
+		{http.MethodGet, "/api/v1/templates/tpl1/versions", "/internal/v1/templates/tpl1/versions"},
+		{http.MethodGet, "/api/v1/templates/tpl1/versions/1/diff?against=2", "/internal/v1/templates/tpl1/versions/1/diff"},
+		{http.MethodPost, "/api/v1/templates/tpl1/versions/1/restore-draft", "/internal/v1/templates/tpl1/versions/1/restore-draft"},
+		// Short-prefix alias for the single-version read (canonical:
+		// /api/v1/workflows/templates/{id}/versions/{name}).
+		{http.MethodGet, "/api/v1/templates/tpl1/versions/2", "/internal/v1/workflows/templates/tpl1/versions/2"},
+		{http.MethodGet, "/api/v1/workflows/templates/tpl1/versions/2", "/internal/v1/workflows/templates/tpl1/versions/2"},
+	}
+	for _, tc := range cases {
+		rec := httptest.NewRecorder()
+		g.Handler().ServeHTTP(rec, withClaims(httptest.NewRequest(tc.method, tc.target, nil)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s %s: status = %d %s", tc.method, tc.target, rec.Code, rec.Body.String())
+		}
+		var out map[string]string
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("%s %s: decode: %v", tc.method, tc.target, err)
+		}
+		if out["path"] != tc.wantPath {
+			t.Fatalf("%s %s: upstream path = %q, want %q", tc.method, tc.target, out["path"], tc.wantPath)
+		}
+	}
+}

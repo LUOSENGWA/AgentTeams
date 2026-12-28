@@ -255,6 +255,13 @@ func (g *Gateway) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/templates/{id}/versions", g.forward("GET", "/internal/v1/templates/%s/versions"))
 	mux.HandleFunc("GET /api/v1/templates/{id}/versions/{v}/diff", g.forward("GET", "/internal/v1/templates/%s/versions/%s/diff"))
 	mux.HandleFunc("POST /api/v1/templates/{id}/versions/{v}/restore-draft", g.forward("POST", "/internal/v1/templates/%s/versions/%s/restore-draft"))
+	// Short-prefix alias for the single-version read. The canonical
+	// public path is /api/v1/workflows/templates/{id}/versions/{name}
+	// (catalog workflow.template.version.get, registered below); the
+	// workbench 9.623 template-version panel uses the /api/v1/templates
+	// prefix family for every versions* call, so serve the same read
+	// there instead of 404ing on the one shape that lacked a short form.
+	mux.HandleFunc("GET /api/v1/templates/{id}/versions/{name}", g.templateVersion)
 	mux.HandleFunc("GET /api/v1/workflows/{id}", g.forward("GET", "/internal/v1/workflows/%s"))
 	mux.HandleFunc("GET /api/v1/workflows/{id}/events", g.forward("GET", "/internal/v1/workflows/%s/events"))
 	mux.HandleFunc("GET /api/v1/workflows/{id}/workstreams", g.forward("GET", "/internal/v1/workflows/%s/workstreams"))
