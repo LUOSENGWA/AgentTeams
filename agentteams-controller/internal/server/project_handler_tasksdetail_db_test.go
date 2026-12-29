@@ -263,3 +263,112 @@ func TestGetProjectWorkflow_IncludeTasksNilReaderKeepsFileOnly(t *testing.T) {
 		t.Fatalf("tasks_detail=%+v, want file-only t1 without a DB reader", wf.TasksDetail)
 	}
 }
+
+// Empty graph (R2/R3 DB-native project: meta.json has no tasks, the
+// workflow graph lives only in the DB) must still synthesize tasks_detail
+// from ListProjectTasks rows instead of returning early.
+func TestGetProjectWorkflow_IncludeTasksEmptyGraphSynthesizesFromDB(t *testing.T) {
+	store := ossfake.NewMemory()
+	putProject(store, "shared/projects/p1/meta.json", map[string]any{
+		"project_id": "p1", "title": "DB-native", "status": "active", "plan_type": "dag",
+		// No "tasks" key: meta.Tasks is empty.
+	})
+	fake := &fakeProjectTasksDBReader{resp: dbTasksResp(t, []map[string]any{
+		{
+			"id": "db1", "project_uid": "p1", "title": "DB Task 1", "status": "assigned",
+			"assignee_id": "w1", "main_task_id": "m1", "origin_room_id": "!exec1:matrix",
+			"parent_task_id": "db0", "submission_id": "sub-1", "result_status": "PENDING",
+		},
+		{
+			"id": "db2", "project_uid": "p1", "title": "DB Task 2", "status": "planned",
+			"assignee_id": "w2", "main_task_id": "m1",
+			"metadata_json": json.RawMessage(`{"room_id":"!exec2:matrix","source_room_id":"!src2:matrix","summary":"from metadata"}`),
+		},
+	})}
+	h := newProjectTestHandler(t, store)
+	h.projectTasksReader = fake
+
+	wf := getWorkflowWithDB(t, h, "?includeTasks=true")
+	if fake.calls != 1 || fake.lastUID != "p1" {
+		t.Fatalf("DB fallback calls=%d lastUID=%q, want 1 call for p1", fake.calls, fake.lastUID)
+	}
+	if len(wf.Nodes) != 0 {
+		t.Fatalf("nodes=%+v, want 0 for empty graph", wf.Nodes)
+	}
+	if len(wf.TasksDetail) != 2 {
+		t.Fatalf("tasks_detail=%+v, want 2 DB-synthesized entries for empty graph", wf.TasksDetail)
+	}
+	d1 := wf.TasksDetail[0]
+	if d1.TaskID != "db1" || d1.Title != "DB Task 1" || d1.MainTaskID != "m1" ||
+		d1.Status != "assigned" || d1.AssignedTo != "w1" || d1.RoomID != "!exec1:matrix" ||
+		d1.ProjectID != "p1" || d1.ParentTaskID != "db0" || d1.SubmissionID != "sub-1" ||
+		d1.ResultStatus != "PENDING" {
+		t.Fatalf("db1 DB-synthesized detail wrong: %+v", d1)
+	}
+	d2 := wf.TasksDetail[1]
+	if d2.TaskID != "db2" || d2.Title != "DB Task 2" || d2.AssignedTo != "w2" ||
+		d2.RoomID != "!exec2:matrix" || d2.SourceRoomID != "!src2:matrix" || d2.Summary != "from metadata" {
+		t.Fatalf("db2 DB-synthesized detail wrong: %+v", d2)
+	}
+}
+
+// Loop plans take graphTasks from Loop.Tasks; an empty loop task list is
+// the same empty-graph case and must use the DB rows.
+func TestGetProjectWorkflow_IncludeTasksEmptyLoopGraphSynthesizesFromDB(t *testing.T) {
+	store := ossfake.NewMemory()
+	putProject(store, "shared/projects/p1/meta.json", map[string]any{
+		"project_id": "p1", "title": "Loop DB-native", "status": "active", "plan_type": "loop",
+		"loop": map[string]any{"goal": "g", "stop_condition": "s", "status": "active"},
+	})
+	fake := &fakeProjectTasksDBReader{resp: dbTasksResp(t, []map[string]any{
+		{"id": "lt1", "project_uid": "p1", "title": "Loop Task 1", "status": "assigned", "assignee_id": "w1"},
+	})}
+	h := newProjectTestHandler(t, store)
+	h.projectTasksReader = fake
+
+	wf := getWorkflowWithDB(t, h, "?includeTasks=true")
+	if len(wf.TasksDetail) != 1 || wf.TasksDetail[0].TaskID != "lt1" || wf.TasksDetail[0].Title != "Loop Task 1" {
+		t.Fatalf("tasks_detail=%+v, want 1 DB-synthesized entry for empty loop graph", wf.TasksDetail)
+	}
+}
+
+func TestGetProjectWorkflow_IncludeTasksEmptyGraphDBErrorDegrades(t *testing.T) {
+	store := ossfake.NewMemory()
+	putProject(store, "shared/projects/p1/meta.json", map[string]any{
+		"project_id": "p1", "title": "DB-native", "status": "active", "plan_type": "dag",
+	})
+	h := newProjectTestHandler(t, store)
+	h.projectTasksReader = &fakeProjectTasksDBReader{err: errors.New("taskforge: unavailable")}
+
+	wf := getWorkflowWithDB(t, h, "?includeTasks=true")
+	if len(wf.TasksDetail) != 0 {
+		t.Fatalf("tasks_detail=%+v, want empty on DB error for empty graph", wf.TasksDetail)
+	}
+}
+
+func TestGetProjectWorkflow_IncludeTasksEmptyGraphMalformedDBDegrades(t *testing.T) {
+	store := ossfake.NewMemory()
+	putProject(store, "shared/projects/p1/meta.json", map[string]any{
+		"project_id": "p1", "title": "DB-native", "status": "active", "plan_type": "dag",
+	})
+	h := newProjectTestHandler(t, store)
+	h.projectTasksReader = &fakeProjectTasksDBReader{resp: []byte(`not-json`)}
+
+	wf := getWorkflowWithDB(t, h, "?includeTasks=true")
+	if len(wf.TasksDetail) != 0 {
+		t.Fatalf("tasks_detail=%+v, want empty on malformed DB response", wf.TasksDetail)
+	}
+}
+
+func TestGetProjectWorkflow_IncludeTasksEmptyGraphNoReaderStaysEmpty(t *testing.T) {
+	store := ossfake.NewMemory()
+	putProject(store, "shared/projects/p1/meta.json", map[string]any{
+		"project_id": "p1", "title": "DB-native", "status": "active", "plan_type": "dag",
+	})
+	h := newProjectTestHandler(t, store) // no projectTasksReader
+
+	wf := getWorkflowWithDB(t, h, "?includeTasks=true")
+	if len(wf.TasksDetail) != 0 {
+		t.Fatalf("tasks_detail=%+v, want empty without a DB reader", wf.TasksDetail)
+	}
+}

@@ -1405,6 +1405,13 @@ func (h *ProjectHandler) buildWorkflow(meta *projectMeta, team string, includeTa
 // pass are synthesized from service task rows (file entries win). Any
 // DB error degrades to the file-only result; the workflow response never
 // fails because of the fallback.
+//
+// Empty graph: R2/R3 DB-native projects have no meta.Tasks (the workflow
+// graph lives in the DB), so taskIDs is empty. The early return below
+// must not skip the DB fallback in that case — with a fallback configured
+// the whole tasks_detail is synthesized from ListProjectTasks rows (same
+// mapping as the missing-subset fallback). Without a fallback, or on any
+// DB error, the result stays empty as before.
 func (h *ProjectHandler) readTasksDetail(meta *projectMeta, team string, fallback *tasksDetailDBFallback) ([]taskDetail, time.Time) {
 	// Collect unique task ids from the graph (project tasks, or loop tasks
 	// for loop plans — same set buildWorkflow renders).
@@ -1422,6 +1429,9 @@ func (h *ProjectHandler) readTasksDetail(meta *projectMeta, team string, fallbac
 		taskIDs = append(taskIDs, t.TaskID)
 	}
 	if len(taskIDs) == 0 {
+		if fallback != nil && h.projectTasksReader != nil {
+			return h.tasksDetailFromDBAll(meta, fallback), time.Time{}
+		}
 		return nil, time.Time{}
 	}
 
@@ -1559,72 +1569,116 @@ func (h *ProjectHandler) readTasksDetail(meta *projectMeta, team string, fallbac
 // (best-effort fallback, never a workflow failure).
 func (h *ProjectHandler) tasksDetailFromDB(meta *projectMeta, graphTasks []projectTaskMeta, missing []string, fallback *tasksDetailDBFallback) map[string]taskDetail {
 	want := make(map[string]bool, len(missing))
+	for _, id := range missing {
+		want[id] = true
+	}
+	rows, ok := h.fetchDBTaskRows(meta, fallback)
+	if !ok {
+		return nil
+	}
 	byID := make(map[string]projectTaskMeta, len(graphTasks))
 	for _, t := range graphTasks {
 		byID[t.TaskID] = t
 	}
-	for _, id := range missing {
-		want[id] = true
+	out := make(map[string]taskDetail, len(missing))
+	for _, row := range rows {
+		if !want[row.ID] {
+			continue
+		}
+		out[row.ID] = dbRowToTaskDetail(row, byID)
 	}
+	return out
+}
+
+// tasksDetailFromDBAll synthesizes tasks_detail entries from every service
+// task row for the project, in DB row order. It is the empty-graph path:
+// there is no graph task id set to filter against, so no row is dropped
+// for not being in the graph. Any DB error or malformed response yields
+// nil (best-effort fallback, never a workflow failure).
+func (h *ProjectHandler) tasksDetailFromDBAll(meta *projectMeta, fallback *tasksDetailDBFallback) []taskDetail {
+	rows, ok := h.fetchDBTaskRows(meta, fallback)
+	if !ok {
+		return nil
+	}
+	out := make([]taskDetail, 0, len(rows))
+	seen := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		if row.ID == "" || seen[row.ID] {
+			continue
+		}
+		seen[row.ID] = true
+		out = append(out, dbRowToTaskDetail(row, nil))
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// fetchDBTaskRows calls ListProjectTasks and parses the {"tasks": [...]}
+// envelope. ok is false on any error, empty, or malformed response.
+func (h *ProjectHandler) fetchDBTaskRows(meta *projectMeta, fallback *tasksDetailDBFallback) ([]dbTaskRow, bool) {
 	data, err := h.projectTasksReader.ListProjectTasks(fallback.ctx, fallback.claims, meta.ProjectID)
 	if err != nil || len(data) == 0 {
-		return nil
+		return nil, false
 	}
 	var resp struct {
 		Tasks []dbTaskRow `json:"tasks"`
 	}
 	if err := json.Unmarshal(data, &resp); err != nil {
-		return nil
+		return nil, false
 	}
-	out := make(map[string]taskDetail, len(missing))
-	for _, row := range resp.Tasks {
-		if !want[row.ID] {
-			continue
-		}
-		detail := taskDetail{
-			TaskID:       row.ID,
-			Title:        row.Title,
-			MainTaskID:   row.MainTaskID,
-			ProjectID:    row.ProjectUID,
-			Status:       row.Status,
-			AssignedTo:   row.AssigneeID,
-			ResultStatus: row.ResultStatus,
-			CancelReason: row.CancelReason,
-			SubmissionID: row.SubmissionID,
-		}
-		if detail.Title == "" {
-			if gt, ok := byID[row.ID]; ok {
-				detail.Title = gt.Title
-			}
-		}
-		// Room: origin_room_id is the task's execution room; fall back
-		// to the residual metadata document's room_id / source_room_id.
-		if row.OriginRoomID != "" {
-			detail.RoomID = row.OriginRoomID
-		}
-		var md map[string]any
-		if len(row.MetadataJSON) > 0 && json.Unmarshal(row.MetadataJSON, &md) == nil {
-			if detail.RoomID == "" {
-				detail.RoomID = str(md["room_id"])
-			}
-			detail.SourceRoomID = str(md["source_room_id"])
-			if detail.Summary == "" {
-				detail.Summary = str(md["summary"])
-			}
-			if detail.SpecPath == "" {
-				detail.SpecPath = str(md["spec_path"])
-			}
-			if detail.ResultPath == "" {
-				detail.ResultPath = str(md["result_path"])
-			}
-			if list, ok := md["deliverables"].([]any); ok {
-				detail.Deliverables = list
-			}
-			detail.History = parseTaskHistory(md["history"])
-		}
-		out[row.ID] = detail
+	return resp.Tasks, true
+}
+
+// dbRowToTaskDetail maps one service task row to a taskDetail entry.
+// byID (graph tasks by id, may be nil) supplies the title fallback when
+// the row title is empty. ParentTaskID comes from the row; the graph
+// caller overwrites it from the graph entry when one exists.
+func dbRowToTaskDetail(row dbTaskRow, byID map[string]projectTaskMeta) taskDetail {
+	detail := taskDetail{
+		TaskID:       row.ID,
+		Title:        row.Title,
+		MainTaskID:   row.MainTaskID,
+		ParentTaskID: row.ParentTaskID,
+		ProjectID:    row.ProjectUID,
+		Status:       row.Status,
+		AssignedTo:   row.AssigneeID,
+		ResultStatus: row.ResultStatus,
+		CancelReason: row.CancelReason,
+		SubmissionID: row.SubmissionID,
 	}
-	return out
+	if detail.Title == "" {
+		if gt, ok := byID[row.ID]; ok {
+			detail.Title = gt.Title
+		}
+	}
+	// Room: origin_room_id is the task's execution room; fall back
+	// to the residual metadata document's room_id / source_room_id.
+	if row.OriginRoomID != "" {
+		detail.RoomID = row.OriginRoomID
+	}
+	var md map[string]any
+	if len(row.MetadataJSON) > 0 && json.Unmarshal(row.MetadataJSON, &md) == nil {
+		if detail.RoomID == "" {
+			detail.RoomID = str(md["room_id"])
+		}
+		detail.SourceRoomID = str(md["source_room_id"])
+		if detail.Summary == "" {
+			detail.Summary = str(md["summary"])
+		}
+		if detail.SpecPath == "" {
+			detail.SpecPath = str(md["spec_path"])
+		}
+		if detail.ResultPath == "" {
+			detail.ResultPath = str(md["result_path"])
+		}
+		if list, ok := md["deliverables"].([]any); ok {
+			detail.Deliverables = list
+		}
+		detail.History = parseTaskHistory(md["history"])
+	}
+	return detail
 }
 
 // dbTaskRow is the subset of the service task view (agentteams-service
