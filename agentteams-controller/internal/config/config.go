@@ -24,7 +24,12 @@ import (
 
 type Config struct {
 	// Controller core
-	KubeMode        string // "embedded" or "incluster"
+	KubeMode string // "embedded" or "incluster"
+	// KineEnabled gates the embedded kine (etcd-compatible) backend.
+	// Sourced from AGENTTEAMS_KINE: empty/on/true/1/yes enable it (default);
+	// off/false/0/no disable it. Only consumed in embedded mode, where
+	// startEmbedded fails fast instead of starting kine when disabled.
+	KineEnabled     bool
 	DataDir         string
 	HTTPAddr        string
 	MetricsBindAddr string
@@ -309,6 +314,10 @@ type managerSpecEnv struct {
 
 func LoadConfig() *Config {
 	kubeMode := envOrDefault("AGENTTEAMS_KUBE_MODE", "embedded")
+	kineEnabled, err := parseKineEnabled(os.Getenv("AGENTTEAMS_KINE"))
+	if err != nil {
+		panic(fmt.Sprintf("invalid AGENTTEAMS_KINE: %v", err))
+	}
 	metricsBindAddr := os.Getenv("AGENTTEAMS_METRICS_BIND_ADDR")
 	if metricsBindAddr == "" {
 		if kubeMode == "embedded" {
@@ -372,6 +381,7 @@ func LoadConfig() *Config {
 
 	cfg := &Config{
 		KubeMode:        kubeMode,
+		KineEnabled:     kineEnabled,
 		DataDir:         dataDir,
 		HTTPAddr:        envOrDefault("AGENTTEAMS_HTTP_ADDR", ":8090"),
 		MetricsBindAddr: metricsBindAddr,
@@ -789,6 +799,21 @@ func envOrDefaultInt(key string, defaultVal int) int {
 		}
 	}
 	return defaultVal
+}
+
+// parseKineEnabled parses AGENTTEAMS_KINE. The empty value and the
+// on-family keep the historical default (kine starts); the off-family
+// disables kine. Anything else is an error so a typo cannot silently
+// keep or drop the CRD backend.
+func parseKineEnabled(raw string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "on", "true", "1", "yes":
+		return true, nil
+	case "off", "false", "0", "no":
+		return false, nil
+	default:
+		return true, fmt.Errorf("AGENTTEAMS_KINE must be on/off (got %q)", raw)
+	}
 }
 
 func envBool(key string) bool {

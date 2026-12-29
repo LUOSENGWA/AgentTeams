@@ -904,6 +904,16 @@ func (a *App) startEmbedded(ctx context.Context) (*rest.Config, error) {
 	cfg := a.cfg
 	logger.Info("starting embedded mode", "dataDir", cfg.DataDir, "configDir", cfg.ConfigDir)
 
+	// AGENTTEAMS_KINE=off (T-68 F4 / G2): do not start kine. The embedded
+	// kube-apiserver needs kine as its etcd backend, so there is no
+	// CRD-backed embedded stack without it; fail fast here, before any
+	// listener is bound, instead of starting kine and then failing
+	// downstream. A DB-native (no-kine) startup path is out of scope
+	// for this gate (T-70).
+	if !cfg.KineEnabled {
+		return nil, fmt.Errorf("AGENTTEAMS_KINE=off: embedded mode requires kine as the kube-apiserver etcd backend; refusing to start without a CRD backend")
+	}
+
 	kineServer, err := store.StartKine(ctx, store.Config{
 		DataDir:       cfg.DataDir,
 		ListenAddress: "127.0.0.1:2379",

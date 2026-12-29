@@ -579,3 +579,35 @@ func TestNativeManagerOmitsGatewayDefault(t *testing.T) {
 		t.Fatalf("manager=%q default=%q", cfg.ManagerModel, cfg.DefaultModel)
 	}
 }
+
+func TestParseKineEnabled(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want bool
+	}{
+		{"", true}, {"on", true}, {"ON", true}, {"true", true}, {"1", true}, {"yes", true}, {" Yes ", true},
+		{"off", false}, {"OFF", false}, {"false", false}, {"0", false}, {"no", false}, {" No ", false},
+	} {
+		got, err := parseKineEnabled(tc.raw)
+		if err != nil || got != tc.want {
+			t.Errorf("parseKineEnabled(%q) = %v, %v; want %v, nil", tc.raw, got, err, tc.want)
+		}
+	}
+	for _, raw := range []string{"maybe", "enabled", "2"} {
+		if _, err := parseKineEnabled(raw); err == nil {
+			t.Errorf("parseKineEnabled(%q) = nil error, want error", raw)
+		}
+	}
+}
+
+func TestLoadConfigKineEnabled(t *testing.T) {
+	t.Setenv("AGENTTEAMS_KUBE_MODE", "embedded")
+	t.Setenv("AGENTTEAMS_KINE", "off")
+	if cfg := LoadConfig(); cfg.KineEnabled {
+		t.Fatalf("KineEnabled = true, want false for AGENTTEAMS_KINE=off")
+	}
+	t.Setenv("AGENTTEAMS_KINE", "")
+	if cfg := LoadConfig(); !cfg.KineEnabled {
+		t.Fatalf("KineEnabled = false, want default true when AGENTTEAMS_KINE unset")
+	}
+}
