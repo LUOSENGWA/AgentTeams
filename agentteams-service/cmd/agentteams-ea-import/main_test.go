@@ -33,3 +33,24 @@ func TestLoadItemsEAExportShapes(t *testing.T) {
 		t.Fatal("missing file must error")
 	}
 }
+
+// TestLoadItemsEARejectsMalformedShapes mirrors the agentteams-import gate:
+// malformed EA export input must fail at load time, before any upsert.
+func TestLoadItemsEARejectsMalformedShapes(t *testing.T) {
+	dir := t.TempDir()
+	for i, raw := range []string{
+		``,
+		`{"items":"not-an-array"}`,
+		`{"items":42}`,
+		`"just-a-string"`,
+		`[{"metadata":`,
+	} {
+		path := filepath.Join(dir, "bad-"+string(rune('a'+i))+".json")
+		if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := loadItems(path); err == nil {
+			t.Fatalf("shape %d (%q) must error", i, raw)
+		}
+	}
+}

@@ -643,3 +643,38 @@ func TestVerifyReportDigestStable(t *testing.T) {
 		t.Fatalf("digest did not change after difference: %s", changed)
 	}
 }
+
+// TestVerifyReportDigestExcludesExportLocation locks the audit dedup key
+// contract (d41/5 chain): re-exporting the same findings into a different
+// directory with a new exportedAt must hash identically, so a repeated
+// agentteams-verify -record-audit run does not append a duplicate audit row.
+// Strictness and namespace are part of the findings, so they must change it.
+func TestVerifyReportDigestExcludesExportLocation(t *testing.T) {
+	dir, snap := newVerifyCleanFixture(t)
+	exp, err := LoadMigrationExport(dir)
+	if err != nil {
+		t.Fatalf("LoadMigrationExport: %v", err)
+	}
+	report, err := buildVerifyReport(exp, snap, VerifyOptions{})
+	if err != nil {
+		t.Fatalf("buildVerifyReport: %v", err)
+	}
+	base, err := report.Digest()
+	if err != nil {
+		t.Fatalf("Digest: %v", err)
+	}
+	report.ExportDir = "/tmp/other-export"
+	report.ExportedAt = "2026-12-29T05:00:00Z"
+	if got, err := report.Digest(); err != nil || got != base {
+		t.Fatalf("digest changed with export location only: got %s (err=%v), want %s", got, err, base)
+	}
+	report.Strict = true
+	if got, err := report.Digest(); err != nil || got == base {
+		t.Fatalf("digest did not change with Strict: got %s (err=%v)", got, err)
+	}
+	report.Strict = false
+	report.Namespace = "other"
+	if got, err := report.Digest(); err != nil || got == base {
+		t.Fatalf("digest did not change with namespace: got %s (err=%v)", got, err)
+	}
+}

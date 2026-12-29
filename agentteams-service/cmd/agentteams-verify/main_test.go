@@ -52,6 +52,18 @@ func TestRunRejectsMissingExportManifest(t *testing.T) {
 	}
 }
 
+// TestRunRejectsUnknownFlag locks the exit-code contract: flag parse errors
+// are input errors (2), not differences (1) and not success (0); -h is 0.
+func TestRunRejectsUnknownFlag(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"-no-such-flag"}, &stdout, &stderr); code != 2 {
+		t.Fatalf("unknown flag exit = %d, want 2; stderr=%q", code, stderr.String())
+	}
+	if code := run([]string{"-h"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("-h exit = %d, want 0", code)
+	}
+}
+
 func TestWriteVerifyReport(t *testing.T) {
 	report := &resources.VerifyReport{
 		OK:             true,

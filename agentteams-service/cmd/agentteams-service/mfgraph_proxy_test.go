@@ -370,3 +370,21 @@ func TestMFGraphProxyRouteBodyCap(t *testing.T) {
 		t.Fatalf("upload hash = %q", out["hash"])
 	}
 }
+
+// TestMFGraphProxyUnavailableWhenModuleNotRunning locks the d41/5 chain
+// failure mode: with verified claims but no healthy module process, the
+// proxy must answer 503 module_unavailable (with Retry-After), not forward
+// the request or turn it into a 404/502. This is the code-level half of the
+// MFGraph 11/11 gate that an isolated stack re-runs end to end.
+func TestMFGraphProxyUnavailableWhenModuleNotRunning(t *testing.T) {
+	rt := mfgraph.NewRuntime(nil, mfgraph.Config{InternalToken: proxyModuleToken, Socket: filepath.Join(t.TempDir(), "mfgraph.sock")}, supervisor.New(testProxyLogger()), testProxyLogger())
+	srv := proxyServer(t, rt)
+	req := signedClaimsRequest(t, http.MethodGet, srv.URL+"/internal/v1/mfgraph/workspaces/ws1", nil)
+	code, body := doRequest(t, req)
+	if code != http.StatusServiceUnavailable {
+		t.Fatalf("no module status = %d, want 503; body=%s", code, body)
+	}
+	if !strings.Contains(string(body), `"code":"module_unavailable"`) {
+		t.Fatalf("no module body = %s, want module_unavailable", body)
+	}
+}

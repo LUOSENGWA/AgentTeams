@@ -42,3 +42,26 @@ func TestLoadItemsLoopShapes(t *testing.T) {
 		}
 	}
 }
+
+// TestLoadItemsRejectsMalformedShapes locks the import entry gate: a
+// non-array "items", a bare scalar, an empty file or truncated JSON must
+// fail before any import runs (d41/5 chain: no partial import on bad input).
+func TestLoadItemsRejectsMalformedShapes(t *testing.T) {
+	dir := t.TempDir()
+	for i, raw := range []string{
+		``,
+		`{"items":"not-an-array"}`,
+		`{"items":42}`,
+		`"just-a-string"`,
+		`42`,
+		`[{"metadata":`,
+	} {
+		path := filepath.Join(dir, "bad-"+string(rune('a'+i))+".json")
+		if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := loadItems(path); err == nil {
+			t.Fatalf("shape %d (%q) must error", i, raw)
+		}
+	}
+}
