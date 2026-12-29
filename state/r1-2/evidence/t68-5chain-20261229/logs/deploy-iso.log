@@ -1,0 +1,16 @@
+[2026-12-29T08:53:37Z] generated fresh iso secrets (not printed) at /tmp/t68c-iso/secrets/t68c-secrets.json
+[2026-12-29T08:53:37Z] creating network t68c-net (172.29.66.0/24)
+[2026-12-29T08:53:37Z] starting t68c-seekdb
+[2026-12-29T08:53:38Z] starting t68c-rustfs
+[2026-12-29T08:53:38Z] starting t68c-embedded (agentteams/agentteams-embedded:t68-d41e2e2-20261229)
+[2026-12-29T08:53:38Z] starting t68c-service (agentteams/agentteams-service:t68-d41e2e2-20261229)
+[2026-12-29T08:53:39Z] waiting for t68c-seekdb mysql (:2881)
+[2026-12-29T08:53:43Z] seekdb ready; creating schemas
+[2026-12-29T08:53:44Z] seekdb schemas now: cfg mem mfgraph ops powercontext res test work
+[2026-12-29T08:53:44Z] waiting for t68c-rustfs health
+[2026-12-29T08:53:44Z] PASS matrix -> (200, '{"versions":["r0.0.1","r0.1.0","r0.2.0","r0.3.0","r0.4.0","r0.5.0","r0.6.0","r0.6.1","v1.1","v1.2","v1.3","v1.4","v1.5","v1.6","v1.7","v1.8","v1.9","v1.10","v1.11","v1.12","v1.13","v1.14","v1.15","v1.')
+[2026-12-29T08:53:48Z] PASS gateway -> (200, '<!DOCTYPE html><html><head><meta charSet="utf-8"/><link rel="icon" href="/higress.jpg" type="image/x-icon"/><meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-sc')
+[2026-12-29T08:53:48Z] PASS controller -> (200, 'ok')
+[2026-12-29T08:54:36Z] PASS service -> (200, '{"status":"ok"}\n')
+[2026-12-29T09:02:36Z] FAIL service-ready -> (0, 'HTTP Error 503: Service Unavailable')
+[2026-12-29T09:02:36Z] HEALTH FAILED: service-ready=(0, 'HTTP Error 503: Service Unavailable')
