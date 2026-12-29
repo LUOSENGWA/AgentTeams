@@ -168,7 +168,10 @@ func TestTaskListRoleMatrixKeepsLeaderAdminHumanFull(t *testing.T) {
 			h.RegisterAt(mux, "/internal/v1")
 
 			expectProjectRow(mock, "p1")
-			expectACLLoad(mock, "p1", "team", tc.members, tc.teams)
+			// The admin/system case bypasses Authorize's LoadProjectACL.
+			if !tc.admin {
+				expectACLLoad(mock, "p1", "team", tc.members, tc.teams)
+			}
 			rows := taskListMockRows(
 				taskListMockSpec{id: "t-self", title: "self-visible", assigneeType: "worker", assigneeID: "w1"},
 				taskListMockSpec{id: "t-other", title: "SECRET-OTHER", creatorType: "human", creatorID: "h-other", assigneeType: "human", assigneeID: "h-other"},

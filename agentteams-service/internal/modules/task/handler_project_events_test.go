@@ -62,7 +62,7 @@ func TestGetProjectEvents_ServesFeedShape(t *testing.T) {
 
 	const uid = "prj-ev"
 	expectProjectRow(mock, uid)
-	expectReadACL(mock, uid)
+	// System actor bypasses Authorize's LoadProjectACL entirely.
 	mock.ExpectQuery(regexp.QuoteMeta(projectEventsFeedQuery)).
 		WithArgs(uid, int64(0), 51).
 		WillReturnRows(sqlmock.NewRows(projectEventsFeedCols).
@@ -119,7 +119,7 @@ func TestGetProjectEvents_Pagination(t *testing.T) {
 
 	const uid = "prj-pg"
 	expectProjectRow(mock, uid)
-	expectReadACL(mock, uid)
+	// System actor bypasses Authorize's LoadProjectACL entirely.
 	mock.ExpectQuery(regexp.QuoteMeta(projectEventsFeedQuery)).
 		WithArgs(uid, int64(0), 2).
 		WillReturnRows(sqlmock.NewRows(projectEventsFeedCols).
@@ -144,7 +144,7 @@ func TestGetProjectEvents_Pagination(t *testing.T) {
 
 	// Second request resumes after row id 1.
 	expectProjectRow(mock, uid)
-	expectReadACL(mock, uid)
+	// System actor bypasses Authorize's LoadProjectACL entirely.
 	mock.ExpectQuery(regexp.QuoteMeta(projectEventsFeedQuery)).
 		WithArgs(uid, int64(1), 2).
 		WillReturnRows(sqlmock.NewRows(projectEventsFeedCols).
@@ -186,7 +186,7 @@ func TestGetProjectEvents_ForeignCursorExpires(t *testing.T) {
 
 	const uid = "prj-fc"
 	expectProjectRow(mock, uid)
-	expectReadACL(mock, uid)
+	// System actor bypasses Authorize's LoadProjectACL entirely.
 
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, systemEventsRequest(uid, "?cursor=bGVnYWM5LXR1cGxl"))

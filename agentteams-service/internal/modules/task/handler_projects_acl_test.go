@@ -78,23 +78,27 @@ func TestGetProjectEnforcesReadACL(t *testing.T) {
 				WithArgs(uid).
 				WillReturnRows(sqlmock.NewRows(projectRowCols).
 					AddRow(uid, "key-t", "team", "team-1", "name-t", "active", "team", "", []byte{}, int64(1), now, now, []byte("{}"), ""))
-			mock.ExpectQuery(regexp.QuoteMeta("SELECT COALESCE(owner_scope,''), COALESCE(owner_type,''), COALESCE(owner_id,''), COALESCE(owner_team_id,'') FROM projects WHERE project_uid = ?")).
-				WithArgs(uid).
-				WillReturnRows(sqlmock.NewRows([]string{"owner_scope", "owner_type", "owner_id", "owner_team_id"}).AddRow("team", "team", "", "team-1"))
-			mrows := sqlmock.NewRows([]string{"principal_uid", "role"})
-			if tc.role != "" {
-				mrows.AddRow(tc.cid, tc.role)
+			// A system actor bypasses Authorize's LoadProjectACL entirely;
+			// only non-admin callers load owner/members/teams here.
+			if tc.ctype != "system" {
+				mock.ExpectQuery(regexp.QuoteMeta("SELECT COALESCE(owner_scope,''), COALESCE(owner_type,''), COALESCE(owner_id,''), COALESCE(owner_team_id,'') FROM projects WHERE project_uid = ?")).
+					WithArgs(uid).
+					WillReturnRows(sqlmock.NewRows([]string{"owner_scope", "owner_type", "owner_id", "owner_team_id"}).AddRow("team", "team", "", "team-1"))
+				mrows := sqlmock.NewRows([]string{"principal_uid", "role"})
+				if tc.role != "" {
+					mrows.AddRow(tc.cid, tc.role)
+				}
+				mock.ExpectQuery(regexp.QuoteMeta("SELECT principal_uid, role FROM project_members WHERE project_uid = ?")).
+					WithArgs(uid).
+					WillReturnRows(mrows)
+				trows := sqlmock.NewRows([]string{"team_uid", "access_mode"})
+				if tc.teamMode != "" {
+					trows.AddRow(tc.team, tc.teamMode)
+				}
+				mock.ExpectQuery(regexp.QuoteMeta("SELECT team_uid, access_mode FROM project_teams WHERE project_uid = ?")).
+					WithArgs(uid).
+					WillReturnRows(trows)
 			}
-			mock.ExpectQuery(regexp.QuoteMeta("SELECT principal_uid, role FROM project_members WHERE project_uid = ?")).
-				WithArgs(uid).
-				WillReturnRows(mrows)
-			trows := sqlmock.NewRows([]string{"team_uid", "access_mode"})
-			if tc.teamMode != "" {
-				trows.AddRow(tc.team, tc.teamMode)
-			}
-			mock.ExpectQuery(regexp.QuoteMeta("SELECT team_uid, access_mode FROM project_teams WHERE project_uid = ?")).
-				WithArgs(uid).
-				WillReturnRows(trows)
 
 			req := httptest.NewRequest(http.MethodGet, "/internal/v1/projects/"+uid, nil)
 			req.Header.Set("X-Atf-Actor-Type", tc.ctype)

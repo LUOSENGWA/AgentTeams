@@ -751,6 +751,12 @@ func (e *ACLEvaluator) Authorize(ctx context.Context, projectUID string, c Calle
 	if projectUID == "" {
 		return ErrForbidden
 	}
+	// Admin/system actors bypass project ACL loading entirely: a missing
+	// project row must not turn into ErrProjectNotFound for them (the
+	// Evaluate admin short-circuit is unreachable without this).
+	if c.IsAdmin() {
+		return nil
+	}
 	acl, err := e.Store.LoadProjectACL(ctx, projectUID)
 	if errors.Is(err, ErrProjectNotFound) {
 		return ErrProjectNotFound
