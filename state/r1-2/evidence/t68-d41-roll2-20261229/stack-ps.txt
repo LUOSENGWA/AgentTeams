@@ -1,0 +1,4 @@
+t68d41roll2-service|agentteams/agentteams-service:t68-d41roll2-20261229|Up 17 seconds|127.0.0.1:25082->8080/tcp
+t68d41roll2-kineoff|agentteams/agentteams-embedded:t68-d41roll2-20261229|Up 5 minutes|8001/tcp, 8080/tcp, 8443/tcp, 9001/tcp, 127.0.0.1:26081->8090/tcp
+t68d41roll2-seekdb|oceanbase/seekdb:latest|Up 12 minutes|127.0.0.1:25168->2881/tcp
+t68d41roll2-embedded|agentteams/agentteams-embedded:t68-d41roll2-20261229|Up 13 minutes|8443/tcp, 127.0.0.1:25167->6167/tcp, 127.0.0.1:25001->8001/tcp, 127.0.0.1:25080->8080/tcp, 127.0.0.1:25081->8090/tcp, 127.0.0.1:25890->9000/tcp, 127.0.0.1:25891->9001/tcp

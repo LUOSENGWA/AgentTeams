@@ -1,0 +1,3 @@
+agentteams/agentteams-service:t68-d41roll2-20261229 065b063d0fb7
+agentteams/agentteams-embedded:t68-d41roll2-20261229 9c70972a525b
+agentteams/agentteams-controller:t68-d41roll2-20261229 fa8adf19b3b4
