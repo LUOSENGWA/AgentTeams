@@ -1,0 +1,3 @@
+t68d41real-service agentteams/agentteams-service:t68-d41real-20261229 Up 3 minutes 8080/tcp, 127.0.0.1:24082->18080/tcp
+t68d41real-seekdb oceanbase/seekdb:latest Up 6 minutes 127.0.0.1:24168->2881/tcp
+t68d41real-embedded agentteams/agentteams-embedded:t68-d41real-20261229 Up 7 minutes 8443/tcp, 127.0.0.1:24167->6167/tcp, 127.0.0.1:24001->8001/tcp, 127.0.0.1:24080->8080/tcp, 127.0.0.1:24081->8090/tcp, 127.0.0.1:24890->9000/tcp, 127.0.0.1:24891->9001/tcp
