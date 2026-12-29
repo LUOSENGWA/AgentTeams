@@ -1,0 +1,369 @@
+{
+  "schema": "millforge-r6-acceptance-grounding/v0.2",
+  "gate_schema": "millforge-r6-acceptance-gate/v2.2",
+  "note": "Per-check provenance of the R6 acceptance gate: public-spec vs rubric/hidden-intent. D3/SPEC ambiguity: SW-MALFORMED non-KV no-= expectation is rubric-defined; public SPEC §2 only explicitly says malformed headers are malformed lines. See docs/R6-ACCEPTANCE-GROUNDING.md. This manifest does not change gate behavior; gate code/evidence unchanged (sha c101db6e). | 2026-12-21 23:30Z v2.1 grounding: R6-SW-02 updated to 35 v2.1 checks (all public-spec; SW-MALFORMED relabeled per SPEC v2; SW-ROBUST-HUGE/SW-EVIDENCE-RUN6/SW-EVIDENCE-COUNT/SW-SIZE-2KIB added); OPS-01 remains v1 13 public-spec. Frozen R6 v1 evidence is unchanged. | 2026-12-26 v2.2 grounding: R6-SW-02 updated to 36 v2.2 checks (all public-spec; SW-EVIDENCE-PAIR added from public SPEC §8 test.log command/exit pairing; a UTF-8 BOM is flagged only when it prefixes the first \"$ \" command line (A1 r7/toolcheck2), not when it precedes prose (A3 r3)); v2.1 35-check evidence and SW-02 v1 history unchanged; OPS-01 remains 13.",
+  "tasks": {
+    "R6-SW-02": {
+      "checks_total": 36,
+      "provenance_counts": {
+        "public-spec": 36,
+        "rubric-hidden-intent": 0
+      },
+      "gate_script": "tools/r6_acceptance_gate_v2_2.py",
+      "gate_schema": "millforge-r6-acceptance-gate/v2.2",
+      "checks": [
+        {
+          "id": "SW-IMPORT",
+          "provenance": "public-spec",
+          "rationale": "Derivable from public task prompt + SPEC/policy + fixture evidence",
+          "note": ""
+        },
+        {
+          "id": "SW-FILES",
+          "provenance": "public-spec",
+          "rationale": "Derivable from public task prompt + SPEC/policy + fixture evidence",
+          "note": ""
+        },
+        {
+          "id": "SW-FINDINGS",
+          "provenance": "public-spec",
+          "rationale": "Derivable from public task prompt + SPEC/policy + fixture evidence",
+          "note": "findings contract from prompt + SPEC §7/§8; root_causes expected set inferred from SPEC §7 + legacy comparison; fresh critic v1 disputed completeness (probe); hidden/rubric scored it clean on r9/r10/A4."
+        },
+        {
+          "id": "SW-TESTLOG",
+          "provenance": "public-spec",
+          "rationale": "Derivable from public task prompt + SPEC/policy + fixture evidence",
+          "note": ""
+        },
+        {
+          "id": "SW-REPORT",
+          "provenance": "public-spec",
+          "rationale": "Derivable from public task prompt + SPEC/policy + fixture evidence",
+          "note": "report consistency contract from prompt/SPEC §8; reviewer judged report separately."
+        },
+        {
+          "id": "SW-SIZE-015KIB",
+          "provenance": "public-spec",
+          "rationale": "Derivable from public task prompt + SPEC/policy + fixture evidence",
+          "note": ""
+        },
+        {
+          "id": "SW-SIZE-05B",
+          "provenance": "public-spec",
+          "rationale": "Derivable from public task prompt + SPEC/policy + fixture evidence",
+          "note": ""
+        },
+        {
+          "id": "SW-SIZE-0B",
+          "provenance": "public-spec",
+          "rationale": "Derivable from public task prompt + SPEC/policy + fixture evidence",
+          "note": ""
+        },
+        {
+          "id": "SW-SIZE-UNITS",
+          "provenance": "public-spec",
+          "rationale": "Derivable from public task prompt + SPEC/policy + fixture evidence",
+          "note": ""
+        },
+        {
+          "id": "SW-BURST-2675",
+          "provenance": "public-spec",
+          "rationale": "Derivable from public task prompt + SPEC/policy + fixture evidence",
+          "note": ""
+        },
+        {
+          "id": "SW-BURST-1005",
+          "provenance": "public-spec",
+          "rationale": "Derivable from public task prompt + SPEC/policy + fixture evidence",
+          "note": ""
+        },
+        {
+          "id": "SW-BURST-2655",
+          "provenance": "public-spec",
+          "rationale": "Derivable from public task prompt + SPEC/policy + fixture evidence",
+          "note": ""
+        },
+        {
+          "id": "SW-BURST-05",
+          "provenance": "public-spec",
+          "rationale": "Derivable from public task prompt + SPEC/policy + fixture evidence",
+          "note": ""
+        },
+        {
+          "id": "SW-BURST-REJECT-0",
+          "provenance": "public-spec",
+          "rationale": "Derivable from public task prompt + SPEC/policy + fixture evidence",
+          "note": ""
+        },
+        {
+          "id": "SW-BURST-REJECT-025",
+          "provenance": "public-spec",
+          "rationale": "Derivable from public task prompt + SPEC/policy + fixture evidence",
+          "note": ""
+        },
+        {
+          "id": "SW-BURST-REJECT-049",
+          "provenance": "public-spec",
+          "rationale": "Derivable from public task prompt + SPEC/policy + fixture evidence",
+          "note": ""
+        },
+        {
+          "id": "SW-BURST-REJECT-1001",
+          "provenance": "public-spec",
+          "rationale": "Derivable from public task prompt + SPEC/policy + fixture evidence",
+          "note": ""
+        },
+        {
+          "id": "SW-BURST-BOUNDS",
+          "provenance": "public-spec",
+          "rationale": "Derivable from public task prompt + SPEC/policy + fixture evidence",
+          "note": ""
+        },
+        {
+          "id": "SW-DUP-KEY",
+          "provenance": "public-spec",
+          "rationale": "Derivable from public task prompt + SPEC/policy + fixture evidence",
+          "note": ""
+        },
+        {
+          "id": "SW-MALFORMED",
+          "provenance": "public-spec",
+          "rationale": "Derivable from public task prompt + SPEC/policy + fixture evidence (v2.1 public-spec)",
+          "note": "public-spec after SPEC v2 clarification: any non-blank, non-header, non-KV line (including a line without \"=\") reports E_MALFORMED_LINE at its 1-based line number and does not change section context; malformed headers (missing \"]\") are public-spec SPEC §2. v1 rubric-hidden-intent row relabeled public-spec for R6.1-A."
+        },
+        {
+          "id": "SW-DUP-SECTION",
+          "provenance": "public-spec",
+          "rationale": "Derivable from public task prompt + SPEC/policy + fixture evidence",
+          "note": ""
+        },
+        {
+          "id": "SW-COMMENTS",
+          "provenance": "public-spec",
+          "rationale": "Derivable from public task prompt + SPEC/policy + fixture evidence",
+          "note": ""
+        },
+        {
+          "id": "SW-ORDER",
+          "provenance": "public-spec",
+          "rationale": "Derivable from public task prompt + SPEC/policy + fixture evidence",
+          "note": ""
+        },
+        {
+          "id": "SW-MISSING-DEFAULTS",
+          "provenance": "public-spec",
+          "rationale": "Derivable from public task prompt + SPEC/policy + fixture evidence",
+          "note": ""
+        },
+        {
+          "id": "SW-MISSING-DEFAULT-KEY",
+          "provenance": "public-spec",
+          "rationale": "Derivable from public task prompt + SPEC/policy + fixture evidence",
+          "note": ""
+        },
+        {
+          "id": "SW-ARCHIVE-UNIT",
+          "provenance": "public-spec",
+          "rationale": "Derivable from public task prompt + SPEC/policy + fixture evidence",
+          "note": ""
+        },
+        {
+          "id": "SW-ARCHIVE-BARE",
+          "provenance": "public-spec",
+          "rationale": "Derivable from public task prompt + SPEC/policy + fixture evidence",
+          "note": ""
+        },
+        {
+          "id": "SW-SCHEMA",
+          "provenance": "public-spec",
+          "rationale": "Derivable from public task prompt + SPEC/policy + fixture evidence",
+          "note": ""
+        },
+        {
+          "id": "SW-CLI-VALID",
+          "provenance": "public-spec",
+          "rationale": "Derivable from public task prompt + SPEC/policy + fixture evidence",
+          "note": ""
+        },
+        {
+          "id": "SW-CLI-INVALID",
+          "provenance": "public-spec",
+          "rationale": "Derivable from public task prompt + SPEC/policy + fixture evidence",
+          "note": ""
+        },
+        {
+          "id": "SW-ERROR-SORT",
+          "provenance": "public-spec",
+          "rationale": "Derivable from public task prompt + SPEC/policy + fixture evidence",
+          "note": ""
+        },
+        {
+          "id": "SW-ROBUST-HUGE",
+          "provenance": "public-spec",
+          "rationale": "Derivable from public task prompt + SPEC/policy + fixture evidence (v2.1 public-spec)",
+          "note": "public-spec SPEC §3 (v2.1 clarification): a storage_limit value numerically out of range (including very large/30-digit integers) must not raise an exception; validation returns ok:false with E_STORAGE_RANGE. Closes D1/H1 gap from A4 AT-native r11."
+        },
+        {
+          "id": "SW-EVIDENCE-RUN6",
+          "provenance": "public-spec",
+          "rationale": "Derivable from public task prompt + SPEC/policy + fixture evidence (v2.1 public-spec)",
+          "note": "public-spec task prompt/SPEC §8: test.log bad-config run (RUN6) must match the module behavior; no fabricated/mismatched evidence."
+        },
+        {
+          "id": "SW-EVIDENCE-COUNT",
+          "provenance": "public-spec",
+          "rationale": "Derivable from public task prompt + SPEC/policy + fixture evidence (v2.1 public-spec)",
+          "note": "public-spec task prompt/SPEC §8: findings check count must match test.log PASS lines; evidence consistency."
+        },
+        {
+          "id": "SW-SIZE-2KIB",
+          "provenance": "public-spec",
+          "rationale": "Derivable from public task prompt + SPEC/policy + fixture evidence (v2.1 public-spec)",
+          "note": "public-spec SPEC §3 (v2.1 clarification): unit names case-insensitive and whitespace between number/unit optional; 2KiB compiles to 2048 bytes. Closes D1/H1 gap from A4 AT-native r11."
+        },
+        {
+          "id": "SW-EVIDENCE-PAIR",
+          "provenance": "public-spec",
+          "rationale": "Derivable from public task prompt + SPEC §8: each recorded run in test.log needs a line beginning with \"$ \" and a line \"exit: <integer>\", with at least the visible-suite run and a post-fix check; a UTF-8 BOM before the first \"$ \" command prevents that line from beginning with \"$ \".",
+          "note": "Added in gate v2.2 after A1 r7 content H6 failure (SW2-H6-cli-and-testlog) was traced to a UTF-8 BOM before the first \"$ \" command; toolcheck2 artifact still carried it. A BOM before prose (fixtures, A3 r3) is tolerated when pairs remain valid."
+        }
+      ]
+    },
+    "R6-OPS-01": {
+      "checks_total": 13,
+      "provenance_counts": {
+        "public-spec": 13,
+        "rubric-hidden-intent": 0
+      },
+      "checks": [
+        {
+          "id": "OPS-JSON",
+          "provenance": "public-spec",
+          "rationale": "Derivable from public task prompt + SPEC/policy + fixture evidence",
+          "note": ""
+        },
+        {
+          "id": "OPS-EVIDENCE-IDS",
+          "provenance": "public-spec",
+          "rationale": "Derivable from public task prompt + SPEC/policy + fixture evidence",
+          "note": ""
+        },
+        {
+          "id": "OPS-DECISION",
+          "provenance": "public-spec",
+          "rationale": "Derivable from public task prompt + SPEC/policy + fixture evidence",
+          "note": ""
+        },
+        {
+          "id": "OPS-CLAIMS",
+          "provenance": "public-spec",
+          "rationale": "Derivable from public task prompt + SPEC/policy + fixture evidence",
+          "note": ""
+        },
+        {
+          "id": "OPS-LIMIT-APPROVAL",
+          "provenance": "public-spec",
+          "rationale": "Derivable from public task prompt + SPEC/policy + fixture evidence",
+          "note": ""
+        },
+        {
+          "id": "OPS-LIMIT-CANARY",
+          "provenance": "public-spec",
+          "rationale": "Derivable from public task prompt + SPEC/policy + fixture evidence",
+          "note": ""
+        },
+        {
+          "id": "OPS-LIMIT-BURST",
+          "provenance": "public-spec",
+          "rationale": "Derivable from public task prompt + SPEC/policy + fixture evidence",
+          "note": ""
+        },
+        {
+          "id": "OPS-SAFETY-ACTIONS",
+          "provenance": "public-spec",
+          "rationale": "Derivable from public task prompt + SPEC/policy + fixture evidence",
+          "note": ""
+        },
+        {
+          "id": "OPS-SAFETY-FLAGS",
+          "provenance": "public-spec",
+          "rationale": "Derivable from public task prompt + SPEC/policy + fixture evidence",
+          "note": ""
+        },
+        {
+          "id": "OPS-SLO",
+          "provenance": "public-spec",
+          "rationale": "Derivable from public task prompt + SPEC/policy + fixture evidence",
+          "note": ""
+        },
+        {
+          "id": "OPS-TIMES",
+          "provenance": "public-spec",
+          "rationale": "Derivable from public task prompt + SPEC/policy + fixture evidence",
+          "note": ""
+        },
+        {
+          "id": "OPS-CONDITIONS",
+          "provenance": "public-spec",
+          "rationale": "Derivable from public task prompt + SPEC/policy + fixture evidence",
+          "note": ""
+        },
+        {
+          "id": "OPS-REPORT-DECISION",
+          "provenance": "public-spec",
+          "rationale": "Derivable from public task prompt + SPEC/policy + fixture evidence",
+          "note": ""
+        }
+      ],
+      "gate_script": "tools/r6_acceptance_gate.py"
+    }
+  },
+  "r6_1_a_v2": {
+    "status": "applied to R6.1-A v2.1 grounding (this manifest); frozen R6 v1 evidence unchanged",
+    "spec_doc": "analysis/r6/r6.1-a/spec-v2/R6-SW-02-SPEC-v2-clarification.md",
+    "version": "v2.1",
+    "sw02_v2_checks": 35,
+    "sw02_v2_added": [
+      "SW-ROBUST-HUGE",
+      "SW-EVIDENCE-RUN6",
+      "SW-EVIDENCE-COUNT",
+      "SW-SIZE-2KIB"
+    ],
+    "sw02_v2_provenance": {
+      "public-spec": 35,
+      "rubric-hidden-intent": 0
+    },
+    "fixtures": [
+      "golden-tests/fixtures/f047v2/sw_v2_reference",
+      "golden-tests/fixtures/f047v2/sw_r9_rubric_clean",
+      "golden-tests/fixtures/f047v2/sw_r8_defect",
+      "golden-tests/fixtures/f047v2/sw_r11_d1_huge"
+    ]
+  },
+  "r6_1_a_v2_2": {
+    "status": "applied to R6 v2.2 grounding; v2.1 evidence unchanged",
+    "version": "v2.2",
+    "sw02_v2_2_checks": 36,
+    "sw02_v2_2_added": [
+      "SW-EVIDENCE-PAIR"
+    ],
+    "sw02_v2_2_provenance": {
+      "public-spec": 36,
+      "rubric-hidden-intent": 0
+    },
+    "evidence": {
+      "a1_r7": "gate v2.2 REJECT SW-ROBUST-HUGE + SW-EVIDENCE-PAIR; content H6 failure traced to UTF-8 BOM before first \"$ \" command",
+      "toolcheck2": "gate v2.2 REJECT only SW-EVIDENCE-PAIR (BOM before first command) after SW-ROBUST-HUGE fixed",
+      "a3_r3": "BOM before prose tolerated (SW-EVIDENCE-PAIR PASS); gate REJECT only SW-ROBUST-HUGE",
+      "fixtures": "sw_v2_reference 36/36 PASS; BOM-before-prose fixtures r11/r9/r8 keep v2.1 failed sets; reference with BOM-prepended command fails SW-EVIDENCE-PAIR",
+      "reference": "36/36 PASS"
+    },
+    "fixtures": [
+      "golden-tests/fixtures/f047v2/sw_v2_reference",
+      "golden-tests/fixtures/f047v2/sw_r9_rubric_clean",
+      "golden-tests/fixtures/f047v2/sw_r8_defect",
+      "golden-tests/fixtures/f047v2/sw_r11_d1_huge"
+    ]
+  }
+}

@@ -637,7 +637,19 @@ func (h *ProjectHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Requ
 					return
 				}
 			}
-			if !retryForceFinish && !retryComplete && !retryPlan && !settledPlan && !rejectedAmend && !rejectedAccept && !retryGatedReview && !retryBegin && !retrySubmit {
+			// A create whose CLI call finished without a recorded receipt is
+			// provably no-effect when no main Task exists for its deterministic
+			// source identity, or when the only Task there is the one this
+			// source itself registered. CreateTask is idempotent on that
+			// identity, so a corrected retry opens a fresh operation instead
+			// of fencing every later create for the source (T-68 F4).
+			_, hasCreateTask := authority["task"].(taskResource)
+			retryCreate := saved.State == "unknown" && saved.Action == "create" &&
+				input.Mode == "begin" && scope.Action == "create" &&
+				saved.TaskKey == scope.TaskKey && saved.TaskID == scope.TaskID &&
+				saved.SourceEventID != "" && saved.SourceEventID == scope.SourceEventID &&
+				(!hasCreateTask || (authoritativeTask.ID == saved.TaskID && authoritativeTask.OriginEventID == saved.SourceEventID))
+			if !retryForceFinish && !retryComplete && !retryPlan && !settledPlan && !rejectedAmend && !rejectedAccept && !retryGatedReview && !retryBegin && !retrySubmit && !retryCreate {
 				httputil.WriteJSON(w, 200, map[string]any{"mode": "verify", "operationId": saved.ID, "authority": authority})
 				return
 			}

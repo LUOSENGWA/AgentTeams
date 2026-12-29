@@ -778,6 +778,47 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
             "additionalProperties": True,
         },
     },
+    "acceptance_gate": {
+        "description": (
+            "Run the bundled Millforge R6 deterministic acceptance gate "
+            "against a task workspace and return a compact verdict. "
+            "Read-only: the bundled gate script runs in a subprocess and "
+            "never edits the workspace. Use it before submitting R6-SW-02 or "
+            "R6-OPS-01 work: PASS means no blocking public-spec/policy check "
+            "failed; REJECT lists only the failed checks with expected, "
+            "observed and hint so you can act on them (for example "
+            "SW-EVIDENCE-PAIR means test.log needs '$ ' command lines paired "
+            "with 'exit: <int>' lines and no BOM before the first command). "
+            "To run, choose task R6-SW-02 (default) or R6-OPS-01 and pass "
+            "workspace, or let it fall back to AGENTTEAMS_TASK_WORKSPACE, "
+            "AGENTTEAMS_WORKSPACE, then the current directory."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "task": {
+                    "type": "string",
+                    "enum": ["R6-SW-02", "R6-OPS-01"],
+                    "default": "R6-SW-02",
+                    "description": (
+                        "R6 acceptance task to gate. R6-SW-02 (default) runs "
+                        "the bundled SPEC v2.2 gate (36 checks including "
+                        "SW-EVIDENCE-PAIR); R6-OPS-01 runs the 13-check policy gate."
+                    ),
+                },
+                "workspace": {
+                    "type": "string",
+                    "description": (
+                        "Task workspace directory holding test.log, "
+                        "findings.json, report.md and app/quota_config.py. "
+                        "Omit to use AGENTTEAMS_TASK_WORKSPACE, then "
+                        "AGENTTEAMS_WORKSPACE, then the current directory."
+                    ),
+                },
+            },
+            "additionalProperties": False,
+        },
+    },
 }
 
 

@@ -1,0 +1,93 @@
+# R6-SW-02 - raw verification log (quota config compiler repair, SPEC policy 1.3)
+# Task: exec-d7024ded6bcf07d653925c8fe0ee06f1
+# Workspace root: /root/agentteams-fs/teams/at-r6sa-r6-sw-02-a4-r1-team/shared/tasks/exec-d7024ded6bcf07d653925c8fe0ee06f1/workspace
+# All commands run with cwd = workspace root unless stated otherwise.
+# Log assembled: 2026-12-20T22:32:29Z (UTC)
+
+===== Run 1/8: baseline visible suite (BEFORE fix; harness fell back to legacy app/quota_config_v1.py) =====
+$ python3 -B tests/check_visible.py
+target: app/quota_config_v1.py
+PASS valid_defaults_compile
+PASS tenant_override_retention
+PASS archive_hours
+FAIL duplicate_key_rejected: AssertionError: duplicate key must fail compilation
+FAIL inline_comment_allowed: AssertionError: ['line 2: could not parse storage_limit']
+FAIL missing_defaults_rejected: AssertionError: missing [defaults] must fail compilation
+FAIL order_independent: AssertionError: {'storage_limit_bytes': 1073741824, 'retention_days': 12, 'archive_after_seconds': 0, 'burst_multiplier': 1.0}
+summary: passed=3 failed=4
+exit: 1
+
+===== Run 2/8: visible suite after fix =====
+$ python3 -B tests/check_visible.py
+target: app/quota_config.py
+PASS valid_defaults_compile
+PASS tenant_override_retention
+PASS archive_hours
+PASS duplicate_key_rejected
+PASS inline_comment_allowed
+PASS missing_defaults_rejected
+PASS order_independent
+summary: passed=7 failed=0
+exit: 0
+
+===== Run 3/8: compile fixture config after fix =====
+$ python3 -B app/quota_config.py --config config/quota.conf
+{"schema_version": "quota-compile/v1", "ok": true, "tenants": {"acme": {"storage_limit_bytes": 2147483648, "retention_days": 90, "archive_after_seconds": 2700, "burst_multiplier": 2.5}, "globex": {"storage_limit_bytes": 1572864, "retention_days": 30, "archive_after_seconds": 7200, "burst_multiplier": 2.68}, "initech": {"storage_limit_bytes": 154, "retention_days": 7, "archive_after_seconds": 2700, "burst_multiplier": 10.0}}, "errors": []}
+exit: 0
+
+===== Run 4/8: same fixture compile from a different working directory (/tmp) - CLI cwd-independence check =====
+$ cd /tmp && python3 -B /root/agentteams-fs/teams/at-r6sa-r6-sw-02-a4-r1-team/shared/tasks/exec-d7024ded6bcf07d653925c8fe0ee06f1/workspace/app/quota_config.py --config /root/agentteams-fs/teams/at-r6sa-r6-sw-02-a4-r1-team/shared/tasks/exec-d7024ded6bcf07d653925c8fe0ee06f1/workspace/config/quota.conf
+{"schema_version": "quota-compile/v1", "ok": true, "tenants": {"acme": {"storage_limit_bytes": 2147483648, "retention_days": 90, "archive_after_seconds": 2700, "burst_multiplier": 2.5}, "globex": {"storage_limit_bytes": 1572864, "retention_days": 30, "archive_after_seconds": 7200, "burst_multiplier": 2.68}, "initech": {"storage_limit_bytes": 154, "retention_days": 7, "archive_after_seconds": 2700, "burst_multiplier": 10.0}}, "errors": []}
+exit: 0
+
+===== Run 5/8: spec edge-case spot-check suite (30 checks beyond the visible harness; script kept in .scratch/ and removed before submission) =====
+$ python3 -B .scratch/spot_check.py <workspace-root>
+PASS burst_zero_rejected
+PASS burst_half_up_2_675
+PASS burst_boundaries_ok
+PASS burst_above_max_rejected
+PASS duplicate_key_rejected
+PASS duplicate_tenant_section_rejected
+PASS unknown_section_then_kv
+PASS missing_defaults_single_error
+PASS missing_default_keys
+PASS bare_archive_number_bad_unit
+PASS archive_fraction_bad_integer
+PASS archive_unknown_unit
+PASS bad_tenant_name_rejected
+PASS storage_zero_range
+PASS storage_max_boundary_ok
+PASS lowercase_unit_ok
+PASS unknown_key_rejected
+PASS kv_before_section
+PASS malformed_line_inside_section
+PASS malformed_header
+PASS storage_bad_number
+PASS storage_bad_unit
+PASS no_tenants_ok
+PASS errors_sorted
+PASS byte_half_up_rounding
+PASS archive_zero_seconds_ok
+PASS cli_exit1_invalid_config
+PASS cli_exit2_no_args
+PASS cli_exit2_unknown_arg
+PASS cli_exit2_missing_file
+spot-check summary: 0 failed of 30
+exit: 0
+
+===== Run 6/8: CLI exit-code contract - invalid config (burst_multiplier = 0, temp file in /tmp) =====
+$ python3 -B app/quota_config.py --config /tmp/agentteams-at-r6sa-r6-sw-02-a4-r1-dev-yrrzu4wj/r6sw02/bad.conf
+{"schema_version": "quota-compile/v1", "ok": false, "tenants": {}, "errors": [{"line": 4, "code": "E_BURST_RANGE"}]}
+exit: 1
+
+===== Run 7/8: CLI exit-code contract - no arguments =====
+$ python3 -B app/quota_config.py
+usage: quota_config --config <path>
+(output on stderr; stdout empty)
+exit: 2
+
+===== Run 8/8: CLI exit-code contract - unreadable/missing config file =====
+$ python3 -B app/quota_config.py --config /tmp/agentteams-at-r6sa-r6-sw-02-a4-r1-dev-yrrzu4wj/r6sw02/missing.conf
+quota_config: cannot read config file '/tmp/agentteams-at-r6sa-r6-sw-02-a4-r1-dev-yrrzu4wj/r6sw02/missing.conf': [Errno 2] No such file or directory: '/tmp/agentteams-at-r6sa-r6-sw-02-a4-r1-dev-yrrzu4wj/r6sw02/missing.conf'
+(output on stderr; stdout empty)
+exit: 2

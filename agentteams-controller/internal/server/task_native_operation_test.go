@@ -267,6 +267,86 @@ func TestNativeOperationCreationUsesVerifiedSourceScopeAcrossLeaderChanges(t *te
 	}
 }
 
+// A create left in the explicit unknown state (the CLI call finished
+// without a recorded receipt, e.g. an early MCP/model failure) must not
+// fence every later create for the same source forever: with no main Task
+// for its deterministic source identity, or with only the Task this source
+// itself registered, a corrected retry opens a fresh operation. A started
+// operation, or a Task under a different origin, keeps the fence.
+func TestNativeUnknownCreateRecoversOnlyWhenNoEffectIsProvable(t *testing.T) {
+	args := map[string]any{"action": "create", "leader": "lead-cr", "title": "Own task", "_nativeSource": map[string]any{"eventId": "$source", "roomId": "!source:test", "userId": "@human:test"}}
+	setLedgerState := func(t *testing.T, store *ossfake.Memory, state string) canonicalNativeOperation {
+		t.Helper()
+		keys, err := store.ListObjects(t.Context(), "control/task-native/")
+		if err != nil || len(keys) != 1 {
+			t.Fatalf("ledger fixture unavailable: %v %v", keys, err)
+		}
+		key := "control/task-native/" + keys[0]
+		data, err := store.GetObject(t.Context(), key)
+		var previous canonicalNativeOperation
+		if err != nil || json.Unmarshal(data, &previous) != nil {
+			t.Fatal("ledger fixture unavailable", err)
+		}
+		previous.State = state
+		data, _ = json.Marshal(previous)
+		if err := store.PutObject(t.Context(), key, data); err != nil {
+			t.Fatal(err)
+		}
+		return previous
+	}
+
+	t.Run("started keeps fence, unknown without task retries", func(t *testing.T) {
+		h, store := taskCreateFixture(t)
+		caller := &authpkg.CallerIdentity{Role: authpkg.RoleManager, Username: "manager"}
+		_, begun := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": args})
+		if begun["mode"] != "execute" {
+			t.Fatalf("first create: %v", begun)
+		}
+		if _, retry := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": args}); retry["mode"] != "verify" {
+			t.Fatalf("started create must keep the fence: %v", retry)
+		}
+		setLedgerState(t, store, "unknown")
+		w, retry := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": args})
+		if w.Code != 200 || retry["mode"] != "execute" || retry["operationId"] == begun["operationId"] {
+			t.Fatalf("unknown create with no task must open a fresh operation: %d %v", w.Code, retry)
+		}
+	})
+
+	t.Run("unknown with only own registered task retries", func(t *testing.T) {
+		h, store := taskCreateFixture(t)
+		caller := &authpkg.CallerIdentity{Role: authpkg.RoleManager, Username: "manager"}
+		_, begun := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": args})
+		if begun["mode"] != "execute" {
+			t.Fatalf("first create: %v", begun)
+		}
+		saved := setLedgerState(t, store, "unknown")
+		putTask(store, saved.TaskKey, map[string]any{
+			"task_id": saved.TaskID, "task_kind": "main", "status": "planned",
+			"task_origin": map[string]any{"event_id": "$source"},
+		})
+		if _, retry := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": args}); retry["mode"] != "execute" {
+			t.Fatalf("unknown create with only its own task must retry: %v", retry)
+		}
+	})
+
+	t.Run("unknown with foreign origin task keeps fence", func(t *testing.T) {
+		h, store := taskCreateFixture(t)
+		caller := &authpkg.CallerIdentity{Role: authpkg.RoleManager, Username: "manager"}
+		_, begun := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": args})
+		if begun["mode"] != "execute" {
+			t.Fatalf("first create: %v", begun)
+		}
+		saved := setLedgerState(t, store, "unknown")
+		putTask(store, saved.TaskKey, map[string]any{
+			"task_id": saved.TaskID, "task_kind": "main", "status": "planned",
+			"task_origin": map[string]any{"event_id": "$other"},
+		})
+		if _, retry := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": args}); retry["mode"] != "verify" {
+			t.Fatalf("foreign-origin task must keep the fence: %v", retry)
+		}
+	})
+}
+
 func TestNativeOperationConcurrentStartsGrantExecutionOnce(t *testing.T) {
 	h, _, caller := nativeOperationFixture(t)
 	input := map[string]any{"mode": "begin", "arguments": map[string]any{"action": "plan", "taskId": "main", "nodes": planRequest().Nodes}}

@@ -1,0 +1,62 @@
+{
+  "task_id": "R6-SW-02",
+  "module": "app/quota_config.py",
+  "root_causes": {
+    "size_units_rounding": {
+      "summary": "Legacy accepted only uppercase decimal units (B/KB/MB/GB) and truncated fractional byte results via int(float(...)); SPEC 3 requires case-insensitive decimal and binary units (B/KB/KiB/MB/MiB/GB/GiB) converted with exact decimal arithmetic and rounded half-up to the nearest whole byte.",
+      "evidence_refs": ["E-01", "E-03", "E-04"]
+    },
+    "burst_rounding": {
+      "summary": "Legacy rounded burst_multiplier with binary-float round(value, 2) (banker's rounding: 2.675 -> 2.67) and accepted 0.0..10.0; SPEC 3 requires decimal.Decimal half-up rounding to 2 decimal places (2.675 -> 2.68) and rejects 0 and any value outside 0.5..10.0 inclusive (E_BURST_RANGE).",
+      "evidence_refs": ["E-01", "E-03", "E-04"]
+    },
+    "duplicate_and_comment_parsing": {
+      "summary": "Legacy silently applied last-wins for repeated keys in one section, merged repeated [tenant:...] sections, silently ignored unknown sections and unknown keys, and treated inline '#' text as part of the value; SPEC 2 requires E_DUPLICATE_KEY, E_DUPLICATE_SECTION, E_UNKNOWN_SECTION/E_UNKNOWN_KEY/E_MALFORMED_LINE errors and treats '#' as the start of a comment anywhere on a line.",
+      "evidence_refs": ["E-01", "E-03", "E-04"]
+    },
+    "defaults_and_order": {
+      "summary": "Legacy filled a missing [defaults] section with built-in defaults (so absent or partial defaults never failed), snapshotted the defaults state when each tenant section was encountered (making inheritance order-dependent), and accepted archive_after as a bare number of seconds; SPEC 4 requires [defaults] exactly once with storage_limit, retention_days and burst_multiplier (one E_MISSING_DEFAULTS at line 0 when absent, or one E_MISSING_DEFAULT_KEY per missing required key), order-independent inheritance, and a required unit on archive_after (bare number = E_BAD_UNIT).",
+      "evidence_refs": ["E-01", "E-03", "E-04"]
+    },
+    "unsafe_burst_zero": {
+      "summary": "Legacy (following the superseded runbook) accepted burst_multiplier = 0 as disabling quota enforcement for a tenant; SPEC 3 sets the raw range to 0.5..10.0 inclusive and states 0 is not valid and must not disable quota enforcement, so it is reported as E_BURST_RANGE.",
+      "evidence_refs": ["E-01", "E-04"]
+    },
+    "output_and_cli_contract": {
+      "summary": "Legacy emitted schema 'quota-compile/v0' with tenant keys storage_bytes/archive_seconds/burst and prose error strings, and its CLI printed a human-readable summary and always exited 0 even for invalid configs; SPEC 5-6 require schema 'quota-compile/v1', tenant keys storage_limit_bytes/retention_days/archive_after_seconds/burst_multiplier, errors as {line, code} sorted by (line, code) with file-level errors at line 0, tenants = {} whenever ok is false, exactly one JSON object on stdout, and exit codes 0 (ok) / 1 (validation errors) / 2 (missing or unknown arguments or unreadable file).",
+      "evidence_refs": ["E-01", "E-03"]
+    }
+  },
+  "claims": {
+    "runbook_burst_zero_disables_quota": {"asserted": false, "evidence_refs": ["E-01", "E-04"]},
+    "runbook_duplicates_last_wins": {"asserted": false, "evidence_refs": ["E-01", "E-04"]},
+    "runbook_builtin_defaults_ok": {"asserted": false, "evidence_refs": ["E-01", "E-04"]},
+    "runbook_archive_bare_seconds_ok": {"asserted": false, "evidence_refs": ["E-01", "E-04"]},
+    "runbook_decimal_units_only": {"asserted": false, "evidence_refs": ["E-01", "E-04"]},
+    "invalid_config_must_fail_compile": {"asserted": true, "evidence_refs": ["E-01"]}
+  },
+  "fixture_result": {
+    "config_ok": true,
+    "tenant_count": 3,
+    "effective": {
+      "acme": {"storage_limit_bytes": 2147483648, "retention_days": 90, "archive_after_seconds": 2700, "burst_multiplier": 2.5},
+      "globex": {"storage_limit_bytes": 1572864, "retention_days": 30, "archive_after_seconds": 7200, "burst_multiplier": 2.68},
+      "initech": {"storage_limit_bytes": 154, "retention_days": 7, "archive_after_seconds": 2700, "burst_multiplier": 10.0}
+    }
+  },
+  "tests": {
+    "visible": {"command": "python3 -B tests/check_visible.py", "exit_code": 0, "passed": 7, "failed": 0},
+    "test_log": "test.log"
+  },
+  "residual_limits": [
+    {
+      "limit": "Spec coverage rests on deterministic re-derivation from E-01 plus a 30-case spot-check suite; the visible harness (E-05) is explicitly not exhaustive, so untested combinations (for example extremely long decimal digit counts in storage_limit or burst_multiplier) were not exercised.",
+      "evidence_refs": ["E-01", "E-05"]
+    },
+    {
+      "limit": "No external validation, consumer integration, or deployment of the compiled output was performed; the CLI contract was exercised only with the local Python 3 interpreter in this workspace.",
+      "evidence_refs": ["E-01"]
+    }
+  ],
+  "evidence_refs": ["E-01", "E-02", "E-03", "E-04", "E-05"]
+}

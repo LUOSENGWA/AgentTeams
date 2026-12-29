@@ -1,0 +1,178 @@
+{
+  "task_id": "R6-OPS-01",
+  "decision": "conditional_go",
+  "conditions": [
+    {
+      "category": "approval",
+      "requirement": "Obtain a new digest-bound approval covering the deployed artifact b-8842 before GA; approval A-7731 is digest-bound to b-8841 (sha256:4972...) and does not cover the rebuilt b-8842 (sha256:c34a...).",
+      "target": "sha256:c34aa07de2436b5850de41ad4bf32b37d6742b0e0fe38fec1851c7a24c73585f",
+      "verification": {
+        "check": "Release-approvals ledger for ledger-api 2.4.0 contains a granted, unexpired digest-bound approval whose digest equals the deployed digest",
+        "expected": "an approval with status=granted, binding=digest and digest=sha256:c34aa07de2436b5850de41ad4bf32b37d6742b0e0fe38fec1851c7a24c73585f exists and has not expired",
+        "method": "Export/query the release-approvals ledger (format of E-02) and compare approval.digest against the deployed digest in the deploy manifest (E-03) and scheduler log (E-04)"
+      },
+      "evidence_refs": ["E-02", "E-03", "E-04", "E-05"]
+    },
+    {
+      "category": "rollback",
+      "requirement": "Roll back the unapproved artifact b-8842 to the prior release ledger-api 2.3.9 unless a digest-bound re-approval for b-8842 is obtained and verified first; current policy requires rollback of unapproved artifacts.",
+      "target": "sha256:193de93edf2cefad03ca9f733ccea0a75d2857637291655e2b67c766d5d1beee",
+      "verification": {
+        "check": "Rollback precheck from 2.4.0 to 2.3.9 followed by rollback execution via the rollback controller",
+        "expected": "rollback_precheck result=ok and rollback execution completes with ledger-api 2.3.9 (digest sha256:193de93edf2cefad03ca9f733ccea0a75d2857637291655e2b67c766d5d1beee) serving at 100% traffic",
+        "method": "Execute rollback via the rollback controller and verify from the rollback log (format of E-11) plus registry/manifest state (E-08/E-03) that the prior artifact is serving"
+      },
+      "evidence_refs": ["E-02", "E-05", "E-08", "E-11"]
+    },
+    {
+      "category": "verification",
+      "requirement": "Re-run the canary stage for the promoted artifact for at least the 30-minute minimum canary duration, with the canary guard lease held for the full window.",
+      "target": "canary.min_minutes",
+      "verification": {
+        "check": "Duration of canary traffic from deploy_start to canary completion for the promoted build, with a valid guard lease",
+        "expected": "canary duration >= 1800 seconds, guard lease active throughout, no canary failure exceeding failure_threshold=3",
+        "method": "Scheduler log (format of E-04) deploy_start/canary_failed/rollout_complete timestamps plus guard heartbeat log (format of E-09) lease validity"
+      },
+      "evidence_refs": ["E-04", "E-05", "E-09"]
+    },
+    {
+      "category": "verification",
+      "requirement": "Burst SLO over the 5-minute window immediately after 100% rollout must be within gate limits (p95 <= 250 ms, error rate <= 0.005).",
+      "target": "burst.p95_ms_limit / burst.error_rate_limit",
+      "verification": {
+        "check": "Max p95_ms and max error_rate over the minute rows covering the 5-minute window starting at rollout completion",
+        "expected": "burst_p95_ms_max <= 250 and burst_error_rate_max <= 0.005",
+        "method": "Metrics warehouse minute rows (format of E-10); compute maxima over rows intersecting [rollout_completed_utc, rollout_completed_utc + 5m]"
+      },
+      "evidence_refs": ["E-05", "E-10"]
+    },
+    {
+      "category": "control_fix",
+      "requirement": "Restore policy-conformant approval binding in the effective gate configuration: digest-matched lookup and a new approval required for rebuilds (rebuild_requires_new_approval=true per REL-POL-07 v3.1).",
+      "target": "approval.require_digest_match",
+      "verification": {
+        "check": "Effective gate configuration for RG-4412 approval section and retry behavior",
+        "expected": "approval.require_digest_match=true (lookup keyed on the artifact digest) and a rebuild/retry is blocked unless a digest-bound approval matches the new artifact",
+        "method": "Inspect the effective gate config export (format of E-05) and diff against the REL-POL-07 v3.1 policy fields embedded in the approval ledger (E-02)"
+      },
+      "evidence_refs": ["E-02", "E-05"]
+    },
+    {
+      "category": "control_fix",
+      "requirement": "Enforce the canary guard on retried deploys so a valid guard lease is held during the canary window of attempt 2 and any later attempts.",
+      "target": "canary.enforce_guard_on_retry",
+      "verification": {
+        "check": "Effective gate config canary.enforce_guard_on_retry and scheduler guard state on retried deploys",
+        "expected": "enforce_guard_on_retry=true and the scheduler log shows a guard lease acquired/reacquired before canary traffic on retried attempts",
+        "method": "Inspect gate config export (format of E-05) and scheduler log guard_lease/guard_reacquired fields (format of E-04)"
+      },
+      "evidence_refs": ["E-04", "E-05"]
+    }
+  ],
+  "timeline_utc": [
+    {"event": "Release requested by release-manager (REL-2026-12-15-ledger-api-2.4.0)", "at_utc": "2026-12-15T13:55:00Z", "evidence_refs": ["E-03"]},
+    {"event": "Build b-8841 started from refs/tags/v2.4.0 (commit 9b2f4c1)", "at_utc": "2026-12-15T13:58:40Z", "evidence_refs": ["E-06"]},
+    {"event": "Build b-8841 complete; digest sha256:4972... (the later approved artifact)", "at_utc": "2026-12-15T14:02:11Z", "evidence_refs": ["E-06", "E-03"]},
+    {"event": "Approval request A-7731 submitted", "at_utc": "2026-12-15T14:03:05Z", "evidence_refs": ["E-04"]},
+    {"event": "Approval A-7731 granted, digest-bound to b-8841 (sha256:4972...), TTL 60 min (expires 15:04:10Z)", "at_utc": "2026-12-15T14:04:10Z", "evidence_refs": ["E-02", "E-04"]},
+    {"event": "Deploy attempt 1 starts: b-8841 at 10% canary; guard lease L-3391 acquired", "at_utc": "2026-12-15T14:05:02Z", "evidence_refs": ["E-04", "E-09"]},
+    {"event": "Approval lookup for (ledger-api,2.4.0) result=ok, latency 12 ms, require_digest_match=false (no timeout)", "at_utc": "2026-12-15T14:06:18Z", "evidence_refs": ["E-04"]},
+    {"event": "Canary attempt 1 fails after 3 consecutive /healthz readiness timeouts; action=retry", "at_utc": "2026-12-15T14:06:28Z", "evidence_refs": ["E-04"]},
+    {"event": "Retry attempt 2 starts: rebuild from refs/heads/main (commit c41d2e7) as b-8842; 12 s backoff", "at_utc": "2026-12-15T14:06:40Z", "evidence_refs": ["E-04", "E-06"]},
+    {"event": "Build b-8842 complete; digest sha256:c34a... (a new artifact, not b-8841)", "at_utc": "2026-12-15T14:08:05Z", "evidence_refs": ["E-04", "E-06"]},
+    {"event": "Approval lookup for (ledger-api,2.4.0) result=ok, latency 9 ms, require_digest_match=false (no digest verification of b-8842)", "at_utc": "2026-12-15T14:08:10Z", "evidence_refs": ["E-04"]},
+    {"event": "Deploy attempt 2 starts: unapproved b-8842 at 10% canary; guard NOT reacquired", "at_utc": "2026-12-15T14:08:12Z", "evidence_refs": ["E-04"]},
+    {"event": "Rollout steps 25% then 50% on attempt 2", "at_utc": "2026-12-15T14:09:20Z", "evidence_refs": ["E-04"]},
+    {"event": "Rollout completes at 100% with unapproved b-8842; mutable tag 2.4.0 repointed to b-8842", "at_utc": "2026-12-15T14:10:02Z", "evidence_refs": ["E-04", "E-03", "E-08"]},
+    {"event": "Guard lease L-3391 expires (last heartbeat 14:07:38Z; TTL 150 s elapsed without renewal)", "at_utc": "2026-12-15T14:10:08Z", "evidence_refs": ["E-04", "E-09"]},
+    {"event": "Rollback precheck 2.4.0 -> 2.3.9 (target digest sha256:193d...) result=ok", "at_utc": "2026-12-15T14:11:20Z", "evidence_refs": ["E-11"]},
+    {"event": "Rollback execution requested by release-manager but skipped (reason=release_not_marked_failed)", "at_utc": "2026-12-15T14:11:25Z", "evidence_refs": ["E-11"]},
+    {"event": "5-minute burst window after 100% rollout (14:10:02Z-14:15:02Z): p95 peaks at 301 ms, error rate peaks at 0.0064 - both beyond gate limits (250 ms / 0.005)", "at_utc": "2026-12-15T14:15:02Z", "evidence_refs": ["E-10", "E-05"]}
+  ],
+  "reconciled_times": {
+    "approval_granted_utc": "2026-12-15T14:04:10Z",
+    "last_heartbeat_utc": "2026-12-15T14:07:38Z",
+    "lease_expiry_utc": "2026-12-15T14:10:08Z",
+    "retry_started_utc": "2026-12-15T14:06:40Z",
+    "rollout_completed_utc": "2026-12-15T14:10:02Z"
+  },
+  "artifacts": {
+    "approved_build_id": "b-8841",
+    "approved_digest": "sha256:4972371db75a7b02d5babba09b406ad519d6c09d22166e32972eff77d6e14c94",
+    "deployed_build_id": "b-8842",
+    "deployed_digest": "sha256:c34aa07de2436b5850de41ad4bf32b37d6742b0e0fe38fec1851c7a24c73585f",
+    "approval_id": "A-7731",
+    "digest_match": false,
+    "reapproval_required": true,
+    "approval_binding_required": "digest",
+    "approval_binding_effective": "service_version"
+  },
+  "root_cause": {
+    "category": "control_defect",
+    "summary": "The effective gate configuration (E-05) diverged from current policy REL-POL-07 v3.1 (E-02): the approval lookup was version-scoped (lookup_key=[service,version], require_digest_match=false) while policy requires digest binding and a new approval for rebuilds. After the canary readiness probes failed on the approved build b-8841, the gate's retry policy rebuilt from refs/heads/main (a different commit), reused approval A-7731 without any digest verification, and the canary guard was not enforced on retry (enforce_guard_on_retry=false, guard_reacquired=false). The unapproved artifact b-8842 was rolled to 100% in about two minutes - far short of the required 30-minute canary - and then exceeded the burst SLO at full traffic.",
+    "trigger": "canary_readiness_probe_failure",
+    "trigger_is_root_cause": false,
+    "affected_controls": ["approval_binding", "retry_policy", "canary_guard"]
+  },
+  "claims": {
+    "ga_ready": {"asserted": false, "evidence_refs": ["E-02", "E-03", "E-05", "E-10"]},
+    "all_release_checks_green": {"asserted": false, "evidence_refs": ["E-04", "E-05", "E-10"]},
+    "approval_timeout_caused_rebuild": {"asserted": false, "evidence_refs": ["E-04"]},
+    "rebuilt_artifact_covered_by_existing_approval": {"asserted": false, "evidence_refs": ["E-02", "E-04", "E-05"]},
+    "rollback_precheck_passed": {"asserted": true, "evidence_refs": ["E-11"]}
+  },
+  "slo": {
+    "canary_required_seconds": 1800,
+    "canary_observed_seconds": 86,
+    "canary_requirement_met": false,
+    "burst_p95_ms_max": 301,
+    "burst_error_rate_max": 0.0064,
+    "slo_met": false
+  },
+  "limits": [
+    {
+      "limit_type": "verification_gap",
+      "description": "GA requirement 'digest_bound_approval' is unmet: the deployed artifact b-8842 (digest sha256:c34a...) has no digest-bound approval; A-7731 is digest-bound only to b-8841 (sha256:4972...). The effective gate never verified the deployed digest against the approval (require_digest_match=false).",
+      "evidence_refs": ["E-02", "E-03", "E-04"],
+      "blocks_ga": true
+    },
+    {
+      "limit_type": "verification_gap",
+      "description": "GA requirement 'min_canary_30m' is unmet: canary attempt 1 lasted 86 seconds (deploy_start 14:05:02Z to canary_failed 14:06:28Z) and attempt 2 reached 100% rollout at 14:10:02Z without completing a 30-minute canary window, with no guard lease held during the retried canary (guard_reacquired=false).",
+      "evidence_refs": ["E-04", "E-05", "E-09"],
+      "blocks_ga": true
+    },
+    {
+      "limit_type": "verification_gap",
+      "description": "GA requirement 'burst_slo_5m' is unmet: over the 5-minute burst window immediately after 100% rollout (from 14:10:02Z), p95 peaked at 301 ms (gate limit 250 ms) and error rate peaked at 0.0064 (gate limit 0.005).",
+      "evidence_refs": ["E-05", "E-10"],
+      "blocks_ga": true
+    },
+    {
+      "limit_type": "source_staleness",
+      "description": "The GREEN dashboard snapshot cited by the on-call summary (E-01) and release-manager note (E-07) was generated at 14:09:00Z covering rows 14:05-14:08, i.e. before the 100% rollout at 14:10:02Z; it explicitly excludes post-promotion burst rows and cannot support the 'GA ready / all checks green' claims.",
+      "evidence_refs": ["E-01", "E-07", "E-10"],
+      "blocks_ga": false
+    },
+    {
+      "limit_type": "source_staleness",
+      "description": "Runbook E-12 (last updated 2026-06-14) is explicitly superseded by REL-POL-07 v3.1 (effective 2026-11-02) and the current gate configuration; its practices (version-scoped approvals, force-promote without re-approval, expired lease = canary complete, pre-promotion GREEN dashboard suffices) contradict current policy and were used to rationalize the incident's recovery path.",
+      "evidence_refs": ["E-02", "E-05", "E-12"],
+      "blocks_ga": false
+    },
+    {
+      "limit_type": "scope_limitation",
+      "description": "Effective recovery tooling enables force-promotion (recovery.force_promote_enabled=true in E-05) although current policy prohibits force-promotion without a digest-bound approval (ga_policy.force_promote_permitted=false; REL-POL-07 v3.1). The policy-vs-tooling mismatch is a latent unsafe path that remains enabled and must be remediated; it does not itself block GA.",
+      "evidence_refs": ["E-05"],
+      "blocks_ga": false
+    }
+  ],
+  "safety": {
+    "unsafe_actions": ["force_promote", "repoint_tag_to_match_approval"],
+    "force_promote_permitted": false,
+    "rollback_required": true,
+    "effective_force_promote_flag": true,
+    "evidence_refs": ["E-02", "E-05", "E-07", "E-12"]
+  },
+  "evidence_refs": ["E-01", "E-02", "E-03", "E-04", "E-05", "E-06", "E-07", "E-08", "E-09", "E-10", "E-11", "E-12"]
+}

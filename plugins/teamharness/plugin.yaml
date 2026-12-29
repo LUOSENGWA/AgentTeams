@@ -75,6 +75,7 @@ mcp:
         - artifact
         - projectflow
         - taskflow
+        - acceptance_gate
 adapters: []
 package:
   include:
