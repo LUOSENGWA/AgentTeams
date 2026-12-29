@@ -949,7 +949,10 @@ func checkReopenApproval(ctx context.Context, tx *sql.Tx, taskID, approvalID str
 	}
 	switch a.Status {
 	case "approved":
-		if !roleSatisfies(ReopenRequiredRole, a.ResolvedRole) && !roleSatisfies(ReopenRequiredRole, a.RequiredRole) {
+		// Judge only the decider's resolved role: RequiredRole is the gate
+		// requirement itself (e.g. "reviewer"), so comparing it against
+		// itself would always pass and defeat this defense in depth.
+		if !roleSatisfies(ReopenRequiredRole, a.ResolvedRole) {
 			return ErrApprovalRejected
 		}
 		return nil

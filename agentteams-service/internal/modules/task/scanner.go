@@ -22,6 +22,10 @@ type ScanStats struct {
 	CheckpointsPruned int `json:"checkpoints_pruned"`
 	// ApprovalsExpired counts pending approvals rejected by timeout.
 	ApprovalsExpired int `json:"approvals_expired"`
+	// Reclaimed counts dispatching occurrences whose claim lease expired
+	// and were returned to pending for the next scheduler tick (restart
+	// recovery; G3b).
+	Reclaimed int `json:"reclaimed"`
 	// IdleTeams / IdleEscalations count the A4 idle judgement (13/30 §6).
 	IdleTeams       int `json:"idle_teams"`
 	IdleEscalations int `json:"idle_escalations"`
@@ -288,8 +292,39 @@ func (s *Scanner) scanDivergence(ctx context.Context, now time.Time, stats *Scan
 }
 
 func (s *Scanner) scanOccurrences(ctx context.Context, now time.Time, stats *ScanStats) error {
+	// Restart recovery (G3b): a dispatching occurrence whose claim lease
+	// expired (scheduler crashed between ClaimOccurrence and enqueueKick)
+	// returns to pending so the next Tick can claim it again, instead of
+	// waiting for the grace window and then stranding in wait_human. The
+	// CAS on lease_until keeps a live holder's claim untouched.
+	rows, err := s.Store.DB.QueryContext(ctx, `SELECT id FROM loop_occurrences WHERE status = 'dispatching' AND lease_until IS NOT NULL AND lease_until < ? LIMIT 200`, now)
+	if err != nil {
+		return fmt.Errorf("task: scan occurrence leases: %w", err)
+	}
+	var leased []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		leased = append(leased, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, id := range leased {
+		res, err := s.Store.DB.ExecContext(ctx, `UPDATE loop_occurrences SET status = 'pending', claimed_by_type = NULL, claimed_by_id = NULL, claimed_at = NULL, lease_until = NULL, updated_at = ? WHERE id = ? AND status = 'dispatching' AND lease_until IS NOT NULL AND lease_until < ?`, now, id, now)
+		if err != nil {
+			return fmt.Errorf("task: reclaim occurrence: %w", err)
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			stats.Reclaimed++
+		}
+	}
 	cutoff := now.Add(-s.OccurrenceGrace)
-	rows, err := s.Store.DB.QueryContext(ctx, `SELECT o.id, COALESCE(l.project_uid,'') FROM loop_occurrences o JOIN loops l ON l.id = o.loop_id WHERE o.status IN ('pending','dispatching') AND o.updated_at < ? LIMIT 200`, cutoff)
+	rows, err = s.Store.DB.QueryContext(ctx, `SELECT o.id, COALESCE(l.project_uid,'') FROM loop_occurrences o JOIN loops l ON l.id = o.loop_id WHERE o.status IN ('pending','dispatching') AND o.updated_at < ? LIMIT 200`, cutoff)
 	if err != nil {
 		return fmt.Errorf("task: scan occurrences: %w", err)
 	}

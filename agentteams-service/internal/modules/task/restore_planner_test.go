@@ -63,11 +63,19 @@ func cpStateJSON(t *testing.T, status, title string) []byte {
 }
 
 func approvalRow(id, subjectID, action, status, resolvedRole string) *sqlmock.Rows {
+	// Mirror RequestApproval: a reopen approval carries required_role
+	// "reviewer" (DefaultApprovalPolicy). Fixtures must carry it too, or
+	// checkReopenApproval's role check is exercised against an empty
+	// requirement instead of the production value.
+	requiredRole := ""
+	if action == "reopen" {
+		requiredRole = ReopenRequiredRole
+	}
 	return sqlmock.NewRows([]string{
 		"approval_id", "subject_type", "subject_id", "action", "requested_by_uid", "reason", "required_role", "quorum",
 		"approver_type", "status", "approver_uid", "comment", "decision", "resolved_role", "resolved_via", "resolved_actor",
 		"version", "expires_at", "decided_at", "created_at",
-	}).AddRow(id, "task", subjectID, action, "req-1", "", "", 1, "", status, "", "", "", resolvedRole, "", "", 1, nil, nil, plannerNow)
+	}).AddRow(id, "task", subjectID, action, "req-1", "", requiredRole, 1, "", status, "", "", "", resolvedRole, "", "", 1, nil, nil, plannerNow)
 }
 
 func expectTaskAndCheckpoint(mock sqlmock.Sqlmock, status string, version int64, cp []byte) {
