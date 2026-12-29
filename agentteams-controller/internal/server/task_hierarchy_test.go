@@ -26,7 +26,7 @@ func TestTaskHierarchyReplanAndProjection(t *testing.T) {
 	if err != nil || cleared[0].ParentTaskID != "" {
 		t.Fatalf("cannot clear parent: %+v %v", cleared, err)
 	}
-	response := (&ProjectHandler{}).buildWorkflow(&projectMeta{ProjectID: "p", Status: "active", Tasks: tasks}, "", false, time.Time{})
+	response := (&ProjectHandler{}).buildWorkflow(&projectMeta{ProjectID: "p", Status: "active", Tasks: tasks}, "", false, time.Time{}, nil)
 	if response.Nodes[1].ParentTaskID != "p-main" {
 		t.Fatalf("projection lost parent: %+v", response.Nodes)
 	}

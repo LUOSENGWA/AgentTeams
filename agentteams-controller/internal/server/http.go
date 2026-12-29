@@ -514,6 +514,12 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 
 	// --- Projects (workflow inspection; read from object storage) ---
 	projh := NewProjectHandler(deps.Client, deps.Namespace, deps.OSS, deps.MatrixClient)
+	// includeTasks DB fallback: when the TaskForge gateway is configured,
+	// tasks without a TaskMeta file are synthesized from service task
+	// rows. A nil gateway leaves the file-only behavior.
+	if deps.TaskForgeGateway != nil && deps.TaskForgeGateway.Client != nil {
+		projh.SetProjectTasksReader(deps.TaskForgeGateway.Client, deps.TaskForgeClaimsAudience)
+	}
 	projh.archives = archives
 	// Session handoff runtime caller (T-22): present only when the
 	// session plane is reachable; inert until a session binding and

@@ -31,6 +31,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/matrix"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskforge"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/workflow"
 	"github.com/google/uuid"
 	"k8s.io/utils/lru"
@@ -68,17 +69,28 @@ type TaskForgeReader interface {
 	GetProjectHistory(ctx context.Context, projectUID string) ([]byte, error)
 }
 
+// projectTasksDBReader serves the service-DB task rows for one project
+// (taskforge.Client.ListProjectTasks). It is the DB fallback for
+// readTasksDetail: tasks created after the R2/R3 cutover live only in the
+// service DB and have no shared/tasks/{id}/meta.json. Nil disables the
+// fallback and keeps the file-only behavior.
+type projectTasksDBReader interface {
+	ListProjectTasks(ctx context.Context, cl taskforge.Claims, projectUID string) ([]byte, error)
+}
+
 type ProjectHandler struct {
-	archives            *TaskRoomArchiveHandler
-	client              client.Client
-	configReader        client.Reader
-	namespace           string
-	oss                 oss.StorageClient
-	matrix              matrix.Client // for intervention notifications; nil to skip
-	taskAssigned        func()        // local queue hint after a durable assignment commit
-	recovery            *TaskRecoveryHandler
-	coordination        *CoordinationHandler
-	runFailures         *lru.Cache
+	archives           *TaskRoomArchiveHandler
+	client             client.Client
+	configReader       client.Reader
+	namespace          string
+	oss                oss.StorageClient
+	matrix             matrix.Client // for intervention notifications; nil to skip
+	projectTasksReader projectTasksDBReader
+	claimsAudience     string // taskforge claims audience for the DB fallback
+	taskAssigned       func() // local queue hint after a durable assignment commit
+	recovery           *TaskRecoveryHandler
+	coordination       *CoordinationHandler
+	runFailures        *lru.Cache
 
 	// handoffRuntime runs the session handoff orchestrator after a
 	// durable main-task completion. nil disables the trigger.
@@ -101,6 +113,14 @@ func NewProjectHandler(c client.Client, namespace string, o oss.StorageClient, m
 		h.matrix = m[0]
 	}
 	return h
+}
+
+// SetProjectTasksReader enables the service-DB fallback for includeTasks
+// tasks_detail (see projectTasksDBReader). A nil reader keeps the
+// file-only behavior.
+func (h *ProjectHandler) SetProjectTasksReader(r projectTasksDBReader, audience string) {
+	h.projectTasksReader = r
+	h.claimsAudience = audience
 }
 
 // writeProjectStorageError maps a storage-layer error to its HTTP form on
@@ -418,6 +438,8 @@ type interruptConfig struct {
 // project's owning scope and never fall back across team/global boundaries.
 type taskDetail struct {
 	TaskID       string `json:"task_id"`
+	Title        string `json:"title,omitempty"`
+	MainTaskID   string `json:"main_task_id,omitempty"`
 	ParentTaskID string `json:"parent_task_id,omitempty"`
 	RoomID       string `json:"room_id,omitempty"`
 	SourceRoomID string `json:"source_room_id,omitempty"`
@@ -1057,7 +1079,7 @@ func (h *ProjectHandler) GetProjectWorkflow(w http.ResponseWriter, r *http.Reque
 	if format == "mermaid" {
 		// Pure rendering of the same snapshot (buildWorkflow); per-task
 		// TaskMeta is not needed, so includeTasks is ignored.
-		resp := h.buildWorkflow(meta, team, false, time.Time{})
+		resp := h.buildWorkflow(meta, team, false, time.Time{}, nil)
 		snap := workflow.Snapshot{Next: resp.Next}
 		snap.Nodes = make([]workflow.Node, len(resp.Nodes))
 		for i, n := range resp.Nodes {
@@ -1084,7 +1106,18 @@ func (h *ProjectHandler) GetProjectWorkflow(w http.ResponseWriter, r *http.Reque
 	// anchor — and anything derived from it, e.g. projection_age_ms — is
 	// used.
 	meta, mtime, servedETag, verified := h.verifyProjectMetaSnapshot(r.Context(), match)
-	resp := h.buildWorkflow(meta, team, includeTasks, mtime)
+	// DB fallback for includeTasks: only when a taskforge reader is
+	// configured and the caller identity is available to mint claims.
+	// Otherwise readTasksDetail keeps the file-only behavior.
+	var fallback *tasksDetailDBFallback
+	if includeTasks && h.projectTasksReader != nil && caller != nil {
+		claims := taskForgeClaims(caller, r, h.claimsAudience)
+		if claims.ProjectUID == "" {
+			claims.ProjectUID = meta.ProjectID
+		}
+		fallback = &tasksDetailDBFallback{ctx: r.Context(), claims: claims}
+	}
+	resp := h.buildWorkflow(meta, team, includeTasks, mtime, fallback)
 	if r.URL.Query().Get("consistency") == "strong" {
 		// Close the bracket: the verifying stat only proves the snapshot
 		// was stable at its instant. When storage has moved on, one
@@ -1098,7 +1131,7 @@ func (h *ProjectHandler) GetProjectWorkflow(w http.ResponseWriter, r *http.Reque
 			m2, serr := h.oss.StatMeta(r.Context(), match.key)
 			if serr != nil || m2.ETag != servedETag {
 				meta, mtime, servedETag, verified = h.verifyProjectMetaSnapshot(r.Context(), match)
-				resp = h.buildWorkflow(meta, team, includeTasks, mtime)
+				resp = h.buildWorkflow(meta, team, includeTasks, mtime, fallback)
 				continue
 			}
 			strong = true
@@ -1169,13 +1202,20 @@ func (h *ProjectHandler) verifyProjectMetaSnapshot(ctx context.Context, match *p
 	return &newMeta, m2.ModTime, reETag, true
 }
 
+// tasksDetailDBFallback carries the request-scoped taskforge credentials
+// for the includeTasks DB fallback. Nil disables the fallback.
+type tasksDetailDBFallback struct {
+	ctx    context.Context
+	claims taskforge.Claims
+}
+
 // buildWorkflow converts project meta into the LangGraph-aligned response.
 // When includeTasks is true it additionally reads per-task TaskMeta from
 // shared storage and attaches tasks_detail. projectMtime is the StatMeta
 // mtime of the project meta object backing this read (zero time = no
 // anchor); together with the newest task-meta mtime it drives the
 // projection_age_ms / is_stale response fields.
-func (h *ProjectHandler) buildWorkflow(meta *projectMeta, team string, includeTasks bool, projectMtime time.Time) *workflowResponse {
+func (h *ProjectHandler) buildWorkflow(meta *projectMeta, team string, includeTasks bool, projectMtime time.Time, fallback *tasksDetailDBFallback) *workflowResponse {
 	nodes := make([]workflowNode, 0, len(meta.Tasks))
 	edges := make([]workflowEdge, 0)
 	next := make([]string, 0)
@@ -1296,7 +1336,7 @@ func (h *ProjectHandler) buildWorkflow(meta *projectMeta, team string, includeTa
 	var tasksDetail []taskDetail
 	var taskMaxMtime time.Time
 	if includeTasks {
-		tasksDetail, taskMaxMtime = h.readTasksDetail(meta, team)
+		tasksDetail, taskMaxMtime = h.readTasksDetail(meta, team, fallback)
 	}
 
 	// INT-8: freshness from the mirror mtimes of the objects this view used
@@ -1346,7 +1386,14 @@ func (h *ProjectHandler) buildWorkflow(meta *projectMeta, team string, includeTa
 // shared/tasks/{id}/meta.json for standalone projects. Reads are concurrent
 // (W7 pattern) so N tasks cost ~ceil(N/8) storage rounds instead of N serial
 // reads.
-func (h *ProjectHandler) readTasksDetail(meta *projectMeta, team string) ([]taskDetail, time.Time) {
+//
+// DB fallback: tasks created after the R2/R3 cutover live only in the
+// service DB and have no TaskMeta file. When fallback is non-nil and a
+// projectTasksReader is configured, tasks still missing after the file
+// pass are synthesized from service task rows (file entries win). Any
+// DB error degrades to the file-only result; the workflow response never
+// fails because of the fallback.
+func (h *ProjectHandler) readTasksDetail(meta *projectMeta, team string, fallback *tasksDetailDBFallback) ([]taskDetail, time.Time) {
 	// Collect unique task ids from the graph (project tasks, or loop tasks
 	// for loop plans — same set buildWorkflow renders).
 	graphTasks := meta.Tasks
@@ -1448,6 +1495,25 @@ func (h *ProjectHandler) readTasksDetail(meta *projectMeta, team string) ([]task
 		winningKeys[res.key] = true
 	}
 
+	// DB fallback: synthesize details for graph tasks with no usable
+	// TaskMeta file, from service task rows. Skipped when every graph
+	// task was already resolved from a file (no extra service call).
+	if fallback != nil && h.projectTasksReader != nil {
+		missing := make([]string, 0, len(taskIDs))
+		for _, id := range taskIDs {
+			if _, ok := detailByTask[id]; !ok {
+				missing = append(missing, id)
+			}
+		}
+		if len(missing) > 0 {
+			for id, d := range h.tasksDetailFromDB(meta, graphTasks, missing, fallback) {
+				if _, ok := detailByTask[id]; !ok {
+					detailByTask[id] = d
+				}
+			}
+		}
+	}
+
 	// Return in graph order for stable output.
 	out := make([]taskDetail, 0, len(taskIDs))
 	for _, id := range taskIDs {
@@ -1473,6 +1539,97 @@ func (h *ProjectHandler) readTasksDetail(meta *projectMeta, team string) ([]task
 		}
 	}
 	return out, maxMtime
+}
+
+// tasksDetailFromDB synthesizes taskDetail entries from service task rows
+// for the given missing graph task ids. Only rows whose id is in the
+// missing set are used; any error or malformed response yields no entries
+// (best-effort fallback, never a workflow failure).
+func (h *ProjectHandler) tasksDetailFromDB(meta *projectMeta, graphTasks []projectTaskMeta, missing []string, fallback *tasksDetailDBFallback) map[string]taskDetail {
+	want := make(map[string]bool, len(missing))
+	byID := make(map[string]projectTaskMeta, len(graphTasks))
+	for _, t := range graphTasks {
+		byID[t.TaskID] = t
+	}
+	for _, id := range missing {
+		want[id] = true
+	}
+	data, err := h.projectTasksReader.ListProjectTasks(fallback.ctx, fallback.claims, meta.ProjectID)
+	if err != nil || len(data) == 0 {
+		return nil
+	}
+	var resp struct {
+		Tasks []dbTaskRow `json:"tasks"`
+	}
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return nil
+	}
+	out := make(map[string]taskDetail, len(missing))
+	for _, row := range resp.Tasks {
+		if !want[row.ID] {
+			continue
+		}
+		detail := taskDetail{
+			TaskID:       row.ID,
+			Title:        row.Title,
+			MainTaskID:   row.MainTaskID,
+			ProjectID:    row.ProjectUID,
+			Status:       row.Status,
+			AssignedTo:   row.AssigneeID,
+			ResultStatus: row.ResultStatus,
+			CancelReason: row.CancelReason,
+			SubmissionID: row.SubmissionID,
+		}
+		if detail.Title == "" {
+			if gt, ok := byID[row.ID]; ok {
+				detail.Title = gt.Title
+			}
+		}
+		// Room: origin_room_id is the task's execution room; fall back
+		// to the residual metadata document's room_id / source_room_id.
+		if row.OriginRoomID != "" {
+			detail.RoomID = row.OriginRoomID
+		}
+		var md map[string]any
+		if len(row.MetadataJSON) > 0 && json.Unmarshal(row.MetadataJSON, &md) == nil {
+			if detail.RoomID == "" {
+				detail.RoomID = str(md["room_id"])
+			}
+			detail.SourceRoomID = str(md["source_room_id"])
+			if detail.Summary == "" {
+				detail.Summary = str(md["summary"])
+			}
+			if detail.SpecPath == "" {
+				detail.SpecPath = str(md["spec_path"])
+			}
+			if detail.ResultPath == "" {
+				detail.ResultPath = str(md["result_path"])
+			}
+			if list, ok := md["deliverables"].([]any); ok {
+				detail.Deliverables = list
+			}
+			detail.History = parseTaskHistory(md["history"])
+		}
+		out[row.ID] = detail
+	}
+	return out
+}
+
+// dbTaskRow is the subset of the service task view (agentteams-service
+// taskView) needed to synthesize a tasks_detail entry.
+type dbTaskRow struct {
+	ID           string          `json:"id"`
+	ProjectUID   string          `json:"project_uid"`
+	ParentTaskID string          `json:"parent_task_id"`
+	Title        string          `json:"title"`
+	Status       string          `json:"status"`
+	ResultStatus string          `json:"result_status"`
+	AssigneeID   string          `json:"assignee_id"`
+	MainTaskID   string          `json:"main_task_id"`
+	OriginRoomID string          `json:"origin_room_id"`
+	CancelReason string          `json:"cancel_reason"`
+	SubmissionID string          `json:"submission_id"`
+	MetadataJSON json.RawMessage `json:"metadata_json"`
 }
 
 // projectionFreshness derives the workflow response freshness fields from
@@ -3998,7 +4155,7 @@ func (h *ProjectHandler) PauseProject(w http.ResponseWriter, r *http.Request) {
 		"actor":      authzActor(caller),
 	}, meta.AuditSeq)
 	h.interventionNotify(r.Context(), meta, fmt.Sprintf("⏸️ 项目 %s 已被暂停%s", meta.ProjectID, pauseReasonSuffix(reqBody.Reason)))
-	httputil.WriteJSON(w, http.StatusOK, h.buildWorkflow(meta, pwc.team, false, time.Time{}))
+	httputil.WriteJSON(w, http.StatusOK, h.buildWorkflow(meta, pwc.team, false, time.Time{}, nil))
 }
 
 // ResumeProject sets a paused project back to active.
@@ -4029,7 +4186,7 @@ func (h *ProjectHandler) ResumeProject(w http.ResponseWriter, r *http.Request) {
 		"actor":      authzActor(caller),
 	}, meta.AuditSeq)
 	h.interventionNotify(r.Context(), meta, fmt.Sprintf("▶️ 项目 %s 已恢复", meta.ProjectID))
-	httputil.WriteJSON(w, http.StatusOK, h.buildWorkflow(meta, pwc.team, false, time.Time{}))
+	httputil.WriteJSON(w, http.StatusOK, h.buildWorkflow(meta, pwc.team, false, time.Time{}, nil))
 }
 
 // pauseReasonSuffix formats an optional pause reason for the notification.
@@ -4138,7 +4295,7 @@ func (h *ProjectHandler) ReplanProject(w http.ResponseWriter, r *http.Request) {
 		"actor":      authzActor(caller),
 	}, meta.AuditSeq)
 	h.interventionNotify(r.Context(), meta, fmt.Sprintf("📋 项目 %s 已重规划（%d 个任务）", meta.ProjectID, len(planned)))
-	httputil.WriteJSON(w, http.StatusOK, h.buildWorkflow(meta, pwc.team, false, time.Time{}))
+	httputil.WriteJSON(w, http.StatusOK, h.buildWorkflow(meta, pwc.team, false, time.Time{}, nil))
 }
 
 // isSafeTaskID mirrors TeamHarness _safe_id ([A-Za-z0-9][A-Za-z0-9._-]*).
@@ -4527,7 +4684,7 @@ func (h *ProjectHandler) CancelTask(w http.ResponseWriter, r *http.Request) {
 		strings.TrimSpace(persistedCancelledAt) != "" &&
 		(!hasContinuation || (continuationStatus == "resolved" && continuationResolution == "cancelled"))
 	if fullyResolved {
-		httputil.WriteJSON(w, http.StatusOK, h.buildWorkflow(meta, team, false, time.Time{}))
+		httputil.WriteJSON(w, http.StatusOK, h.buildWorkflow(meta, team, false, time.Time{}, nil))
 		return
 	}
 	taskData["status"] = "cancelled"
@@ -4641,7 +4798,7 @@ func (h *ProjectHandler) CancelTask(w http.ResponseWriter, r *http.Request) {
 		"actor":      authzActor(caller),
 	}, meta.AuditSeq)
 	h.interventionNotify(r.Context(), meta, fmt.Sprintf("🚫 任务 %s 已取消（项目 %s）", taskID, meta.ProjectID))
-	httputil.WriteJSON(w, http.StatusOK, h.buildWorkflow(meta, team, false, time.Time{}))
+	httputil.WriteJSON(w, http.StatusOK, h.buildWorkflow(meta, team, false, time.Time{}, nil))
 }
 
 // isTerminalTaskStatus reports whether a project task node status is terminal
@@ -4873,5 +5030,5 @@ func (h *ProjectHandler) CompleteProject(w http.ResponseWriter, r *http.Request)
 		"actor":      authzActor(caller),
 	}, meta.AuditSeq)
 	h.interventionNotify(r.Context(), meta, fmt.Sprintf("✅ 项目 %s 已完成", meta.ProjectID))
-	httputil.WriteJSON(w, http.StatusOK, h.buildWorkflow(meta, pwc.team, false, time.Time{}))
+	httputil.WriteJSON(w, http.StatusOK, h.buildWorkflow(meta, pwc.team, false, time.Time{}, nil))
 }
