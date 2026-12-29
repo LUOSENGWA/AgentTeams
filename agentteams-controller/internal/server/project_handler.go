@@ -1107,11 +1107,23 @@ func (h *ProjectHandler) GetProjectWorkflow(w http.ResponseWriter, r *http.Reque
 	// used.
 	meta, mtime, servedETag, verified := h.verifyProjectMetaSnapshot(r.Context(), match)
 	// DB fallback for includeTasks: only when a taskforge reader is
-	// configured and the caller identity is available to mint claims.
-	// Otherwise readTasksDetail keeps the file-only behavior.
+	// configured. Caller identity mints claims when available; when
+	// there is no caller (cli-token / proxy paths where
+	// CallerFromContext returns nil) use system claims so the fallback
+	// still runs instead of degrading to file-only.
 	var fallback *tasksDetailDBFallback
-	if includeTasks && h.projectTasksReader != nil && caller != nil {
-		claims := taskForgeClaims(caller, r, h.claimsAudience)
+	if includeTasks && h.projectTasksReader != nil {
+		var claims taskforge.Claims
+		if caller != nil {
+			claims = taskForgeClaims(caller, r, h.claimsAudience)
+		} else {
+			claims = taskforge.Claims{
+				ActorType: taskforge.ActorSystem, ActorID: "controller",
+				Audience:  h.claimsAudience,
+				RequestID: r.Header.Get("X-Request-Id"), TraceID: r.Header.Get("X-Trace-Id"),
+				IssuedAt:  time.Now().Unix(),
+			}
+		}
 		if claims.ProjectUID == "" {
 			claims.ProjectUID = meta.ProjectID
 		}

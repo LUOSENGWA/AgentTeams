@@ -16,15 +16,17 @@ import (
 // fakeProjectTasksDBReader is a projectTasksDBReader stub returning canned
 // service task rows (the ListProjectTasks {"tasks": [...]} shape).
 type fakeProjectTasksDBReader struct {
-	calls   int
-	lastUID string
-	resp    []byte
-	err     error
+	calls      int
+	lastUID    string
+	lastClaims taskforge.Claims
+	resp       []byte
+	err        error
 }
 
-func (f *fakeProjectTasksDBReader) ListProjectTasks(_ context.Context, _ taskforge.Claims, projectUID string) ([]byte, error) {
+func (f *fakeProjectTasksDBReader) ListProjectTasks(_ context.Context, claims taskforge.Claims, projectUID string) ([]byte, error) {
 	f.calls++
 	f.lastUID = projectUID
+	f.lastClaims = claims
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -190,6 +192,55 @@ func TestGetProjectWorkflow_IncludeTasksDBNotCalledWithoutIncludeTasks(t *testin
 	}
 	if len(wf.TasksDetail) != 0 {
 		t.Fatalf("tasks_detail=%+v, want empty without includeTasks", wf.TasksDetail)
+	}
+}
+
+// getWorkflowNoCaller issues the workflow request without any caller in
+// context, matching cli-token / proxy paths where CallerFromContext
+// returns nil.
+func getWorkflowNoCaller(t *testing.T, h *ProjectHandler, query string) workflowResponse {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/p1/workflow"+query, nil)
+	req.SetPathValue("id", "p1")
+	rec := httptest.NewRecorder()
+	h.GetProjectWorkflow(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var wf workflowResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &wf); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	return wf
+}
+
+func TestGetProjectWorkflow_IncludeTasksDBFallbackNilCallerUsesSystemClaims(t *testing.T) {
+	store := ossfake.NewMemory()
+	putProject(store, "shared/projects/p1/meta.json", map[string]any{
+		"project_id": "p1", "title": "Standalone", "status": "active", "plan_type": "dag",
+		"tasks": []map[string]any{
+			{"task_id": "t1", "title": "Task 1", "status": "completed"},
+			{"task_id": "t2", "title": "Task 2", "status": "assigned"},
+		},
+	})
+	putProject(store, "shared/tasks/t1/meta.json", map[string]any{
+		"task_id": "t1", "project_id": "p1", "status": "completed", "summary": "file copy",
+	})
+	fake := &fakeProjectTasksDBReader{resp: dbTasksResp(t, []map[string]any{
+		{"id": "t2", "project_uid": "p1", "title": "Task 2 (db)", "status": "assigned", "assignee_id": "w2"},
+	})}
+	h := newProjectTestHandler(t, store)
+	h.projectTasksReader = fake
+
+	wf := getWorkflowNoCaller(t, h, "?includeTasks=true")
+	if fake.calls != 1 || fake.lastUID != "p1" {
+		t.Fatalf("DB fallback calls=%d lastUID=%q, want 1 call for p1 with nil caller", fake.calls, fake.lastUID)
+	}
+	if fake.lastClaims.ActorType != taskforge.ActorSystem || fake.lastClaims.ActorID != "controller" {
+		t.Fatalf("nil-caller claims=%+v, want system/controller", fake.lastClaims)
+	}
+	if len(wf.TasksDetail) != 2 || wf.TasksDetail[1].TaskID != "t2" || wf.TasksDetail[1].Title != "Task 2 (db)" {
+		t.Fatalf("tasks_detail=%+v, want file t1 + DB t2 with nil caller", wf.TasksDetail)
 	}
 }
 
