@@ -355,11 +355,6 @@ spec:
                 backendRuntime:
                   type: string
                   enum: ["pod"]
-                externalModeApplied:
-                  type: string
-                  description: >
-                    The spec.externalMode last provisioned into the worker's
-                    Matrix user and runtime config.
                   description: |
                     Container runtime backend for this worker.
                     "pod" (default): standard Kubernetes Pod.
@@ -507,6 +502,11 @@ spec:
             status:
               type: object
               properties:
+                externalModeApplied:
+                  type: string
+                  description: >
+                    The spec.externalMode last provisioned into the worker's
+                    Matrix user and runtime config.
                 retryingGeneration:
                   type: integer
                   format: int64
